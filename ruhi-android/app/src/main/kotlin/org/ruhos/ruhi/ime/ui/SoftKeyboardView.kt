@@ -15,11 +15,14 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowManager
 import android.widget.LinearLayout
+import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import kotlin.math.abs
 import org.ruhos.ruhi.ime.config.RuhiImeSettings
 import org.ruhos.ruhi.ime.data.ClipboardEntry
 
@@ -42,10 +45,21 @@ class SoftKeyboardView(
     val fnKeyBg: Int,
     val accentBg: Int,
     val accentPressedBg: Int,
+    val toneBg: Int,
+    val tonePressedBg: Int,
+    val toneText: Int,
     val keyBorder: Int,
     val textPrimary: Int,
     val textMuted: Int,
     val textOnAccent: Int,
+  )
+
+  private data class KeySlot(
+    val view: View,
+    val spec: SoftKeySpec,
+    val normalBg: Int,
+    val pressedBg: Int,
+    val radiusPx: Float,
   )
 
   private val palette: ThemePalette
@@ -73,6 +87,10 @@ class SoftKeyboardView(
   private var repeatAction: SoftKeyActionKind? = null
   private var repeatPayload: String = ""
 
+  private var keyPreviewPopup: PopupWindow? = null
+  private var keyPreviewTextView: TextView? = null
+  private var currentShowKeyPreviewPopup: Boolean = true
+
   private val keyRepeatRunnable =
     object : Runnable {
       override fun run() {
@@ -95,6 +113,9 @@ class SoftKeyboardView(
           fnKeyBg = Color.parseColor("#1E222A"),
           accentBg = Color.parseColor("#2563EB"),
           accentPressedBg = Color.parseColor("#1D4ED8"),
+          toneBg = Color.parseColor("#2B3B55"),
+          tonePressedBg = Color.parseColor("#3B5175"),
+          toneText = Color.parseColor("#93C5FD"),
           keyBorder = Color.parseColor("#2E3440"),
           textPrimary = Color.parseColor("#F1F5F9"),
           textMuted = Color.parseColor("#94A3B8"),
@@ -108,6 +129,9 @@ class SoftKeyboardView(
           fnKeyBg = Color.parseColor("#CBD5E1"),
           accentBg = Color.parseColor("#1D4ED8"),
           accentPressedBg = Color.parseColor("#1E40AF"),
+          toneBg = Color.parseColor("#DBEAFE"),
+          tonePressedBg = Color.parseColor("#BFDBFE"),
+          toneText = Color.parseColor("#1D4ED8"),
           keyBorder = Color.parseColor("#94A3B8"),
           textPrimary = Color.parseColor("#0F172A"),
           textMuted = Color.parseColor("#475569"),
@@ -117,13 +141,13 @@ class SoftKeyboardView(
 
     orientation = VERTICAL
     setBackgroundColor(palette.boardBg)
-    applyBoardPadding()
+    applyBoardPadding(computeCurrentMetrics())
 
     ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
       val nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
       if (lastNavBottomInset != nav.bottom) {
         lastNavBottomInset = nav.bottom
-        applyBoardPadding()
+        applyBoardPadding(computeCurrentMetrics())
       }
       insets
     }
@@ -132,6 +156,7 @@ class SoftKeyboardView(
   override fun onDetachedFromWindow() {
     super.onDetachedFromWindow()
     stopKeyRepeat()
+    dismissKeyPreview()
   }
 
   fun setPanelMode(mode: SoftPanelMode) {
@@ -176,32 +201,60 @@ class SoftKeyboardView(
     mainHandler.removeCallbacks(keyRepeatRunnable)
   }
 
+  private fun isCurrentGridFourAlphaRows(): Boolean =
+    activePanel == SoftPanelMode.ALPHA && lastKeyboardMode == "standard"
+
+  private fun computeCurrentMetrics(isFourAlphaRows: Boolean = isCurrentGridFourAlphaRows()): SoftKeyboardMetrics {
+    val cfg = resources.configuration
+    val sw = cfg.screenWidthDp.takeIf { it > 0 } ?: 360
+    val sh = cfg.screenHeightDp.takeIf { it > 0 } ?: 640
+    val isLandscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE
+    return SoftKeyboardMetricsCalculator.compute(
+      screenWidthDp = sw,
+      screenHeightDp = sh,
+      isLandscape = isLandscape,
+      heightScale = lastSettings.softKeyboardHeightScale,
+      isFourAlphaRows = isFourAlphaRows,
+    )
+  }
+
   private fun rebuildGridIfNeeded() {
+    val cfg = resources.configuration
     val scale = lastSettings.softKeyboardHeightScale
+    val isFourAlpha =
+      if (activePanel == SoftPanelMode.CLIPBOARD) false else isCurrentGridFourAlphaRows()
+    val metrics = computeCurrentMetrics(isFourAlphaRows = isFourAlpha)
+    currentShowKeyPreviewPopup = metrics.showKeyPreviewPopup
+    applyBoardPadding(metrics)
+
+    val sizeTag = "${cfg.screenWidthDp}x${cfg.screenHeightDp}"
+    val clipFlag = !lastSettings.clipboardHistoryEnabled
     val sig =
       if (activePanel == SoftPanelMode.CLIPBOARD) {
-        "CLIPBOARD|$scale|$clipboardEnabled|$clipboardDataRevision"
+        "CLIPBOARD|$scale|${metrics.isCompactLandscape}|$sizeTag|$clipFlag|$clipboardEnabled|$clipboardDataRevision"
       } else {
-        "$activePanel|$lastKeyboardMode|$lastActiveChineseMode|$shiftState|$symbolPage|$selectionActive|$scale"
+        "$activePanel|$lastKeyboardMode|$lastActiveChineseMode|$shiftState|$symbolPage|$selectionActive|$scale|${metrics.isCompactLandscape}|$sizeTag|$clipFlag"
       }
     if (sig == renderedSignature && childCount > 0) {
       return
     }
     renderedSignature = sig
     stopKeyRepeat()
+    dismissKeyPreview()
 
     removeAllViews()
 
-    val utilHeightPx = dp(utilityRowHeightDp(scale))
+    val utilHeightPx = dp(metrics.utilityRowHeightDp)
+    val rowGapPx = dp(metrics.rowVerticalGapDp)
     if (activePanel == SoftPanelMode.CLIPBOARD) {
       val utilSpec = SoftKeyboardLayouts.utilityRow(SoftPanelMode.CLIPBOARD)
       addView(
-        buildRowView(utilSpec, utilHeightPx, isUtilityRow = true),
+        buildRowView(utilSpec, utilHeightPx, isUtilityRow = true, metrics = metrics),
         LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-          bottomMargin = dp(4)
+          bottomMargin = rowGapPx
         },
       )
-      val bodyHeightPx = 4 * dp(mainRowHeightDp(scale, isFourAlphaRows = false)) + 3 * dp(5)
+      val bodyHeightPx = dp(4 * metrics.mainRowHeightDp + 3 * metrics.rowVerticalGapDp)
       addView(
         buildClipboardPanelView(),
         LayoutParams(LayoutParams.MATCH_PARENT, bodyHeightPx),
@@ -221,21 +274,21 @@ class SoftKeyboardView(
         selectionActive = selectionActive,
       )
 
-    val keyHeightPx = dp(mainRowHeightDp(scale, grid.isFourAlphaRows))
+    val keyHeightPx = dp(metrics.mainRowHeightDp)
 
     addView(
-      buildRowView(grid.utilityRow, utilHeightPx, isUtilityRow = true),
+      buildRowView(grid.utilityRow, utilHeightPx, isUtilityRow = true, metrics = metrics),
       LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-        bottomMargin = dp(4)
+        bottomMargin = rowGapPx
       },
     )
 
     grid.mainRows.forEachIndexed { idx, rowKeys ->
       addView(
-        buildRowView(rowKeys, keyHeightPx, isUtilityRow = false),
+        buildRowView(rowKeys, keyHeightPx, isUtilityRow = false, metrics = metrics),
         LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
           if (idx < grid.mainRows.lastIndex) {
-            bottomMargin = dp(5)
+            bottomMargin = rowGapPx
           }
         },
       )
@@ -450,26 +503,232 @@ class SoftKeyboardView(
     }
   }
 
+  private fun findNearestKeyIndex(slots: List<KeySlot>, touchX: Float): Int {
+    if (slots.isEmpty()) return -1
+    var bestIdx = -1
+    var bestDist = Float.MAX_VALUE
+    for (i in slots.indices) {
+      val v = slots[i].view
+      if (v.width <= 0) continue
+      val left = v.left.toFloat()
+      val right = v.right.toFloat()
+      if (touchX in left..right) {
+        return i
+      }
+      val center = (left + right) * 0.5f
+      val dist = abs(touchX - center)
+      if (dist < bestDist) {
+        bestDist = dist
+        bestIdx = i
+      }
+    }
+    return bestIdx
+  }
+
+  private fun shouldShowPreviewForKey(spec: SoftKeySpec, isUtilityRow: Boolean): Boolean =
+    !isUtilityRow &&
+      !spec.isFunction &&
+      (spec.action == SoftKeyActionKind.ENGINE_KEY || spec.action == SoftKeyActionKind.DIRECT_TEXT) &&
+      spec.payload != " "
+
+  private fun ensureKeyPreviewPopup(): Pair<PopupWindow, TextView> {
+    val existingPopup = keyPreviewPopup
+    val existingTv = keyPreviewTextView
+    if (existingPopup != null && existingTv != null) {
+      return existingPopup to existingTv
+    }
+    val tv =
+      TextView(context).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f)
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(palette.textPrimary)
+        gravity = Gravity.CENTER
+        includeFontPadding = false
+        background =
+          GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(10).toFloat()
+            setColor(palette.keyBg)
+            setStroke(dp(1), palette.keyBorder)
+          }
+      }
+    val popup =
+      PopupWindow(tv, dp(52), dp(58), false).apply {
+        isTouchable = false
+        isClippingEnabled = false
+        elevation = dp(8).toFloat()
+      }
+    keyPreviewPopup = popup
+    keyPreviewTextView = tv
+    return popup to tv
+  }
+
+  private fun showKeyPreview(keyView: View, label: String) {
+    if (!isAttachedToWindow || windowToken == null || !currentShowKeyPreviewPopup) return
+    val (popup, tv) = ensureKeyPreviewPopup()
+    tv.text = label
+    val previewW = dp(52)
+    val previewH = dp(58)
+    val loc = IntArray(2)
+    keyView.getLocationInWindow(loc)
+    val x = (loc[0] + (keyView.width - previewW) / 2).coerceAtLeast(0)
+    val y = (loc[1] - previewH - dp(4)).coerceAtLeast(0)
+    try {
+      if (popup.isShowing) {
+        popup.update(x, y, previewW, previewH)
+      } else {
+        popup.width = previewW
+        popup.height = previewH
+        popup.showAtLocation(this, Gravity.NO_GRAVITY, x, y)
+      }
+    } catch (_: WindowManager.BadTokenException) {
+    } catch (_: IllegalArgumentException) {
+    }
+  }
+
+  private fun dismissKeyPreview() {
+    val popup = keyPreviewPopup ?: return
+    if (popup.isShowing) {
+      try {
+        popup.dismiss()
+      } catch (_: WindowManager.BadTokenException) {
+      } catch (_: IllegalArgumentException) {
+      }
+    }
+  }
+
+  @SuppressLint("ClickableViewAccessibility")
   private fun buildRowView(
     keys: List<SoftKeySpec>,
     rowHeightPx: Int,
     isUtilityRow: Boolean,
+    metrics: SoftKeyboardMetrics,
   ): LinearLayout {
     val row =
       LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
       }
-    val gapPx = dp(if (keys.size >= 11) 3 else 4)
+    val gapPx =
+      dp(if (keys.size >= 11) metrics.keyHorizontalGapWideDp else metrics.keyHorizontalGapNormalDp)
+    val rowKeys = ArrayList<KeySlot>(keys.size)
     keys.forEachIndexed { idx, spec ->
-      val keyView = buildKeyView(spec, isUtilityRow)
+      val slot = buildKeyView(spec, isUtilityRow, metrics)
+      rowKeys.add(slot)
       val lp =
         LayoutParams(0, rowHeightPx, spec.weight).apply {
           if (idx < keys.lastIndex) {
             rightMargin = gapPx
           }
         }
-      row.addView(keyView, lp)
+      row.addView(slot.view, lp)
+    }
+
+    var activeIdx = -1
+    val setSlotPressed: (KeySlot, Boolean) -> Unit = { slot, pressed ->
+      slot.view.background =
+        keyBackground(if (pressed) slot.pressedBg else slot.normalBg, slot.radiusPx)
+    }
+
+    row.setOnTouchListener { v, event ->
+      when (event.actionMasked) {
+        MotionEvent.ACTION_DOWN -> {
+          val idx = findNearestKeyIndex(rowKeys, event.x)
+          if (idx !in rowKeys.indices) return@setOnTouchListener false
+          activeIdx = idx
+          val slot = rowKeys[idx]
+          setSlotPressed(slot, true)
+          triggerTapHaptic(slot.view)
+          if (metrics.showKeyPreviewPopup && shouldShowPreviewForKey(slot.spec, isUtilityRow)) {
+            showKeyPreview(slot.view, slot.spec.label)
+          } else {
+            dismissKeyPreview()
+          }
+          if (slot.spec.isRepeatable) {
+            val payload = effectivePayload(slot.spec)
+            repeatAction = slot.spec.action
+            repeatPayload = payload
+            onKeyAction(slot.spec.action, payload)
+            mainHandler.removeCallbacks(keyRepeatRunnable)
+            mainHandler.postDelayed(keyRepeatRunnable, KEY_REPEAT_INITIAL_DELAY_MS)
+          }
+          true
+        }
+        MotionEvent.ACTION_MOVE -> {
+          val vTol = dp(24)
+          if (event.y < -vTol || event.y > v.height + vTol) {
+            if (activeIdx in rowKeys.indices) {
+              val oldSlot = rowKeys[activeIdx]
+              setSlotPressed(oldSlot, false)
+              if (oldSlot.spec.isRepeatable) stopKeyRepeat()
+              activeIdx = -1
+            }
+            dismissKeyPreview()
+            return@setOnTouchListener true
+          }
+          val nextIdx = findNearestKeyIndex(rowKeys, event.x)
+          if (nextIdx != activeIdx) {
+            if (activeIdx in rowKeys.indices) {
+              val oldSlot = rowKeys[activeIdx]
+              setSlotPressed(oldSlot, false)
+              if (oldSlot.spec.isRepeatable) stopKeyRepeat()
+            }
+            activeIdx = nextIdx
+            if (nextIdx in rowKeys.indices) {
+              val nextSlot = rowKeys[nextIdx]
+              setSlotPressed(nextSlot, true)
+              if (
+                metrics.showKeyPreviewPopup && shouldShowPreviewForKey(nextSlot.spec, isUtilityRow)
+              ) {
+                showKeyPreview(nextSlot.view, nextSlot.spec.label)
+              } else {
+                dismissKeyPreview()
+              }
+              if (nextSlot.spec.isRepeatable) {
+                val payload = effectivePayload(nextSlot.spec)
+                repeatAction = nextSlot.spec.action
+                repeatPayload = payload
+                onKeyAction(nextSlot.spec.action, payload)
+                mainHandler.removeCallbacks(keyRepeatRunnable)
+                mainHandler.postDelayed(keyRepeatRunnable, KEY_REPEAT_INITIAL_DELAY_MS)
+              }
+            } else {
+              dismissKeyPreview()
+            }
+          }
+          true
+        }
+        MotionEvent.ACTION_UP -> {
+          dismissKeyPreview()
+          val firedIdx = activeIdx
+          activeIdx = -1
+          if (firedIdx in rowKeys.indices) {
+            val slot = rowKeys[firedIdx]
+            setSlotPressed(slot, false)
+            if (slot.spec.isRepeatable) {
+              stopKeyRepeat()
+            } else {
+              val releaseTol = dp(36)
+              if (event.y >= -releaseTol && event.y <= v.height + releaseTol) {
+                dispatchKeySpec(slot.spec)
+              }
+            }
+          } else {
+            stopKeyRepeat()
+          }
+          true
+        }
+        MotionEvent.ACTION_CANCEL -> {
+          dismissKeyPreview()
+          if (activeIdx in rowKeys.indices) {
+            setSlotPressed(rowKeys[activeIdx], false)
+          }
+          activeIdx = -1
+          stopKeyRepeat()
+          true
+        }
+        else -> false
+      }
     }
     return row
   }
@@ -489,29 +748,49 @@ class SoftKeyboardView(
     }
   }
 
-  @SuppressLint("ClickableViewAccessibility")
-  private fun buildKeyView(spec: SoftKeySpec, isUtilityRow: Boolean): View {
+  private fun buildKeyView(
+    spec: SoftKeySpec,
+    isUtilityRow: Boolean,
+    metrics: SoftKeyboardMetrics,
+  ): KeySlot {
     val container =
       LinearLayout(context).apply {
         orientation = VERTICAL
         gravity = Gravity.CENTER
-        isClickable = true
+        isClickable = false
         isFocusable = false
         val padH = dp(2)
-        val padV = dp(2)
+        val padV = dp(if (metrics.isCompactLandscape) 1 else 2)
         setPadding(padH, padV, padH, padV)
       }
 
+    val isDaikienTone =
+      spec.action == SoftKeyActionKind.ENGINE_KEY && spec.isAccent && !isUtilityRow
     val normalBg =
       when {
+        isDaikienTone -> palette.toneBg
         spec.isAccent -> palette.accentBg
         spec.isFunction -> palette.fnKeyBg
         else -> palette.keyBg
       }
     val pressedBg =
-      if (spec.isAccent) palette.accentPressedBg else palette.keyPressedBg
-    val fgPrimary = if (spec.isAccent) palette.textOnAccent else palette.textPrimary
-    val fgSub = if (spec.isAccent) palette.textOnAccent else palette.textMuted
+      when {
+        isDaikienTone -> palette.tonePressedBg
+        spec.isAccent -> palette.accentPressedBg
+        else -> palette.keyPressedBg
+      }
+    val fgPrimary =
+      when {
+        isDaikienTone -> palette.toneText
+        spec.isAccent -> palette.textOnAccent
+        else -> palette.textPrimary
+      }
+    val fgSub =
+      when {
+        isDaikienTone -> palette.toneText
+        spec.isAccent -> palette.textOnAccent
+        else -> palette.textMuted
+      }
     val radiusPx = dp(if (isUtilityRow) 6 else 7).toFloat()
 
     container.background = keyBackground(normalBg, radiusPx)
@@ -520,7 +799,7 @@ class SoftKeyboardView(
       val subView =
         TextView(context).apply {
           text = spec.subLabel
-          setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, if (metrics.isCompactLandscape) 8.5f else 9.5f)
           setTextColor(fgSub)
           gravity = Gravity.CENTER
           maxLines = 1
@@ -533,13 +812,21 @@ class SoftKeyboardView(
       )
     }
 
+    val isDaikienChar =
+      lastKeyboardMode == "standard" &&
+        activePanel == SoftPanelMode.ALPHA &&
+        !isUtilityRow &&
+        spec.subLabel.isEmpty() &&
+        !spec.isFunction &&
+        spec.payload != " "
     val labelSizeSp =
       when {
-        isUtilityRow -> 11.5f
-        spec.isLarge -> 22f
-        spec.label.length >= 4 -> 13f
-        spec.subLabel.isNotEmpty() -> 15.5f
-        else -> 17.5f
+        isUtilityRow -> metrics.utilityFontSp
+        spec.isLarge -> metrics.largeKeyFontSp
+        isDaikienChar -> metrics.daikienFontSp
+        spec.label.length >= 4 -> if (metrics.isCompactLandscape) 11.5f else 13f
+        spec.subLabel.isNotEmpty() -> if (metrics.isCompactLandscape) 13f else 15.5f
+        else -> metrics.normalKeyFontSp
       }
     val mainView =
       TextView(context).apply {
@@ -559,42 +846,13 @@ class SoftKeyboardView(
       LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT),
     )
 
-    container.setOnTouchListener { v, event ->
-      when (event.actionMasked) {
-        MotionEvent.ACTION_DOWN -> {
-          v.background = keyBackground(pressedBg, radiusPx)
-          triggerTapHaptic(v)
-          if (spec.isRepeatable) {
-            val payload = effectivePayload(spec)
-            repeatAction = spec.action
-            repeatPayload = payload
-            onKeyAction(spec.action, payload)
-            mainHandler.removeCallbacks(keyRepeatRunnable)
-            mainHandler.postDelayed(keyRepeatRunnable, KEY_REPEAT_INITIAL_DELAY_MS)
-          }
-          true
-        }
-        MotionEvent.ACTION_UP -> {
-          v.background = keyBackground(normalBg, radiusPx)
-          if (spec.isRepeatable) {
-            stopKeyRepeat()
-          } else {
-            dispatchKeySpec(spec)
-          }
-          true
-        }
-        MotionEvent.ACTION_CANCEL -> {
-          v.background = keyBackground(normalBg, radiusPx)
-          if (spec.isRepeatable) {
-            stopKeyRepeat()
-          }
-          true
-        }
-        else -> false
-      }
-    }
-
-    return container
+    return KeySlot(
+      view = container,
+      spec = spec,
+      normalBg = normalBg,
+      pressedBg = pressedBg,
+      radiusPx = radiusPx,
+    )
   }
 
   private fun dispatchKeySpec(spec: SoftKeySpec) {
@@ -694,23 +952,14 @@ class SoftKeyboardView(
       setStroke(dp(1), palette.keyBorder)
     }
 
-  private fun applyBoardPadding() {
-    setPadding(dp(5), dp(5), dp(5), dp(6) + lastNavBottomInset)
+  private fun applyBoardPadding(metrics: SoftKeyboardMetrics) {
+    setPadding(
+      dp(metrics.boardSidePaddingDp),
+      dp(metrics.boardTopPaddingDp),
+      dp(metrics.boardSidePaddingDp),
+      dp(metrics.boardBottomPaddingDp) + lastNavBottomInset,
+    )
   }
-
-  private fun utilityRowHeightDp(scale: String): Int =
-    when (scale) {
-      RuhiImeSettings.SOFT_KB_HEIGHT_COMPACT -> 30
-      RuhiImeSettings.SOFT_KB_HEIGHT_TALL -> 38
-      else -> 34
-    }
-
-  private fun mainRowHeightDp(scale: String, isFourAlphaRows: Boolean): Int =
-    when (scale) {
-      RuhiImeSettings.SOFT_KB_HEIGHT_COMPACT -> if (isFourAlphaRows) 42 else 48
-      RuhiImeSettings.SOFT_KB_HEIGHT_TALL -> if (isFourAlphaRows) 54 else 60
-      else -> if (isFourAlphaRows) 48 else 54
-    }
 
   private fun dp(value: Int): Int =
     TypedValue.applyDimension(

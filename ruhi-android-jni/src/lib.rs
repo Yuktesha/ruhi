@@ -196,3 +196,14 @@ pub extern "system" fn Java_org_ruhos_ruhi_ime_nativebridge_RuhiNativeBridge_nat
     };
     with_session(&mut env, handle, |sess| sess.insert_direct_text(&text))
 }
+
+#[no_mangle]
+pub extern "system" fn Java_org_ruhos_ruhi_ime_nativebridge_RuhiNativeBridge_nativeSetCursorPos(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    pos: jint,
+) -> jstring {
+    let target_pos = pos.max(0) as usize;
+    with_session(&mut env, handle, |sess| sess.set_cursor_position(target_pos))
+}

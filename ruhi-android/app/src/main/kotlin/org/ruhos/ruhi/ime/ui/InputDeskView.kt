@@ -1,5 +1,6 @@
 package org.ruhos.ruhi.ime.ui
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
@@ -13,13 +14,17 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.UnderlineSpan
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import org.ruhos.ruhi.ime.config.RuhiImeSettings
 import org.ruhos.ruhi.ime.nativebridge.EngineSnapshot
@@ -177,6 +182,9 @@ class InputDeskView(
   private var lastSnapshot: EngineSnapshot? = null
   private var lastIsReady: Boolean = false
   private var lastIsPasswordField: Boolean = false
+  private var insertedCursorPipeIndex: Int = -1
+
+  var onCursorTap: (Int) -> Unit = {}
 
   private data class ThemePalette(
     val barBg: Int,
@@ -259,6 +267,7 @@ class InputDeskView(
         setPadding(dp(2), dp(2), dp(2), dp(2))
         text = "如喜詞庫載入中…"
       }
+    attachDeskCursorTouchListener()
     deskScrollView =
       BoundedVerticalScrollView(context).apply {
         isVerticalScrollBarEnabled = true
@@ -419,6 +428,49 @@ class InputDeskView(
     applyAppearance(RuhiImeSettings(), floatingCard = true)
   }
 
+  @SuppressLint("ClickableViewAccessibility")
+  private fun attachDeskCursorTouchListener() {
+    var downX = 0f
+    var downY = 0f
+    deskTextView.setOnTouchListener { v, event ->
+      when (event.actionMasked) {
+        MotionEvent.ACTION_DOWN -> {
+          if (lastSnapshot?.hasBuffer != true) return@setOnTouchListener false
+          downX = event.x
+          downY = event.y
+          true
+        }
+        MotionEvent.ACTION_UP -> {
+          if (lastSnapshot?.hasBuffer != true) return@setOnTouchListener false
+          val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+          if (hypot(event.x - downX, event.y - downY) <= touchSlop) {
+            val layout = deskTextView.layout ?: return@setOnTouchListener true
+            val layoutX =
+              (event.x - deskTextView.totalPaddingLeft + deskTextView.scrollX).coerceAtLeast(0f)
+            val layoutY =
+              (event.y - deskTextView.totalPaddingTop + deskTextView.scrollY)
+                .coerceIn(0f, layout.height.toFloat().coerceAtLeast(1f))
+            val line = layout.getLineForVertical(layoutY.toInt())
+            val rawCharOff = layout.getOffsetForHorizontal(line, layoutX)
+            val adjustedOff = adjustRawOffsetForCursorPipe(rawCharOff, insertedCursorPipeIndex)
+            val composed = lastSnapshot?.composed.orEmpty()
+            val safeEnd = adjustedOff.coerceIn(0, composed.length)
+            val cpPos = composed.codePointCount(0, safeEnd)
+            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            onCursorTap(cpPos)
+          }
+          true
+        }
+        else -> false
+      }
+    }
+  }
+
+  private fun isCompactLandscapeMode(): Boolean =
+    compactDockedWithSoftKb &&
+      (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+        resources.configuration.screenHeightDp < 480)
+
   fun setOnDragTouchListener(listener: OnTouchListener?) {
     dragHandleView.setOnTouchListener(listener)
     statusSpacer.setOnTouchListener(listener)
@@ -435,13 +487,17 @@ class InputDeskView(
     isFloatingCard = floatingCard
     this.compactDockedWithSoftKb = compactDockedWithSoftKb
 
-    deskTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, deskFontSizeSp.toFloat())
+    val isCompactLandscape = isCompactLandscapeMode()
+    val effFontSp = if (isCompactLandscape) (deskFontSizeSp - 3).coerceAtLeast(15) else deskFontSizeSp
+
+    deskTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, effFontSp.toFloat())
     deskTextView.setLineSpacing(dp(3).toFloat(), 1.15f)
     deskScrollView.maxHeightPx =
-      if (compactDockedWithSoftKb) {
-        (spToPx(deskFontSizeSp) * 2.9f).roundToInt().coerceIn(dp(72), dp(130))
-      } else {
-        (spToPx(deskFontSizeSp) * 5.2f).roundToInt().coerceIn(dp(120), dp(250))
+      when {
+        isCompactLandscape -> (spToPx(effFontSp) * 1.45f).roundToInt().coerceIn(dp(34), dp(50))
+        compactDockedWithSoftKb ->
+          (spToPx(effFontSp) * 2.9f).roundToInt().coerceIn(dp(72), dp(130))
+        else -> (spToPx(effFontSp) * 5.2f).roundToInt().coerceIn(dp(120), dp(250))
       }
 
     dragHandleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, statusBadgeFontSp)
@@ -500,8 +556,14 @@ class InputDeskView(
   }
 
   private fun applyContentPadding() {
-    val topPad = if (isCompactIdleState()) dp(4) else dp(6)
-    val bottomPad = dp(4)
+    val compactLand = isCompactLandscapeMode()
+    val topPad =
+      when {
+        compactLand -> dp(2)
+        isCompactIdleState() -> dp(4)
+        else -> dp(6)
+      }
+    val bottomPad = if (compactLand) dp(2) else dp(4)
     if (isFloatingCard || compactDockedWithSoftKb) {
       contentWrap.setPadding(dp(10), topPad, dp(10), bottomPad)
     } else {
@@ -691,6 +753,7 @@ class InputDeskView(
     c in '\u3105'..'\u3129' || c == 'ˇ' || c == 'ˊ' || c == 'ˋ' || c == '˙'
 
   private fun formatCompositionSpannable(snap: EngineSnapshot, accentColor: Int): CharSequence {
+    insertedCursorPipeIndex = -1
     val composed = snap.composed
     val preedit = snap.preedit
     val sb = SpannableStringBuilder()
@@ -745,6 +808,7 @@ class InputDeskView(
       )
     } else {
       val markerPos = safeCursor.coerceIn(0, sb.length)
+      insertedCursorPipeIndex = markerPos
       sb.insert(markerPos, "|")
       sb.setSpan(
         ForegroundColorSpan(accentColor),
@@ -891,5 +955,15 @@ class InputDeskView(
       value.toFloat(),
       resources.displayMetrics,
     )
+  }
+
+  companion object {
+    @JvmStatic
+    fun adjustRawOffsetForCursorPipe(rawCharOffset: Int, insertedPipeCharIndex: Int): Int =
+      if (insertedPipeCharIndex >= 0 && rawCharOffset > insertedPipeCharIndex) {
+        rawCharOffset - 1
+      } else {
+        rawCharOffset
+      }
   }
 }

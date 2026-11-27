@@ -59,6 +59,150 @@ data class SoftKeyboardGrid(
   val isFourAlphaRows: Boolean,
 )
 
+data class SoftKeyboardMetrics(
+  val isCompactLandscape: Boolean,
+  val utilityRowHeightDp: Int,
+  val mainRowHeightDp: Int,
+  val rowVerticalGapDp: Int,
+  val keyHorizontalGapWideDp: Int,
+  val keyHorizontalGapNormalDp: Int,
+  val boardSidePaddingDp: Int,
+  val boardTopPaddingDp: Int,
+  val boardBottomPaddingDp: Int,
+  val daikienFontSp: Float,
+  val normalKeyFontSp: Float,
+  val largeKeyFontSp: Float,
+  val utilityFontSp: Float,
+  val showKeyPreviewPopup: Boolean,
+  val totalEstimatedHeightDp: Int,
+)
+
+object SoftKeyboardMetricsCalculator {
+  fun compute(
+    screenWidthDp: Int,
+    screenHeightDp: Int,
+    isLandscape: Boolean,
+    heightScale: String,
+    isFourAlphaRows: Boolean,
+  ): SoftKeyboardMetrics {
+    val isCompactLandscape = isLandscape || screenHeightDp < 480
+    val numMainRows = if (isFourAlphaRows) 5 else 4
+
+    if (!isCompactLandscape) {
+      val boardSidePaddingDp = 2
+      val boardTopPaddingDp = 4
+      val boardBottomPaddingDp = 5
+      val rowVerticalGapDp = 4
+      val keyHorizontalGapWideDp = 2
+      val keyHorizontalGapNormalDp = 3
+      val showKeyPreviewPopup = true
+
+      val utilityRowHeightDp =
+        when (heightScale) {
+          "compact" -> 30
+          "tall" -> 38
+          else -> 34
+        }
+
+      var mainRowHeightDp =
+        if (isFourAlphaRows) {
+          when (heightScale) {
+            "compact" -> 46
+            "tall" -> 58
+            else -> 52
+          }
+        } else {
+          when (heightScale) {
+            "compact" -> 52
+            "tall" -> 64
+            else -> 58
+          }
+        }
+
+      val maxBudgetDp = (screenHeightDp * 0.48f).toInt().coerceAtLeast(220)
+      val fixedChrome =
+        utilityRowHeightDp + numMainRows * rowVerticalGapDp + boardTopPaddingDp + boardBottomPaddingDp
+      if (fixedChrome + numMainRows * mainRowHeightDp > maxBudgetDp) {
+        mainRowHeightDp = ((maxBudgetDp - fixedChrome) / numMainRows).coerceAtLeast(38)
+      }
+
+      val totalEstimatedHeightDp =
+        boardTopPaddingDp +
+          utilityRowHeightDp +
+          numMainRows * rowVerticalGapDp +
+          numMainRows * mainRowHeightDp +
+          boardBottomPaddingDp
+
+      return SoftKeyboardMetrics(
+        isCompactLandscape = false,
+        utilityRowHeightDp = utilityRowHeightDp,
+        mainRowHeightDp = mainRowHeightDp,
+        rowVerticalGapDp = rowVerticalGapDp,
+        keyHorizontalGapWideDp = keyHorizontalGapWideDp,
+        keyHorizontalGapNormalDp = keyHorizontalGapNormalDp,
+        boardSidePaddingDp = boardSidePaddingDp,
+        boardTopPaddingDp = boardTopPaddingDp,
+        boardBottomPaddingDp = boardBottomPaddingDp,
+        daikienFontSp = 21f,
+        normalKeyFontSp = 18.5f,
+        largeKeyFontSp = 23f,
+        utilityFontSp = 12f,
+        showKeyPreviewPopup = showKeyPreviewPopup,
+        totalEstimatedHeightDp = totalEstimatedHeightDp,
+      )
+    }
+
+    val boardSidePaddingDp = (screenWidthDp * 0.05f).toInt().coerceIn(14, 52)
+    val boardTopPaddingDp = 2
+    val boardBottomPaddingDp = 3
+    val rowVerticalGapDp = 2
+    val keyHorizontalGapWideDp = 3
+    val keyHorizontalGapNormalDp = 4
+    val showKeyPreviewPopup = false
+
+    val maxBudgetDp = (screenHeightDp * 0.46f).toInt().coerceIn(132, 210)
+    val utilityRowHeightDp = if (maxBudgetDp >= 180) 24 else 22
+    val fixedChrome =
+      utilityRowHeightDp + numMainRows * rowVerticalGapDp + boardTopPaddingDp + boardBottomPaddingDp
+    val rawMain = (maxBudgetDp - fixedChrome) / numMainRows
+    val scaleOffset =
+      when (heightScale) {
+        "compact" -> -2
+        "tall" -> 2
+        else -> 0
+      }
+    var mainRowHeightDp = (rawMain + scaleOffset).coerceIn(24, if (isFourAlphaRows) 36 else 44)
+    if (fixedChrome + numMainRows * mainRowHeightDp > maxBudgetDp) {
+      mainRowHeightDp = ((maxBudgetDp - fixedChrome) / numMainRows).coerceAtLeast(24)
+    }
+
+    val totalEstimatedHeightDp =
+      boardTopPaddingDp +
+        utilityRowHeightDp +
+        numMainRows * rowVerticalGapDp +
+        numMainRows * mainRowHeightDp +
+        boardBottomPaddingDp
+
+    return SoftKeyboardMetrics(
+      isCompactLandscape = true,
+      utilityRowHeightDp = utilityRowHeightDp,
+      mainRowHeightDp = mainRowHeightDp,
+      rowVerticalGapDp = rowVerticalGapDp,
+      keyHorizontalGapWideDp = keyHorizontalGapWideDp,
+      keyHorizontalGapNormalDp = keyHorizontalGapNormalDp,
+      boardSidePaddingDp = boardSidePaddingDp,
+      boardTopPaddingDp = boardTopPaddingDp,
+      boardBottomPaddingDp = boardBottomPaddingDp,
+      daikienFontSp = 15f,
+      normalKeyFontSp = 14.5f,
+      largeKeyFontSp = 17f,
+      utilityFontSp = 11f,
+      showKeyPreviewPopup = showKeyPreviewPopup,
+      totalEstimatedHeightDp = totalEstimatedHeightDp,
+    )
+  }
+}
+
 object SoftKeyboardLayouts {
   fun utilityRow(activePanel: SoftPanelMode = SoftPanelMode.ALPHA): List<SoftKeySpec> =
     listOf(
@@ -155,7 +299,7 @@ object SoftKeyboardLayouts {
   private fun daikienKey(symbol: String, key: String, isAccent: Boolean = false): SoftKeySpec =
     SoftKeySpec(
       label = symbol,
-      subLabel = key,
+      subLabel = "",
       payload = key,
       action = SoftKeyActionKind.ENGINE_KEY,
       isAccent = isAccent,

@@ -27,5 +27,7 @@ object RuhiNativeBridge {
 
   external fun nativeReset(handle: Long): String?
 
+  external fun nativeSetCursorPos(handle: Long, pos: Int): String?
+
   external fun nativeGetState(handle: Long): String?
 }

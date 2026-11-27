@@ -220,6 +220,8 @@ class RuhiInputMethodService : InputMethodService() {
         },
       )
 
+    card.onCursorTap = { cpPos -> dispatchEngineOp { RuhiNativeBridge.nativeSetCursorPos(it, cpPos) } }
+
     card.setOnDragTouchListener { _, event -> handleDragTouch(event) }
     card.addOnLayoutChangeListener { view, l, t, r, b, ol, ot, or_, ob ->
       if (!isFloatingMode()) return@addOnLayoutChangeListener

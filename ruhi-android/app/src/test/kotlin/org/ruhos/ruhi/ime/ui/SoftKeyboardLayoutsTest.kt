@@ -337,4 +337,58 @@ class SoftKeyboardLayoutsTest {
       assertTrue("Expected repeatable BACKSPACE in $id", backspaces.all { it.isRepeatable })
     }
   }
+
+  @Test
+  fun standardDaikienKeysOmitRedundantAsciiSubLabels() {
+    val grid =
+      SoftKeyboardLayouts.buildGrid(
+        layoutId = "standard",
+        activeChineseMode = "standard",
+        hasBuffer = false,
+        shiftState = SoftShiftState.OFF,
+      )
+    val bopoKeys = grid.mainRows.take(4).flatten()
+    assertEquals(41, bopoKeys.size)
+    assertTrue(bopoKeys.all { it.subLabel.isEmpty() })
+  }
+
+  @Test
+  fun metricsAdaptToZFlip5PortraitAndLandscape() {
+    val portrait =
+      SoftKeyboardMetricsCalculator.compute(
+        screenWidthDp = 360,
+        screenHeightDp = 820,
+        isLandscape = false,
+        heightScale = RuhiImeSettings.SOFT_KB_HEIGHT_NORMAL,
+        isFourAlphaRows = true,
+      )
+    assertFalse(portrait.isCompactLandscape)
+    assertEquals(2, portrait.boardSidePaddingDp)
+    assertTrue(portrait.showKeyPreviewPopup)
+    assertTrue(portrait.totalEstimatedHeightDp <= (820 * 0.48f).toInt())
+
+    val landscape =
+      SoftKeyboardMetricsCalculator.compute(
+        screenWidthDp = 820,
+        screenHeightDp = 360,
+        isLandscape = true,
+        heightScale = RuhiImeSettings.SOFT_KB_HEIGHT_NORMAL,
+        isFourAlphaRows = true,
+      )
+    assertTrue(landscape.isCompactLandscape)
+    assertEquals(41, landscape.boardSidePaddingDp)
+    assertFalse(landscape.showKeyPreviewPopup)
+    assertTrue(landscape.totalEstimatedHeightDp <= (360 * 0.46f).toInt().coerceIn(132, 210))
+    assertTrue(landscape.mainRowHeightDp in 24..36)
+  }
+
+  @Test
+  fun cursorPipeOffsetAdjustmentHandlesBeforeAtAndAfterPipe() {
+    assertEquals(0, InputDeskView.adjustRawOffsetForCursorPipe(0, 3))
+    assertEquals(2, InputDeskView.adjustRawOffsetForCursorPipe(2, 3))
+    assertEquals(3, InputDeskView.adjustRawOffsetForCursorPipe(3, 3))
+    assertEquals(3, InputDeskView.adjustRawOffsetForCursorPipe(4, 3))
+    assertEquals(5, InputDeskView.adjustRawOffsetForCursorPipe(6, 3))
+    assertEquals(4, InputDeskView.adjustRawOffsetForCursorPipe(4, -1))
+  }
 }

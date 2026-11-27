@@ -130,7 +130,7 @@ private fun RuhiSettingsScreen() {
       fontWeight = FontWeight.Bold,
     )
     Text(
-      text = "Android 全功能版階段二 (v0.9.6.11.27-p2.1) · 九宮格／編輯盤／剪貼簿 × 大千／許氏／倚天",
+      text = "Android 全功能版階段二 (v0.9.6.11.27-p2.2) · 窄螢幕優化 × 橫直自適應 × 輸入座點擊移游標",
       style = MaterialTheme.typography.bodyMedium,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
     )

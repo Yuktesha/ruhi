@@ -719,6 +719,34 @@ impl AndroidEngineSession {
         self.snapshot_from_response(&resp)
     }
 
+    pub fn set_cursor_position(&mut self, char_pos: usize) -> AndroidEngineSnapshot {
+        if self.is_popup_candidate_modal_active() {
+            self.engine.mode = EngineMode::Normal;
+            self.engine.candidate_target_range = None;
+            self.engine.candidate_cycle_idx = 0;
+        }
+        let clamped_pending_cur = self.pending_cursor.min(self.pending_char_len());
+        let engine_len = self.engine.composed_sentence.chars().count();
+        if self.engine_has_active_buffer()
+            && !self.engine.fsm.has_pending()
+            && !self.engine.is_latin_mode
+            && !self.engine.is_english_keyboard_mode()
+            && char_pos >= clamped_pending_cur
+            && char_pos <= clamped_pending_cur + engine_len
+        {
+            self.engine.cursor_pos =
+                (char_pos - clamped_pending_cur).min(self.engine.sentence_chars.len());
+            self.engine.update_active_candidates();
+            let resp = self.engine.build_response("set_cursor", "");
+            self.snapshot_from_response(&resp)
+        } else {
+            self.consolidate_engine_to_pending();
+            self.pending_cursor = char_pos.min(self.pending_char_len());
+            let resp = self.engine.build_response("set_cursor_pending", "");
+            self.snapshot_from_response(&resp)
+        }
+    }
+
     fn snapshot_from_response(&self, resp: &EngineResponse) -> AndroidEngineSnapshot {
         let kb_norm = RuhiEngine::normalize_keyboard_mode(&self.engine.keyboard_mode);
         let badge = self.engine.get_keyboard_mode_badge().to_string();
@@ -1359,5 +1387,49 @@ mod tests {
         assert!(home2.has_buffer);
         assert_eq!(home2.composed, "輸入輸入");
         assert_eq!(home2.cursor_pos, 0);
+    }
+
+    #[test]
+    fn test_set_cursor_position_inside_engine_and_pending() {
+        let _guard = lock_test_runtime();
+        let mut sess = make_session();
+
+        // 1. 仍在活性中文引擎緩衝區內移動游標，應保留為 "set_cursor" 並可直接按 Down 展開該位置候選字
+        let s1 = type_chars(&mut sess, "cxrxj");
+        assert!(s1.has_buffer);
+        assert_eq!(s1.composed, "輸入");
+        assert!(s1.composed.chars().count() >= 2);
+
+        let cur1 = sess.set_cursor_position(1);
+        assert_eq!(cur1.action, "set_cursor");
+        assert!(cur1.has_buffer);
+        assert_eq!(cur1.composed, "輸入");
+        assert_eq!(cur1.cursor_pos, 1);
+
+        let pop = sess.process_key_str("Down");
+        assert_eq!(pop.ui_mode, "candidates");
+        assert!(pop.show_candidates);
+        assert!(
+            pop.candidates.iter().any(|c| c == "輸"),
+            "游標移至位置 1 後展開候選應對應首字「輸」：{:?}",
+            pop.candidates
+        );
+        let _ = sess.commit_all();
+
+        // 2. pending_compose + 活性引擎組字：在 Mode C 輸入「輸入，」後再打第二段詞彙「測試」（a g j c j），
+        //    點擊前段游標位置 1 應整合並進入 "set_cursor_pending"，再按 BackSpace 精準刪除索引 0 之「輸」
+        let s2 = type_chars(&mut sess, "cxrxj,agjcj");
+        assert!(s2.has_buffer);
+        assert_eq!(s2.composed, "輸入，測試");
+
+        let cur_pending = sess.set_cursor_position(1);
+        assert_eq!(cur_pending.action, "set_cursor_pending");
+        assert!(cur_pending.has_buffer);
+        assert_eq!(cur_pending.composed, "輸入，測試");
+        assert_eq!(cur_pending.cursor_pos, 1);
+
+        let bs = sess.process_key_str("BackSpace");
+        assert_eq!(bs.composed, "入，測試");
+        assert_eq!(bs.cursor_pos, 0);
     }
 }
