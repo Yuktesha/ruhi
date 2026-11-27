@@ -9,21 +9,31 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import org.ruhos.ruhi.ime.config.RuhiImeSettings
+import org.ruhos.ruhi.ime.data.ClipboardEntry
 
 class SoftKeyboardView(
   context: Context,
   private val onKeyAction: (SoftKeyActionKind, String) -> Unit,
 ) : LinearLayout(context) {
+
+  var onClipboardPaste: (String) -> Unit = {}
+  var onClipboardTogglePin: (String) -> Unit = {}
+  var onClipboardDelete: (String) -> Unit = {}
+  var onClipboardClearUnpinned: () -> Unit = {}
+  var onClipboardToggleEnabled: () -> Unit = {}
+  var onClipboardPanelOpened: () -> Unit = {}
 
   private data class ThemePalette(
     val boardBg: Int,
@@ -41,10 +51,15 @@ class SoftKeyboardView(
   private val palette: ThemePalette
   private val mainHandler = Handler(Looper.getMainLooper())
 
-  private var inSymbolsLayer: Boolean = false
+  private var activePanel: SoftPanelMode = SoftPanelMode.ALPHA
   private var symbolPage: Int = 1
   private var shiftState: SoftShiftState = SoftShiftState.OFF
+  private var selectionActive: Boolean = false
   private var lastShiftTapTimeMs: Long = 0L
+
+  private var clipboardEntries: List<ClipboardEntry> = emptyList()
+  private var clipboardEnabled: Boolean = true
+  private var clipboardDataRevision: Long = 0L
 
   private var lastKeyboardMode: String = "hsu"
   private var lastActiveChineseMode: String = "hsu"
@@ -55,11 +70,15 @@ class SoftKeyboardView(
 
   private var renderedSignature: String? = null
 
-  private val backspaceRepeatRunnable =
+  private var repeatAction: SoftKeyActionKind? = null
+  private var repeatPayload: String = ""
+
+  private val keyRepeatRunnable =
     object : Runnable {
       override fun run() {
-        onKeyAction(SoftKeyActionKind.BACKSPACE, "")
-        mainHandler.postDelayed(this, BACKSPACE_REPEAT_MS)
+        val action = repeatAction ?: return
+        onKeyAction(action, repeatPayload)
+        mainHandler.postDelayed(this, KEY_REPEAT_MS)
       }
     }
 
@@ -112,7 +131,25 @@ class SoftKeyboardView(
 
   override fun onDetachedFromWindow() {
     super.onDetachedFromWindow()
-    mainHandler.removeCallbacks(backspaceRepeatRunnable)
+    stopKeyRepeat()
+  }
+
+  fun setPanelMode(mode: SoftPanelMode) {
+    activePanel = mode
+    selectionActive = false
+    if (mode == SoftPanelMode.CLIPBOARD) {
+      onClipboardPanelOpened()
+    }
+    rebuildGridIfNeeded()
+  }
+
+  fun setClipboardData(entries: List<ClipboardEntry>, enabled: Boolean) {
+    clipboardEntries = entries
+    clipboardEnabled = enabled
+    clipboardDataRevision += 1L
+    if (activePanel == SoftPanelMode.CLIPBOARD) {
+      rebuildGridIfNeeded()
+    }
   }
 
   fun renderState(
@@ -133,16 +170,46 @@ class SoftKeyboardView(
     rebuildGridIfNeeded()
   }
 
+  private fun stopKeyRepeat() {
+    repeatAction = null
+    repeatPayload = ""
+    mainHandler.removeCallbacks(keyRepeatRunnable)
+  }
+
   private fun rebuildGridIfNeeded() {
-    val layoutId = if (inSymbolsLayer) "symbols" else lastKeyboardMode
     val scale = lastSettings.softKeyboardHeightScale
-    val sig = "$layoutId|$lastActiveChineseMode|$shiftState|$symbolPage|$scale"
+    val sig =
+      if (activePanel == SoftPanelMode.CLIPBOARD) {
+        "CLIPBOARD|$scale|$clipboardEnabled|$clipboardDataRevision"
+      } else {
+        "$activePanel|$lastKeyboardMode|$lastActiveChineseMode|$shiftState|$symbolPage|$selectionActive|$scale"
+      }
     if (sig == renderedSignature && childCount > 0) {
       return
     }
     renderedSignature = sig
-    mainHandler.removeCallbacks(backspaceRepeatRunnable)
+    stopKeyRepeat()
 
+    removeAllViews()
+
+    val utilHeightPx = dp(utilityRowHeightDp(scale))
+    if (activePanel == SoftPanelMode.CLIPBOARD) {
+      val utilSpec = SoftKeyboardLayouts.utilityRow(SoftPanelMode.CLIPBOARD)
+      addView(
+        buildRowView(utilSpec, utilHeightPx, isUtilityRow = true),
+        LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+          bottomMargin = dp(4)
+        },
+      )
+      val bodyHeightPx = 4 * dp(mainRowHeightDp(scale, isFourAlphaRows = false)) + 3 * dp(5)
+      addView(
+        buildClipboardPanelView(),
+        LayoutParams(LayoutParams.MATCH_PARENT, bodyHeightPx),
+      )
+      return
+    }
+
+    val layoutId = if (activePanel == SoftPanelMode.SYMBOLS) "symbols" else lastKeyboardMode
     val grid =
       SoftKeyboardLayouts.buildGrid(
         layoutId = layoutId,
@@ -150,11 +217,10 @@ class SoftKeyboardView(
         hasBuffer = lastHasBuffer,
         shiftState = shiftState,
         symbolPage = symbolPage,
+        panelMode = activePanel,
+        selectionActive = selectionActive,
       )
 
-    removeAllViews()
-
-    val utilHeightPx = dp(utilityRowHeightDp(scale))
     val keyHeightPx = dp(mainRowHeightDp(scale, grid.isFourAlphaRows))
 
     addView(
@@ -173,6 +239,214 @@ class SoftKeyboardView(
           }
         },
       )
+    }
+  }
+
+  private fun buildClipboardPanelView(): View {
+    val panel =
+      LinearLayout(context).apply {
+        orientation = VERTICAL
+      }
+
+    val header =
+      LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = dp(32)
+      }
+
+    val statusText = if (clipboardEnabled) "記錄中（點此暫停）" else "已暫停（點此啟用）"
+    val statusPill =
+      buildSmallPill(
+        label = statusText,
+        bgColor = if (clipboardEnabled) palette.accentBg else palette.fnKeyBg,
+        textColor = if (clipboardEnabled) palette.textOnAccent else palette.textPrimary,
+      ) {
+        triggerTapHaptic(it)
+        onClipboardToggleEnabled()
+      }
+    header.addView(statusPill, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+
+    header.addView(View(context), LayoutParams(0, 1, 1f))
+
+    val clearPill =
+      buildSmallPill(
+        label = "清除未釘選",
+        bgColor = palette.fnKeyBg,
+        textColor = palette.textPrimary,
+      ) {
+        triggerTapHaptic(it)
+        onClipboardClearUnpinned()
+      }
+    header.addView(
+      clearPill,
+      LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+        rightMargin = dp(6)
+      },
+    )
+
+    val backPill =
+      buildSmallPill(
+        label = "返回",
+        bgColor = palette.fnKeyBg,
+        textColor = palette.textPrimary,
+      ) {
+        triggerTapHaptic(it)
+        setPanelMode(SoftPanelMode.ALPHA)
+      }
+    header.addView(backPill, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+
+    panel.addView(
+      header,
+      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+        bottomMargin = dp(6)
+      },
+    )
+
+    val scroll =
+      ScrollView(context).apply {
+        isFillViewport = true
+      }
+
+    if (clipboardEntries.isEmpty()) {
+      val emptyView =
+        TextView(context).apply {
+          text = "尚未記錄剪貼簿內容\n（系統密碼等敏感複製不會留存）"
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+          setTextColor(palette.textMuted)
+          gravity = Gravity.CENTER
+          setPadding(dp(12), dp(16), dp(12), dp(16))
+        }
+      scroll.addView(emptyView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    } else {
+      val listContainer =
+        LinearLayout(context).apply {
+          orientation = VERTICAL
+        }
+      val rows = clipboardEntries.chunked(2)
+      rows.forEachIndexed { rowIdx, pair ->
+        val row =
+          LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+          }
+        pair.forEachIndexed { colIdx, entry ->
+          val card = buildClipCard(entry)
+          row.addView(
+            card,
+            LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+              if (colIdx == 0) rightMargin = dp(6)
+            },
+          )
+        }
+        if (pair.size == 1) {
+          row.addView(View(context), LayoutParams(0, 1, 1f))
+        }
+        listContainer.addView(
+          row,
+          LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            if (rowIdx < rows.lastIndex) bottomMargin = dp(6)
+          },
+        )
+      }
+      scroll.addView(
+        listContainer,
+        LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
+      )
+    }
+
+    panel.addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+    return panel
+  }
+
+  private fun buildClipCard(entry: ClipboardEntry): View {
+    val card =
+      LinearLayout(context).apply {
+        orientation = VERTICAL
+        background = keyBackground(palette.keyBg, dp(8).toFloat())
+        setPadding(dp(8), dp(6), dp(8), dp(6))
+        isClickable = true
+        setOnClickListener {
+          triggerTapHaptic(it)
+          onClipboardPaste(entry.text)
+        }
+      }
+
+    val preview =
+      TextView(context).apply {
+        text = entry.text
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        setTextColor(palette.textPrimary)
+        maxLines = 2
+        ellipsize = TextUtils.TruncateAt.END
+        minLines = 2
+      }
+    card.addView(preview, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+    val actionRow =
+      LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.END or Gravity.CENTER_VERTICAL
+      }
+
+    val pinPill =
+      buildSmallPill(
+        label = if (entry.pinned) "📌" else "☆",
+        bgColor = if (entry.pinned) palette.accentBg else palette.fnKeyBg,
+        textColor = if (entry.pinned) palette.textOnAccent else palette.textMuted,
+      ) {
+        triggerTapHaptic(it)
+        onClipboardTogglePin(entry.id)
+      }
+    actionRow.addView(
+      pinPill,
+      LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+        rightMargin = dp(4)
+      },
+    )
+
+    val deletePill =
+      buildSmallPill(
+        label = "✕",
+        bgColor = palette.fnKeyBg,
+        textColor = palette.textMuted,
+      ) {
+        triggerTapHaptic(it)
+        onClipboardDelete(entry.id)
+      }
+    actionRow.addView(deletePill, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+
+    card.addView(
+      actionRow,
+      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+        topMargin = dp(4)
+      },
+    )
+
+    return card
+  }
+
+  private fun buildSmallPill(
+    label: String,
+    bgColor: Int,
+    textColor: Int,
+    onClick: (View) -> Unit,
+  ): TextView =
+    TextView(context).apply {
+      text = label
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+      setTextColor(textColor)
+      typeface = Typeface.DEFAULT_BOLD
+      gravity = Gravity.CENTER
+      background = keyBackground(bgColor, dp(6).toFloat())
+      setPadding(dp(8), dp(4), dp(8), dp(4))
+      isClickable = true
+      setOnClickListener(onClick)
+    }
+
+  private fun triggerTapHaptic(view: View) {
+    if (hapticEnabled) {
+      view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
     }
   }
 
@@ -198,6 +472,21 @@ class SoftKeyboardView(
       row.addView(keyView, lp)
     }
     return row
+  }
+
+  private fun effectivePayload(spec: SoftKeySpec): String {
+    val isNavKey =
+      spec.action == SoftKeyActionKind.LEFT ||
+        spec.action == SoftKeyActionKind.RIGHT ||
+        spec.action == SoftKeyActionKind.UP ||
+        spec.action == SoftKeyActionKind.DOWN ||
+        spec.action == SoftKeyActionKind.HOME ||
+        spec.action == SoftKeyActionKind.END
+    return if (selectionActive && activePanel == SoftPanelMode.EDIT && isNavKey) {
+      "select"
+    } else {
+      spec.payload
+    }
   }
 
   @SuppressLint("ClickableViewAccessibility")
@@ -246,7 +535,8 @@ class SoftKeyboardView(
 
     val labelSizeSp =
       when {
-        isUtilityRow -> 12f
+        isUtilityRow -> 11.5f
+        spec.isLarge -> 22f
         spec.label.length >= 4 -> 13f
         spec.subLabel.isNotEmpty() -> 15.5f
         else -> 17.5f
@@ -257,7 +547,8 @@ class SoftKeyboardView(
         setTextSize(TypedValue.COMPLEX_UNIT_SP, labelSizeSp)
         setTextColor(fgPrimary)
         typeface =
-          if (spec.isAccent || spec.isFunction) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+          if (spec.isAccent || spec.isFunction || spec.isLarge) Typeface.DEFAULT_BOLD
+          else Typeface.DEFAULT
         gravity = Gravity.CENTER
         maxLines = 1
         setSingleLine(true)
@@ -272,20 +563,21 @@ class SoftKeyboardView(
       when (event.actionMasked) {
         MotionEvent.ACTION_DOWN -> {
           v.background = keyBackground(pressedBg, radiusPx)
-          if (hapticEnabled) {
-            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-          }
-          if (spec.action == SoftKeyActionKind.BACKSPACE) {
-            onKeyAction(SoftKeyActionKind.BACKSPACE, "")
-            mainHandler.removeCallbacks(backspaceRepeatRunnable)
-            mainHandler.postDelayed(backspaceRepeatRunnable, BACKSPACE_INITIAL_DELAY_MS)
+          triggerTapHaptic(v)
+          if (spec.isRepeatable) {
+            val payload = effectivePayload(spec)
+            repeatAction = spec.action
+            repeatPayload = payload
+            onKeyAction(spec.action, payload)
+            mainHandler.removeCallbacks(keyRepeatRunnable)
+            mainHandler.postDelayed(keyRepeatRunnable, KEY_REPEAT_INITIAL_DELAY_MS)
           }
           true
         }
         MotionEvent.ACTION_UP -> {
           v.background = keyBackground(normalBg, radiusPx)
-          if (spec.action == SoftKeyActionKind.BACKSPACE) {
-            mainHandler.removeCallbacks(backspaceRepeatRunnable)
+          if (spec.isRepeatable) {
+            stopKeyRepeat()
           } else {
             dispatchKeySpec(spec)
           }
@@ -293,8 +585,8 @@ class SoftKeyboardView(
         }
         MotionEvent.ACTION_CANCEL -> {
           v.background = keyBackground(normalBg, radiusPx)
-          if (spec.action == SoftKeyActionKind.BACKSPACE) {
-            mainHandler.removeCallbacks(backspaceRepeatRunnable)
+          if (spec.isRepeatable) {
+            stopKeyRepeat()
           }
           true
         }
@@ -307,13 +599,43 @@ class SoftKeyboardView(
 
   private fun dispatchKeySpec(spec: SoftKeySpec) {
     when (spec.action) {
+      SoftKeyActionKind.SWITCH_TO_NUMPAD -> {
+        activePanel =
+          if (activePanel == SoftPanelMode.NUMPAD) SoftPanelMode.ALPHA else SoftPanelMode.NUMPAD
+        selectionActive = false
+        rebuildGridIfNeeded()
+      }
+      SoftKeyActionKind.SWITCH_TO_EDIT -> {
+        activePanel =
+          if (activePanel == SoftPanelMode.EDIT) SoftPanelMode.ALPHA else SoftPanelMode.EDIT
+        selectionActive = false
+        rebuildGridIfNeeded()
+      }
+      SoftKeyActionKind.SWITCH_TO_CLIPBOARD -> {
+        if (activePanel == SoftPanelMode.CLIPBOARD) {
+          activePanel = SoftPanelMode.ALPHA
+          selectionActive = false
+          rebuildGridIfNeeded()
+        } else {
+          activePanel = SoftPanelMode.CLIPBOARD
+          selectionActive = false
+          onClipboardPanelOpened()
+          rebuildGridIfNeeded()
+        }
+      }
       SoftKeyActionKind.SWITCH_TO_SYMBOLS -> {
-        inSymbolsLayer = true
+        activePanel = SoftPanelMode.SYMBOLS
+        selectionActive = false
         symbolPage = spec.payload.toIntOrNull()?.coerceIn(1, 2) ?: 1
         rebuildGridIfNeeded()
       }
       SoftKeyActionKind.SWITCH_TO_ALPHA -> {
-        inSymbolsLayer = false
+        activePanel = SoftPanelMode.ALPHA
+        selectionActive = false
+        rebuildGridIfNeeded()
+      }
+      SoftKeyActionKind.TOGGLE_SELECT -> {
+        selectionActive = !selectionActive
         rebuildGridIfNeeded()
       }
       SoftKeyActionKind.SHIFT -> {
@@ -333,15 +655,25 @@ class SoftKeyboardView(
         rebuildGridIfNeeded()
       }
       SoftKeyActionKind.TOGGLE_MODE -> {
-        inSymbolsLayer = false
+        activePanel = SoftPanelMode.ALPHA
+        selectionActive = false
         onKeyAction(SoftKeyActionKind.TOGGLE_MODE, spec.payload)
         rebuildGridIfNeeded()
       }
-      else -> {
+      SoftKeyActionKind.COPY,
+      SoftKeyActionKind.CUT,
+      SoftKeyActionKind.PASTE -> {
         onKeyAction(spec.action, spec.payload)
+        if (selectionActive) {
+          selectionActive = false
+          rebuildGridIfNeeded()
+        }
+      }
+      else -> {
+        onKeyAction(spec.action, effectivePayload(spec))
         if (
           spec.action == SoftKeyActionKind.ENGINE_KEY &&
-            !inSymbolsLayer &&
+            activePanel == SoftPanelMode.ALPHA &&
             lastKeyboardMode == "english" &&
             shiftState == SoftShiftState.ONCE &&
             spec.payload.length == 1 &&
@@ -389,8 +721,8 @@ class SoftKeyboardView(
       .toInt()
 
   companion object {
-    private const val BACKSPACE_INITIAL_DELAY_MS = 400L
-    private const val BACKSPACE_REPEAT_MS = 55L
+    private const val KEY_REPEAT_INITIAL_DELAY_MS = 400L
+    private const val KEY_REPEAT_MS = 55L
     private const val DOUBLE_SHIFT_WINDOW_MS = 350L
   }
 }

@@ -527,6 +527,22 @@ impl AndroidEngineSession {
             }
         }
 
+        if self.has_buffer()
+            && !self.is_popup_candidate_modal_active()
+            && matches!(key_str, "Home" | "home" | "End" | "end")
+        {
+            self.consolidate_engine_to_pending();
+            if matches!(key_str, "Home" | "home") {
+                self.pending_cursor = 0;
+                let resp = self.engine.build_response("cursor_home_pending", "");
+                return self.snapshot_from_response(&resp);
+            } else {
+                self.pending_cursor = self.pending_char_len();
+                let resp = self.engine.build_response("cursor_end_pending", "");
+                return self.snapshot_from_response(&resp);
+            }
+        }
+
         if self.engine_has_active_buffer()
             && !self.pending_compose.is_empty()
             && !self.is_popup_candidate_modal_active()
@@ -1310,5 +1326,38 @@ mod tests {
         assert_eq!(a_comma.action, "commit_punctuation");
         assert_eq!(a_comma.committed_chunk, "輸入，");
         assert!(!a_comma.has_buffer);
+    }
+
+    #[test]
+    fn test_home_and_end_work_with_active_engine_buffer() {
+        let _guard = lock_test_runtime();
+        let mut sess = make_session();
+
+        let s1 = type_chars(&mut sess, "cxrxj");
+        assert!(s1.has_buffer);
+        assert_eq!(s1.composed, "輸入");
+        assert_eq!(s1.committed_chunk, "");
+
+        let home = sess.process_key_str("Home");
+        assert_eq!(home.action, "cursor_home_pending");
+        assert!(home.has_buffer);
+        assert_eq!(home.composed, "輸入");
+        assert_eq!(home.cursor_pos, 0);
+
+        let end = sess.process_key_str("End");
+        assert_eq!(end.action, "cursor_end_pending");
+        assert!(end.has_buffer);
+        assert_eq!(end.composed, "輸入");
+        assert_eq!(end.cursor_pos, end.composed.chars().count());
+
+        let s2 = type_chars(&mut sess, "cxrxj");
+        assert!(s2.has_buffer);
+        assert_eq!(s2.composed, "輸入輸入");
+
+        let home2 = sess.process_key_str("Home");
+        assert_eq!(home2.action, "cursor_home_pending");
+        assert!(home2.has_buffer);
+        assert_eq!(home2.composed, "輸入輸入");
+        assert_eq!(home2.cursor_pos, 0);
     }
 }

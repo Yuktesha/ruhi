@@ -19,7 +19,7 @@ class SoftKeyboardLayoutsTest {
       )
 
     assertTrue(grid.isFourAlphaRows)
-    assertEquals(5, grid.utilityRow.size)
+    assertEquals(6, grid.utilityRow.size)
     assertEquals(5, grid.mainRows.size)
     assertEquals(11, grid.mainRows[0].size)
     assertEquals(10, grid.mainRows[1].size)
@@ -207,5 +207,134 @@ class SoftKeyboardLayoutsTest {
     val overrideJson = custom.toEngineConfigJson(initialModeOverride = "english", chineseModeOverride = "standard")
     assertTrue(overrideJson.contains("\"initial_keyboard_mode\":\"english\""))
     assertTrue(overrideJson.contains("\"chinese_keyboard_mode\":\"standard\""))
+    assertTrue(defaults.clipboardHistoryEnabled)
+  }
+
+  @Test
+  fun utilityRowHasSixCompactButtonsAndReflectsActivePanelAccent() {
+    val alphaUtil = SoftKeyboardLayouts.utilityRow(SoftPanelMode.ALPHA)
+    assertEquals(6, alphaUtil.size)
+    assertEquals(listOf("九宮", "編輯", "剪貼", "↓選字", "Tab", "換行"), alphaUtil.map { it.label })
+    assertEquals(
+      listOf(
+        SoftKeyActionKind.SWITCH_TO_NUMPAD,
+        SoftKeyActionKind.SWITCH_TO_EDIT,
+        SoftKeyActionKind.SWITCH_TO_CLIPBOARD,
+        SoftKeyActionKind.DOWN,
+        SoftKeyActionKind.TAB,
+        SoftKeyActionKind.NEWLINE,
+      ),
+      alphaUtil.map { it.action },
+    )
+    assertTrue(alphaUtil.none { it.isAccent })
+
+    val numpadUtil = SoftKeyboardLayouts.utilityRow(SoftPanelMode.NUMPAD)
+    assertTrue(numpadUtil[0].isAccent)
+    assertFalse(numpadUtil[1].isAccent)
+    assertFalse(numpadUtil[2].isAccent)
+
+    val editUtil = SoftKeyboardLayouts.utilityRow(SoftPanelMode.EDIT)
+    assertFalse(editUtil[0].isAccent)
+    assertTrue(editUtil[1].isAccent)
+    assertFalse(editUtil[2].isAccent)
+
+    val clipUtil = SoftKeyboardLayouts.utilityRow(SoftPanelMode.CLIPBOARD)
+    assertFalse(clipUtil[0].isAccent)
+    assertFalse(clipUtil[1].isAccent)
+    assertTrue(clipUtil[2].isAccent)
+  }
+
+  @Test
+  fun numpadGridCoversDigitsOperatorsAndRepeatableBackspace() {
+    val grid =
+      SoftKeyboardLayouts.buildGrid(
+        layoutId = "standard",
+        activeChineseMode = "standard",
+        hasBuffer = false,
+        shiftState = SoftShiftState.OFF,
+        panelMode = SoftPanelMode.NUMPAD,
+      )
+    assertFalse(grid.isFourAlphaRows)
+    assertEquals(4, grid.mainRows.size)
+    assertTrue(grid.mainRows.all { it.size == 5 })
+    assertTrue(grid.utilityRow[0].isAccent)
+
+    val allKeys = grid.mainRows.flatten()
+    val digitLabels = ('0'..'9').map { it.toString() }.toSet()
+    val digits = allKeys.filter { it.label in digitLabels }
+    assertEquals(digitLabels, digits.map { it.label }.toSet())
+    assertTrue(digits.all { it.isLarge && it.action == SoftKeyActionKind.DIRECT_TEXT })
+
+    val ops = allKeys.filter { it.label in setOf("-", "+", "*", "/") }
+    assertEquals(setOf("-", "+", "*", "/"), ops.map { it.payload }.toSet())
+    assertTrue(ops.all { it.action == SoftKeyActionKind.DIRECT_TEXT && it.isFunction })
+
+    val backspace = allKeys.first { it.action == SoftKeyActionKind.BACKSPACE }
+    assertTrue(backspace.isRepeatable)
+    assertTrue(allKeys.any { it.action == SoftKeyActionKind.SWITCH_TO_ALPHA })
+    assertTrue(allKeys.any { it.action == SoftKeyActionKind.ENTER && it.isAccent })
+  }
+
+  @Test
+  fun editGridSupportsNavigationSelectionActionsAndRepeatableKeys() {
+    val idleGrid = SoftKeyboardLayouts.buildEditGrid(selectionActive = false)
+    assertFalse(idleGrid.isFourAlphaRows)
+    assertEquals(4, idleGrid.mainRows.size)
+    assertTrue(idleGrid.utilityRow[1].isAccent)
+
+    val idleKeys = idleGrid.mainRows.flatten()
+    assertTrue(idleKeys.any { it.action == SoftKeyActionKind.HOME })
+    assertTrue(idleKeys.any { it.action == SoftKeyActionKind.END })
+    assertTrue(idleKeys.any { it.action == SoftKeyActionKind.SELECT_ALL })
+    assertTrue(idleKeys.any { it.action == SoftKeyActionKind.COPY })
+    assertTrue(idleKeys.any { it.action == SoftKeyActionKind.CUT })
+    assertTrue(idleKeys.any { it.action == SoftKeyActionKind.PASTE })
+
+    val selectIdle = idleKeys.first { it.action == SoftKeyActionKind.TOGGLE_SELECT }
+    assertEquals("選取", selectIdle.label)
+    assertFalse(selectIdle.isAccent)
+
+    val repeatableActions = idleKeys.filter { it.isRepeatable }.map { it.action }.toSet()
+    assertEquals(
+      setOf(
+        SoftKeyActionKind.UP,
+        SoftKeyActionKind.DOWN,
+        SoftKeyActionKind.LEFT,
+        SoftKeyActionKind.RIGHT,
+        SoftKeyActionKind.BACKSPACE,
+      ),
+      repeatableActions,
+    )
+
+    val selectingGrid =
+      SoftKeyboardLayouts.buildGrid(
+        layoutId = "hsu",
+        activeChineseMode = "hsu",
+        hasBuffer = false,
+        shiftState = SoftShiftState.OFF,
+        panelMode = SoftPanelMode.EDIT,
+        selectionActive = true,
+      )
+    val selectActive =
+      selectingGrid.mainRows.flatten().first { it.action == SoftKeyActionKind.TOGGLE_SELECT }
+    assertEquals("選取中", selectActive.label)
+    assertTrue(selectActive.isAccent)
+  }
+
+  @Test
+  fun backspaceIsRepeatableAcrossAllStandardAndSymbolLayouts() {
+    val layouts = listOf("standard", "hsu", "et26", "english", "symbols")
+    for (id in layouts) {
+      val grid =
+        SoftKeyboardLayouts.buildGrid(
+          layoutId = id,
+          activeChineseMode = "hsu",
+          hasBuffer = false,
+          shiftState = SoftShiftState.OFF,
+        )
+      val backspaces = grid.mainRows.flatten().filter { it.action == SoftKeyActionKind.BACKSPACE }
+      assertTrue("Expected BACKSPACE in $id", backspaces.isNotEmpty())
+      assertTrue("Expected repeatable BACKSPACE in $id", backspaces.all { it.isRepeatable })
+    }
   }
 }

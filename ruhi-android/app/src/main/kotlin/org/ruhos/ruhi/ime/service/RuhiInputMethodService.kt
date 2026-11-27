@@ -1,6 +1,8 @@
 package org.ruhos.ruhi.ime.service
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
@@ -9,8 +11,11 @@ import android.graphics.drawable.ColorDrawable
 import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -30,6 +35,7 @@ import kotlin.math.roundToInt
 import org.ruhos.ruhi.ime.MainActivity
 import org.ruhos.ruhi.ime.config.RuhiImeSettings
 import org.ruhos.ruhi.ime.config.RuhiPrefs
+import org.ruhos.ruhi.ime.data.ClipboardHistoryStore
 import org.ruhos.ruhi.ime.data.RuhiAssetManager
 import org.ruhos.ruhi.ime.nativebridge.EngineSnapshot
 import org.ruhos.ruhi.ime.nativebridge.RuhiNativeBridge
@@ -40,6 +46,7 @@ import org.ruhos.ruhi.ime.ui.DeskPositionCalculator
 import org.ruhos.ruhi.ime.ui.InputDeskView
 import org.ruhos.ruhi.ime.ui.SoftKeyActionKind
 import org.ruhos.ruhi.ime.ui.SoftKeyboardView
+import org.ruhos.ruhi.ime.ui.SoftPanelMode
 
 class RuhiInputMethodService : InputMethodService() {
   private val mainHandler = Handler(Looper.getMainLooper())
@@ -77,6 +84,12 @@ class RuhiInputMethodService : InputMethodService() {
   private var deskView: InputDeskView? = null
   private var softKeyboardVisible: Boolean = false
   private var lastHasHardKeyboard: Boolean = false
+  private var autoOpenedNumpad: Boolean = false
+
+  private lateinit var clipboardStore: ClipboardHistoryStore
+  private var clipboardManager: ClipboardManager? = null
+  private val primaryClipListener =
+    ClipboardManager.OnPrimaryClipChangedListener { captureCurrentPrimaryClip() }
 
   private var latestCursorAnchor: CursorAnchor? = null
   private var lastComputedDeskPos: ComputedDeskPos? = null
@@ -105,6 +118,10 @@ class RuhiInputMethodService : InputMethodService() {
     lastHasHardKeyboard = hasHard
     softKeyboardVisible = nextSoftVisible
     latestKeyboardMode = initMode
+
+    clipboardStore = ClipboardHistoryStore(applicationContext)
+    clipboardManager = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
+    clipboardManager?.addPrimaryClipChangedListener(primaryClipListener)
 
     engineExecutor.execute {
       try {
@@ -152,7 +169,35 @@ class RuhiInputMethodService : InputMethodService() {
         }
       }
 
-    val softKb = SoftKeyboardView(this) { kind, payload -> handleSoftKeyAction(kind, payload) }
+    val softKb =
+      SoftKeyboardView(this) { kind, payload -> handleSoftKeyAction(kind, payload) }.apply {
+        onClipboardPaste = { text -> handleClipboardPaste(text) }
+        onClipboardTogglePin = { id ->
+          setClipboardData(clipboardStore.togglePin(id), currentSettings.clipboardHistoryEnabled)
+        }
+        onClipboardDelete = { id ->
+          setClipboardData(clipboardStore.delete(id), currentSettings.clipboardHistoryEnabled)
+        }
+        onClipboardClearUnpinned = {
+          setClipboardData(clipboardStore.clearUnpinned(), currentSettings.clipboardHistoryEnabled)
+        }
+        onClipboardToggleEnabled = {
+          val updated =
+            RuhiPrefs.update(this@RuhiInputMethodService) {
+              it.copy(clipboardHistoryEnabled = !it.clipboardHistoryEnabled)
+            }
+          currentSettings = updated
+          if (updated.clipboardHistoryEnabled) {
+            captureCurrentPrimaryClip()
+          }
+          setClipboardData(clipboardStore.loadEntries(), updated.clipboardHistoryEnabled)
+        }
+        onClipboardPanelOpened = {
+          captureCurrentPrimaryClip()
+          setClipboardData(clipboardStore.loadEntries(), currentSettings.clipboardHistoryEnabled)
+        }
+        setClipboardData(clipboardStore.loadEntries(), currentSettings.clipboardHistoryEnabled)
+      }
 
     val card =
       InputDeskView(
@@ -253,6 +298,18 @@ class RuhiInputMethodService : InputMethodService() {
   override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
     super.onStartInputView(info, restarting)
     syncLayoutModeAndEngine(forceSyncEngine = false)
+    val inputClass = (info?.inputType ?: 0) and InputType.TYPE_MASK_CLASS
+    val wantsNumpad =
+      inputClass == InputType.TYPE_CLASS_NUMBER ||
+        inputClass == InputType.TYPE_CLASS_PHONE ||
+        inputClass == InputType.TYPE_CLASS_DATETIME
+    if (wantsNumpad) {
+      autoOpenedNumpad = true
+      softKeyboardView?.setPanelMode(SoftPanelMode.NUMPAD)
+    } else if (autoOpenedNumpad || !restarting) {
+      autoOpenedNumpad = false
+      softKeyboardView?.setPanelMode(SoftPanelMode.ALPHA)
+    }
     requestCursorTracking()
   }
 
@@ -417,6 +474,7 @@ class RuhiInputMethodService : InputMethodService() {
 
   override fun onDestroy() {
     super.onDestroy()
+    clipboardManager?.removePrimaryClipChangedListener(primaryClipListener)
     val handle = engineHandle
     engineHandle = 0L
     engineReady = false
@@ -474,7 +532,44 @@ class RuhiInputMethodService : InputMethodService() {
     repositionFloatingDesk()
   }
 
+  private fun captureCurrentPrimaryClip() {
+    if (!currentSettings.clipboardHistoryEnabled) return
+    val clip = clipboardManager?.primaryClip ?: return
+    if (clip.itemCount <= 0) return
+    val extras = clip.description?.extras
+    val isSensitive = extras?.getBoolean("android.content.extra.IS_SENSITIVE", false) == true
+    if (isSensitive) return
+    val text = clip.getItemAt(0)?.coerceToText(this)?.toString() ?: return
+    if (text.isBlank()) return
+    val updated = clipboardStore.record(text)
+    softKeyboardView?.setClipboardData(updated, currentSettings.clipboardHistoryEnabled)
+  }
+
+  private fun handleClipboardPaste(text: String) {
+    if (text.isEmpty()) return
+    if (isPasswordField || !engineReady || engineHandle == 0L) {
+      currentInputConnection?.commitText(text, 1)
+    } else {
+      dispatchEngineOp { RuhiNativeBridge.nativeInsertDirectText(it, text) }
+    }
+  }
+
+  private fun sendNavKey(keyCode: Int, withShift: Boolean, withCtrl: Boolean = false) {
+    val ic = currentInputConnection ?: return
+    var meta = 0
+    if (withShift) meta = meta or KeyEvent.META_SHIFT_ON
+    if (withCtrl) meta = meta or KeyEvent.META_CTRL_ON
+    val now = SystemClock.uptimeMillis()
+    ic.sendKeyEvent(
+      KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0)
+    )
+    ic.sendKeyEvent(
+      KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0)
+    )
+  }
+
   private fun handleSoftKeyAction(kind: SoftKeyActionKind, payload: String) {
+    val withShift = payload == "select"
     if (isPasswordField) {
       when (kind) {
         SoftKeyActionKind.ENGINE_KEY,
@@ -487,13 +582,27 @@ class RuhiInputMethodService : InputMethodService() {
         SoftKeyActionKind.BACKSPACE -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
         SoftKeyActionKind.ENTER,
         SoftKeyActionKind.NEWLINE -> sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
-        SoftKeyActionKind.LEFT -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT)
-        SoftKeyActionKind.RIGHT -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT)
-        SoftKeyActionKind.UP -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_UP)
-        SoftKeyActionKind.DOWN -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_DOWN)
+        SoftKeyActionKind.LEFT -> sendNavKey(KeyEvent.KEYCODE_DPAD_LEFT, withShift)
+        SoftKeyActionKind.RIGHT -> sendNavKey(KeyEvent.KEYCODE_DPAD_RIGHT, withShift)
+        SoftKeyActionKind.UP -> sendNavKey(KeyEvent.KEYCODE_DPAD_UP, withShift)
+        SoftKeyActionKind.DOWN -> sendNavKey(KeyEvent.KEYCODE_DPAD_DOWN, withShift)
+        SoftKeyActionKind.HOME -> sendNavKey(KeyEvent.KEYCODE_MOVE_HOME, withShift)
+        SoftKeyActionKind.END -> sendNavKey(KeyEvent.KEYCODE_MOVE_END, withShift)
+        SoftKeyActionKind.SELECT_ALL ->
+          currentInputConnection?.performContextMenuAction(android.R.id.selectAll)
+        SoftKeyActionKind.COPY ->
+          currentInputConnection?.performContextMenuAction(android.R.id.copy)
+        SoftKeyActionKind.CUT ->
+          currentInputConnection?.performContextMenuAction(android.R.id.cut)
+        SoftKeyActionKind.PASTE ->
+          currentInputConnection?.performContextMenuAction(android.R.id.paste)
         SoftKeyActionKind.TOGGLE_MODE,
         SoftKeyActionKind.SWITCH_TO_SYMBOLS,
         SoftKeyActionKind.SWITCH_TO_ALPHA,
+        SoftKeyActionKind.SWITCH_TO_NUMPAD,
+        SoftKeyActionKind.SWITCH_TO_EDIT,
+        SoftKeyActionKind.SWITCH_TO_CLIPBOARD,
+        SoftKeyActionKind.TOGGLE_SELECT,
         SoftKeyActionKind.SHIFT -> {}
       }
       return
@@ -502,12 +611,27 @@ class RuhiInputMethodService : InputMethodService() {
     if (!engineReady || engineHandle == 0L) {
       when (kind) {
         SoftKeyActionKind.BACKSPACE -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+        SoftKeyActionKind.TAB -> sendDownUpKeyEvents(KeyEvent.KEYCODE_TAB)
         SoftKeyActionKind.ENTER ->
           if (!sendDefaultEditorAction(true)) sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
         SoftKeyActionKind.NEWLINE -> currentInputConnection?.commitText("\n", 1)
         SoftKeyActionKind.DIRECT_TEXT -> {
           if (payload.isNotEmpty()) currentInputConnection?.commitText(payload, 1)
         }
+        SoftKeyActionKind.LEFT -> sendNavKey(KeyEvent.KEYCODE_DPAD_LEFT, withShift)
+        SoftKeyActionKind.RIGHT -> sendNavKey(KeyEvent.KEYCODE_DPAD_RIGHT, withShift)
+        SoftKeyActionKind.UP -> sendNavKey(KeyEvent.KEYCODE_DPAD_UP, withShift)
+        SoftKeyActionKind.DOWN -> sendNavKey(KeyEvent.KEYCODE_DPAD_DOWN, withShift)
+        SoftKeyActionKind.HOME -> sendNavKey(KeyEvent.KEYCODE_MOVE_HOME, withShift)
+        SoftKeyActionKind.END -> sendNavKey(KeyEvent.KEYCODE_MOVE_END, withShift)
+        SoftKeyActionKind.SELECT_ALL ->
+          currentInputConnection?.performContextMenuAction(android.R.id.selectAll)
+        SoftKeyActionKind.COPY ->
+          currentInputConnection?.performContextMenuAction(android.R.id.copy)
+        SoftKeyActionKind.CUT ->
+          currentInputConnection?.performContextMenuAction(android.R.id.cut)
+        SoftKeyActionKind.PASTE ->
+          currentInputConnection?.performContextMenuAction(android.R.id.paste)
         else -> {}
       }
       return
@@ -552,24 +676,122 @@ class RuhiInputMethodService : InputMethodService() {
         )
       SoftKeyActionKind.LEFT ->
         dispatchEngineWithBufferFallback(
-          whenBuffered = { RuhiNativeBridge.nativeProcessKeyStr(it, "Left") },
-          whenEmpty = { sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT) },
+          whenBuffered = {
+            RuhiNativeBridge.nativeProcessKeyStr(it, if (withShift) "Shift+Left" else "Left")
+          },
+          whenEmpty = { sendNavKey(KeyEvent.KEYCODE_DPAD_LEFT, withShift) },
         )
       SoftKeyActionKind.RIGHT ->
         dispatchEngineWithBufferFallback(
-          whenBuffered = { RuhiNativeBridge.nativeProcessKeyStr(it, "Right") },
-          whenEmpty = { sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT) },
+          whenBuffered = {
+            RuhiNativeBridge.nativeProcessKeyStr(it, if (withShift) "Shift+Right" else "Right")
+          },
+          whenEmpty = { sendNavKey(KeyEvent.KEYCODE_DPAD_RIGHT, withShift) },
         )
       SoftKeyActionKind.UP ->
         dispatchEngineWithBufferFallback(
           whenBuffered = { RuhiNativeBridge.nativeProcessKeyStr(it, "Up") },
-          whenEmpty = { sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_UP) },
+          whenEmpty = { sendNavKey(KeyEvent.KEYCODE_DPAD_UP, withShift) },
         )
       SoftKeyActionKind.DOWN ->
         dispatchEngineWithBufferFallback(
           whenBuffered = { RuhiNativeBridge.nativeProcessKeyStr(it, "Down") },
-          whenEmpty = { sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_DOWN) },
+          whenEmpty = { sendNavKey(KeyEvent.KEYCODE_DPAD_DOWN, withShift) },
         )
+      SoftKeyActionKind.HOME ->
+        dispatchEngineWithBufferFallback(
+          whenBuffered = {
+            RuhiNativeBridge.nativeProcessKeyStr(it, if (withShift) "Shift+Home" else "Home")
+          },
+          whenEmpty = {
+            val atLineStart =
+              currentInputConnection?.getTextBeforeCursor(1, 0).let {
+                it.isNullOrEmpty() || it == "\n"
+              }
+            sendNavKey(KeyEvent.KEYCODE_MOVE_HOME, withShift, withCtrl = atLineStart)
+          },
+        )
+      SoftKeyActionKind.END ->
+        dispatchEngineWithBufferFallback(
+          whenBuffered = {
+            RuhiNativeBridge.nativeProcessKeyStr(it, if (withShift) "Shift+End" else "End")
+          },
+          whenEmpty = {
+            val atLineEnd =
+              currentInputConnection?.getTextAfterCursor(1, 0).let {
+                it.isNullOrEmpty() || it == "\n"
+              }
+            sendNavKey(KeyEvent.KEYCODE_MOVE_END, withShift, withCtrl = atLineEnd)
+          },
+        )
+      SoftKeyActionKind.SELECT_ALL -> {
+        engineExecutor.execute {
+          if (!workerHasBuffer) {
+            mainHandler.post {
+              currentInputConnection?.performContextMenuAction(android.R.id.selectAll)
+            }
+          }
+        }
+      }
+      SoftKeyActionKind.COPY -> {
+        engineExecutor.execute {
+          val h = engineHandle
+          if (!workerHasBuffer || h == 0L) {
+            mainHandler.post { currentInputConnection?.performContextMenuAction(android.R.id.copy) }
+          } else {
+            val text = latestSnapshot?.composed.orEmpty()
+            if (text.isNotEmpty()) {
+              mainHandler.post {
+                clipboardManager?.setPrimaryClip(ClipData.newPlainText("RuhI", text))
+              }
+            }
+          }
+        }
+      }
+      SoftKeyActionKind.CUT -> {
+        engineExecutor.execute {
+          val h = engineHandle
+          if (!workerHasBuffer || h == 0L) {
+            mainHandler.post { currentInputConnection?.performContextMenuAction(android.R.id.cut) }
+          } else {
+            val text = latestSnapshot?.composed.orEmpty()
+            if (text.isNotEmpty()) {
+              mainHandler.post {
+                clipboardManager?.setPrimaryClip(ClipData.newPlainText("RuhI", text))
+              }
+            }
+            val snap = EngineSnapshot.fromJson(RuhiNativeBridge.nativeReset(h))
+            if (snap != null) {
+              updateMirrors(snap)
+              mainHandler.post { applySnapshotToUi(snap) }
+            }
+          }
+        }
+      }
+      SoftKeyActionKind.PASTE -> {
+        engineExecutor.execute {
+          val h = engineHandle
+          if (!workerHasBuffer || h == 0L) {
+            mainHandler.post {
+              currentInputConnection?.performContextMenuAction(android.R.id.paste)
+            }
+          } else {
+            mainHandler.post {
+              val clipText =
+                clipboardManager
+                  ?.primaryClip
+                  ?.takeIf { it.itemCount > 0 }
+                  ?.getItemAt(0)
+                  ?.coerceToText(this@RuhiInputMethodService)
+                  ?.toString()
+                  .orEmpty()
+              if (clipText.isNotEmpty()) {
+                handleClipboardPaste(clipText)
+              }
+            }
+          }
+        }
+      }
       SoftKeyActionKind.TAB ->
         dispatchEngineWithBufferFallback(
           whenBuffered = { RuhiNativeBridge.nativeProcessKeyStr(it, "Tab") },
@@ -577,6 +799,10 @@ class RuhiInputMethodService : InputMethodService() {
         )
       SoftKeyActionKind.SWITCH_TO_SYMBOLS,
       SoftKeyActionKind.SWITCH_TO_ALPHA,
+      SoftKeyActionKind.SWITCH_TO_NUMPAD,
+      SoftKeyActionKind.SWITCH_TO_EDIT,
+      SoftKeyActionKind.SWITCH_TO_CLIPBOARD,
+      SoftKeyActionKind.TOGGLE_SELECT,
       SoftKeyActionKind.SHIFT -> {}
     }
   }

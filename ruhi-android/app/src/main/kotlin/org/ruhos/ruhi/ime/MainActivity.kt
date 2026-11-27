@@ -130,7 +130,7 @@ private fun RuhiSettingsScreen() {
       fontWeight = FontWeight.Bold,
     )
     Text(
-      text = "Android 全功能版階段二 (v0.9.6.11.27) · 硬／軟鍵盤獨立自訂 × 大千／許氏／倚天 × 歐文",
+      text = "Android 全功能版階段二 (v0.9.6.11.27-p2.1) · 九宮格／編輯盤／剪貼簿 × 大千／許氏／倚天",
       style = MaterialTheme.typography.bodyMedium,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -328,6 +328,27 @@ private fun RuhiSettingsScreen() {
             checked = settings.softKeyboardHapticEnabled,
             onCheckedChange = { checked ->
               updateSettings { it.copy(softKeyboardHapticEnabled = checked) }
+            },
+          )
+        }
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("啟用剪貼簿歷史記錄", style = MaterialTheme.typography.bodyMedium)
+            Text(
+              "自動保存複製之文字並排除密碼等敏感欄位，支援釘選與一鍵貼上",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Switch(
+            checked = settings.clipboardHistoryEnabled,
+            onCheckedChange = { checked ->
+              updateSettings { it.copy(clipboardHistoryEnabled = checked) }
             },
           )
         }

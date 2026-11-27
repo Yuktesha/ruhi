@@ -1,11 +1,22 @@
 package org.ruhos.ruhi.ime.ui
 
+enum class SoftPanelMode {
+  ALPHA,
+  SYMBOLS,
+  NUMPAD,
+  EDIT,
+  CLIPBOARD,
+}
+
 enum class SoftKeyActionKind {
   ENGINE_KEY,
   DIRECT_TEXT,
   TOGGLE_MODE,
   SWITCH_TO_SYMBOLS,
   SWITCH_TO_ALPHA,
+  SWITCH_TO_NUMPAD,
+  SWITCH_TO_EDIT,
+  SWITCH_TO_CLIPBOARD,
   SHIFT,
   BACKSPACE,
   ENTER,
@@ -14,6 +25,13 @@ enum class SoftKeyActionKind {
   DOWN,
   LEFT,
   RIGHT,
+  HOME,
+  END,
+  TOGGLE_SELECT,
+  SELECT_ALL,
+  COPY,
+  CUT,
+  PASTE,
   NEWLINE,
 }
 
@@ -31,6 +49,8 @@ data class SoftKeySpec(
   val weight: Float = 1f,
   val isAccent: Boolean = false,
   val isFunction: Boolean = false,
+  val isLarge: Boolean = false,
+  val isRepeatable: Boolean = false,
 )
 
 data class SoftKeyboardGrid(
@@ -40,13 +60,48 @@ data class SoftKeyboardGrid(
 )
 
 object SoftKeyboardLayouts {
-  private fun utilityRow(): List<SoftKeySpec> =
+  fun utilityRow(activePanel: SoftPanelMode = SoftPanelMode.ALPHA): List<SoftKeySpec> =
     listOf(
-      SoftKeySpec(label = "◀", action = SoftKeyActionKind.LEFT, isFunction = true),
-      SoftKeySpec(label = "▶", action = SoftKeyActionKind.RIGHT, isFunction = true),
-      SoftKeySpec(label = "↓選字", action = SoftKeyActionKind.DOWN, isFunction = true),
-      SoftKeySpec(label = "Tab聯想", action = SoftKeyActionKind.TAB, isFunction = true),
-      SoftKeySpec(label = "換行", payload = "", action = SoftKeyActionKind.NEWLINE, isFunction = true),
+      SoftKeySpec(
+        label = "九宮",
+        action = SoftKeyActionKind.SWITCH_TO_NUMPAD,
+        weight = 1f,
+        isAccent = activePanel == SoftPanelMode.NUMPAD,
+        isFunction = true,
+      ),
+      SoftKeySpec(
+        label = "編輯",
+        action = SoftKeyActionKind.SWITCH_TO_EDIT,
+        weight = 1f,
+        isAccent = activePanel == SoftPanelMode.EDIT,
+        isFunction = true,
+      ),
+      SoftKeySpec(
+        label = "剪貼",
+        action = SoftKeyActionKind.SWITCH_TO_CLIPBOARD,
+        weight = 1f,
+        isAccent = activePanel == SoftPanelMode.CLIPBOARD,
+        isFunction = true,
+      ),
+      SoftKeySpec(
+        label = "↓選字",
+        action = SoftKeyActionKind.DOWN,
+        weight = 1f,
+        isFunction = true,
+      ),
+      SoftKeySpec(
+        label = "Tab",
+        action = SoftKeyActionKind.TAB,
+        weight = 1f,
+        isFunction = true,
+      ),
+      SoftKeySpec(
+        label = "換行",
+        payload = "",
+        action = SoftKeyActionKind.NEWLINE,
+        weight = 1f,
+        isFunction = true,
+      ),
     )
 
   private fun chineseBadgeLabel(activeChineseMode: String): String =
@@ -106,7 +161,7 @@ object SoftKeyboardLayouts {
       isAccent = isAccent,
     )
 
-  private fun buildStandardGrid(): SoftKeyboardGrid {
+  private fun buildStandardGrid(activePanel: SoftPanelMode = SoftPanelMode.ALPHA): SoftKeyboardGrid {
     val row1 =
       listOf(
         daikienKey("ㄅ", "1"),
@@ -197,6 +252,7 @@ object SoftKeyboardLayouts {
           action = SoftKeyActionKind.BACKSPACE,
           weight = 1.3f,
           isFunction = true,
+          isRepeatable = true,
         ),
         SoftKeySpec(
           label = "↵",
@@ -207,7 +263,7 @@ object SoftKeyboardLayouts {
         ),
       )
     return SoftKeyboardGrid(
-      utilityRow = utilityRow(),
+      utilityRow = utilityRow(activePanel),
       mainRows = listOf(row1, row2, row3, row4, row5),
       isFourAlphaRows = true,
     )
@@ -221,7 +277,7 @@ object SoftKeyboardLayouts {
       action = SoftKeyActionKind.ENGINE_KEY,
     )
 
-  private fun buildHsuGrid(): SoftKeyboardGrid {
+  private fun buildHsuGrid(activePanel: SoftPanelMode = SoftPanelMode.ALPHA): SoftKeyboardGrid {
     val row1 =
       listOf(
         bopoHintKey("q", ""),
@@ -261,16 +317,17 @@ object SoftKeyboardLayouts {
           action = SoftKeyActionKind.BACKSPACE,
           weight = 1.5f,
           isFunction = true,
+          isRepeatable = true,
         ),
       )
     return SoftKeyboardGrid(
-      utilityRow = utilityRow(),
+      utilityRow = utilityRow(activePanel),
       mainRows = listOf(row1, row2, row3, chineseBottomActionRow()),
       isFourAlphaRows = false,
     )
   }
 
-  private fun buildEt26Grid(): SoftKeyboardGrid {
+  private fun buildEt26Grid(activePanel: SoftPanelMode = SoftPanelMode.ALPHA): SoftKeyboardGrid {
     val row1 =
       listOf(
         bopoHintKey("q", "ㄔㄟ"),
@@ -310,10 +367,11 @@ object SoftKeyboardLayouts {
           action = SoftKeyActionKind.BACKSPACE,
           weight = 1.5f,
           isFunction = true,
+          isRepeatable = true,
         ),
       )
     return SoftKeyboardGrid(
-      utilityRow = utilityRow(),
+      utilityRow = utilityRow(activePanel),
       mainRows = listOf(row1, row2, row3, chineseBottomActionRow()),
       isFourAlphaRows = false,
     )
@@ -331,6 +389,7 @@ object SoftKeyboardLayouts {
   private fun buildEnglishGrid(
     activeChineseMode: String,
     shiftState: SoftShiftState,
+    activePanel: SoftPanelMode = SoftPanelMode.ALPHA,
   ): SoftKeyboardGrid {
     val shifted = shiftState != SoftShiftState.OFF
     val row1 = listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p").map {
@@ -357,6 +416,7 @@ object SoftKeyboardLayouts {
             action = SoftKeyActionKind.BACKSPACE,
             weight = 1.4f,
             isFunction = true,
+            isRepeatable = true,
           )
         )
       }
@@ -407,7 +467,7 @@ object SoftKeyboardLayouts {
         ),
       )
     return SoftKeyboardGrid(
-      utilityRow = utilityRow(),
+      utilityRow = utilityRow(activePanel),
       mainRows = listOf(row1, row2, row3, row4),
       isFourAlphaRows = false,
     )
@@ -416,7 +476,10 @@ object SoftKeyboardLayouts {
   private fun directKey(ch: String): SoftKeySpec =
     SoftKeySpec(label = ch, payload = ch, action = SoftKeyActionKind.DIRECT_TEXT)
 
-  private fun buildSymbolsGrid(symbolPage: Int): SoftKeyboardGrid {
+  private fun buildSymbolsGrid(
+    symbolPage: Int,
+    activePanel: SoftPanelMode = SoftPanelMode.SYMBOLS,
+  ): SoftKeyboardGrid {
     val page2 = symbolPage == 2
     val row1 =
       (if (page2) listOf("!", "@", "#", "$", "%", "^", "&", "*", "(", ")")
@@ -438,6 +501,7 @@ object SoftKeyboardLayouts {
             action = SoftKeyActionKind.BACKSPACE,
             weight = 1.4f,
             isFunction = true,
+            isRepeatable = true,
           )
         )
       }
@@ -483,7 +547,211 @@ object SoftKeyboardLayouts {
         ),
       )
     return SoftKeyboardGrid(
-      utilityRow = utilityRow(),
+      utilityRow = utilityRow(activePanel),
+      mainRows = listOf(row1, row2, row3, row4),
+      isFourAlphaRows = false,
+    )
+  }
+
+  private fun numpadDigitKey(digit: String, weight: Float = 1.35f): SoftKeySpec =
+    SoftKeySpec(
+      label = digit,
+      payload = digit,
+      action = SoftKeyActionKind.DIRECT_TEXT,
+      weight = weight,
+      isLarge = true,
+    )
+
+  private fun numpadOpKey(op: String, weight: Float = 0.9f): SoftKeySpec =
+    SoftKeySpec(
+      label = op,
+      payload = op,
+      action = SoftKeyActionKind.DIRECT_TEXT,
+      weight = weight,
+      isFunction = true,
+    )
+
+  fun buildNumpadGrid(): SoftKeyboardGrid {
+    val row1 =
+      listOf(
+        numpadOpKey("-", 0.9f),
+        numpadDigitKey("1"),
+        numpadDigitKey("2"),
+        numpadDigitKey("3"),
+        SoftKeySpec(
+          label = "⌫",
+          action = SoftKeyActionKind.BACKSPACE,
+          weight = 1.15f,
+          isFunction = true,
+          isRepeatable = true,
+        ),
+      )
+    val row2 =
+      listOf(
+        numpadOpKey("+", 0.9f),
+        numpadDigitKey("4"),
+        numpadDigitKey("5"),
+        numpadDigitKey("6"),
+        SoftKeySpec(
+          label = "空白",
+          payload = " ",
+          action = SoftKeyActionKind.ENGINE_KEY,
+          weight = 1.15f,
+          isFunction = true,
+        ),
+      )
+    val row3 =
+      listOf(
+        numpadOpKey("*", 0.9f),
+        numpadDigitKey("7"),
+        numpadDigitKey("8"),
+        numpadDigitKey("9"),
+        numpadOpKey("/", 1.15f),
+      )
+    val row4 =
+      listOf(
+        SoftKeySpec(
+          label = "返回",
+          action = SoftKeyActionKind.SWITCH_TO_ALPHA,
+          weight = 1.0f,
+          isFunction = true,
+        ),
+        SoftKeySpec(
+          label = ",",
+          payload = ",",
+          action = SoftKeyActionKind.DIRECT_TEXT,
+          weight = 0.9f,
+        ),
+        numpadDigitKey("0", 1.6f),
+        SoftKeySpec(
+          label = ".",
+          payload = ".",
+          action = SoftKeyActionKind.DIRECT_TEXT,
+          weight = 1.1f,
+        ),
+        SoftKeySpec(
+          label = "↵",
+          action = SoftKeyActionKind.ENTER,
+          weight = 1.45f,
+          isAccent = true,
+          isFunction = true,
+        ),
+      )
+    return SoftKeyboardGrid(
+      utilityRow = utilityRow(SoftPanelMode.NUMPAD),
+      mainRows = listOf(row1, row2, row3, row4),
+      isFourAlphaRows = false,
+    )
+  }
+
+  fun buildEditGrid(selectionActive: Boolean = false): SoftKeyboardGrid {
+    val row1 =
+      listOf(
+        SoftKeySpec(
+          label = "⇤開頭",
+          action = SoftKeyActionKind.HOME,
+          weight = 1.0f,
+          isFunction = true,
+        ),
+        SoftKeySpec(
+          label = "▲",
+          action = SoftKeyActionKind.UP,
+          weight = 1.15f,
+          isRepeatable = true,
+        ),
+        SoftKeySpec(
+          label = "⇥結尾",
+          action = SoftKeyActionKind.END,
+          weight = 1.0f,
+          isFunction = true,
+        ),
+        SoftKeySpec(
+          label = "全選",
+          action = SoftKeyActionKind.SELECT_ALL,
+          weight = 1.05f,
+          isFunction = true,
+        ),
+      )
+    val row2 =
+      listOf(
+        SoftKeySpec(
+          label = "◀",
+          action = SoftKeyActionKind.LEFT,
+          weight = 1.1f,
+          isRepeatable = true,
+        ),
+        SoftKeySpec(
+          label = if (selectionActive) "選取中" else "選取",
+          action = SoftKeyActionKind.TOGGLE_SELECT,
+          weight = 1.15f,
+          isAccent = selectionActive,
+          isFunction = true,
+        ),
+        SoftKeySpec(
+          label = "▶",
+          action = SoftKeyActionKind.RIGHT,
+          weight = 1.1f,
+          isRepeatable = true,
+        ),
+        SoftKeySpec(
+          label = "複製",
+          action = SoftKeyActionKind.COPY,
+          weight = 1.05f,
+          isFunction = true,
+        ),
+      )
+    val row3 =
+      listOf(
+        SoftKeySpec(
+          label = "剪下",
+          action = SoftKeyActionKind.CUT,
+          weight = 1.05f,
+          isFunction = true,
+        ),
+        SoftKeySpec(
+          label = "▼",
+          action = SoftKeyActionKind.DOWN,
+          weight = 1.15f,
+          isRepeatable = true,
+        ),
+        SoftKeySpec(
+          label = "貼上",
+          action = SoftKeyActionKind.PASTE,
+          weight = 1.05f,
+          isFunction = true,
+        ),
+        SoftKeySpec(
+          label = "⌫",
+          action = SoftKeyActionKind.BACKSPACE,
+          weight = 1.05f,
+          isFunction = true,
+          isRepeatable = true,
+        ),
+      )
+    val row4 =
+      listOf(
+        SoftKeySpec(
+          label = "返回鍵盤",
+          action = SoftKeyActionKind.SWITCH_TO_ALPHA,
+          weight = 1.6f,
+          isFunction = true,
+        ),
+        SoftKeySpec(
+          label = "空白",
+          payload = " ",
+          action = SoftKeyActionKind.ENGINE_KEY,
+          weight = 1.6f,
+        ),
+        SoftKeySpec(
+          label = "↵",
+          action = SoftKeyActionKind.ENTER,
+          weight = 1.2f,
+          isAccent = true,
+          isFunction = true,
+        ),
+      )
+    return SoftKeyboardGrid(
+      utilityRow = utilityRow(SoftPanelMode.EDIT),
       mainRows = listOf(row1, row2, row3, row4),
       isFourAlphaRows = false,
     )
@@ -495,15 +763,30 @@ object SoftKeyboardLayouts {
     hasBuffer: Boolean,
     shiftState: SoftShiftState,
     symbolPage: Int = 1,
+    panelMode: SoftPanelMode = SoftPanelMode.ALPHA,
+    selectionActive: Boolean = false,
   ): SoftKeyboardGrid {
     @Suppress("UNUSED_VARIABLE")
     val unusedBufferFlag = hasBuffer
-    return when (layoutId) {
-      "standard" -> buildStandardGrid()
-      "et26" -> buildEt26Grid()
-      "english" -> buildEnglishGrid(activeChineseMode, shiftState)
-      "symbols" -> buildSymbolsGrid(symbolPage)
-      else -> buildHsuGrid()
+    val effectivePanel =
+      when (layoutId) {
+        "numpad" -> SoftPanelMode.NUMPAD
+        "edit" -> SoftPanelMode.EDIT
+        "symbols" -> SoftPanelMode.SYMBOLS
+        else -> panelMode
+      }
+    return when (effectivePanel) {
+      SoftPanelMode.NUMPAD -> buildNumpadGrid()
+      SoftPanelMode.EDIT -> buildEditGrid(selectionActive)
+      SoftPanelMode.SYMBOLS -> buildSymbolsGrid(symbolPage, SoftPanelMode.SYMBOLS)
+      SoftPanelMode.CLIPBOARD,
+      SoftPanelMode.ALPHA ->
+        when (layoutId) {
+          "standard" -> buildStandardGrid(effectivePanel)
+          "et26" -> buildEt26Grid(effectivePanel)
+          "english" -> buildEnglishGrid(activeChineseMode, shiftState, effectivePanel)
+          else -> buildHsuGrid(effectivePanel)
+        }
     }
   }
 }

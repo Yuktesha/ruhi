@@ -21,6 +21,7 @@ data class RuhiImeSettings(
   val softKeyboardVisibilityMode: String = SOFT_KB_AUTO,
   val softKeyboardHeightScale: String = SOFT_KB_HEIGHT_NORMAL,
   val softKeyboardHapticEnabled: Boolean = true,
+  val clipboardHistoryEnabled: Boolean = true,
   val deskDisplayMode: String = DESK_MODE_CURSOR_FOLLOW,
   val deskFontSizeSp: Int = 22,
   val candidateFontSizeSp: Int = 20,
@@ -110,6 +111,7 @@ object RuhiPrefs {
   private const val KEY_SOFT_KB_VISIBILITY = "soft_keyboard_visibility_mode"
   private const val KEY_SOFT_KB_HEIGHT_SCALE = "soft_keyboard_height_scale"
   private const val KEY_SOFT_KB_HAPTIC = "soft_keyboard_haptic_enabled"
+  private const val KEY_CLIPBOARD_HISTORY_ENABLED = "clipboard_history_enabled"
   private const val KEY_DESK_DISPLAY_MODE = "desk_display_mode"
   private const val KEY_DESK_FONT_SIZE_SP = "desk_font_size_sp"
   private const val KEY_CANDIDATE_FONT_SIZE_SP = "candidate_font_size_sp"
@@ -242,6 +244,7 @@ object RuhiPrefs {
             sp.getString(KEY_SOFT_KB_HEIGHT_SCALE, RuhiImeSettings.SOFT_KB_HEIGHT_NORMAL)
           ),
         softKeyboardHapticEnabled = sp.getBoolean(KEY_SOFT_KB_HAPTIC, true),
+        clipboardHistoryEnabled = sp.getBoolean(KEY_CLIPBOARD_HISTORY_ENABLED, true),
         deskDisplayMode =
           normalizeDeskMode(
             sp.getString(KEY_DESK_DISPLAY_MODE, RuhiImeSettings.DESK_MODE_CURSOR_FOLLOW)
@@ -279,6 +282,7 @@ object RuhiPrefs {
       .putString(KEY_SOFT_KB_VISIBILITY, next.softKeyboardVisibilityMode)
       .putString(KEY_SOFT_KB_HEIGHT_SCALE, next.softKeyboardHeightScale)
       .putBoolean(KEY_SOFT_KB_HAPTIC, next.softKeyboardHapticEnabled)
+      .putBoolean(KEY_CLIPBOARD_HISTORY_ENABLED, next.clipboardHistoryEnabled)
       .putString(KEY_DESK_DISPLAY_MODE, next.deskDisplayMode)
       .putInt(KEY_DESK_FONT_SIZE_SP, next.deskFontSizeSp)
       .putInt(KEY_CANDIDATE_FONT_SIZE_SP, next.candidateFontSizeSp)
