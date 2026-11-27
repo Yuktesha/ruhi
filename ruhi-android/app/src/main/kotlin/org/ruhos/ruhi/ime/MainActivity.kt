@@ -130,7 +130,7 @@ private fun RuhiSettingsScreen() {
       fontWeight = FontWeight.Bold,
     )
     Text(
-      text = "Android 全功能版階段一 (v0.9.6.11.26) · 許氏 × 歐文 × 統計底盤",
+      text = "Android 全功能版階段二 (v0.9.6.11.27) · 硬／軟鍵盤獨立自訂 × 大千／許氏／倚天 × 歐文",
       style = MaterialTheme.typography.bodyMedium,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -207,7 +207,7 @@ private fun RuhiSettingsScreen() {
           value = testText,
           onValueChange = { testText = it },
           modifier = Modifier.fillMaxWidth(),
-          label = { Text("實機盲打測試欄（請接上外接鍵盤試打）") },
+          label = { Text("輸入測試欄（支援螢幕大千／許氏鍵盤與外接實體鍵盤）") },
           minLines = 3,
           maxLines = 5,
         )
@@ -220,6 +220,117 @@ private fun RuhiSettingsScreen() {
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
           singleLine = true,
         )
+      }
+    }
+
+    // 2B. 鍵盤排列與軟鍵盤設定
+    Card(modifier = Modifier.fillMaxWidth()) {
+      Column(
+        modifier = Modifier.padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Text(
+          text = "鍵盤排列與軟鍵盤設定",
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.SemiBold,
+        )
+
+        Text("外接實體鍵盤中文排列", style = MaterialTheme.typography.labelLarge)
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          listOf(
+              "hsu" to "許氏鍵盤（預設）",
+              "standard" to "標準大千",
+              "et26" to "倚天 26 鍵",
+            )
+            .forEach { (id, label) ->
+              FilterChip(
+                selected = settings.hardwareChineseMode == id,
+                onClick = { updateSettings { it.copy(hardwareChineseMode = id) } },
+                label = { Text(label) },
+              )
+            }
+        }
+
+        Text("螢幕觸控軟鍵盤中文排列", style = MaterialTheme.typography.labelLarge)
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          listOf(
+              "standard" to "標準大千（預設）",
+              "hsu" to "許氏鍵盤",
+              "et26" to "倚天 26 鍵",
+            )
+            .forEach { (id, label) ->
+              FilterChip(
+                selected = settings.softChineseMode == id,
+                onClick = { updateSettings { it.copy(softChineseMode = id) } },
+                label = { Text(label) },
+              )
+            }
+        }
+
+        Text("螢幕軟鍵盤顯示策略", style = MaterialTheme.typography.labelLarge)
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          listOf(
+              RuhiImeSettings.SOFT_KB_AUTO to "自動（外接鍵盤時隱藏）",
+              RuhiImeSettings.SOFT_KB_ALWAYS_SHOW to "永遠顯示",
+              RuhiImeSettings.SOFT_KB_ALWAYS_HIDE to "永遠隱藏",
+            )
+            .forEach { (id, label) ->
+              FilterChip(
+                selected = settings.softKeyboardVisibilityMode == id,
+                onClick = { updateSettings { it.copy(softKeyboardVisibilityMode = id) } },
+                label = { Text(label) },
+              )
+            }
+        }
+
+        Text("螢幕軟鍵盤按鍵高度", style = MaterialTheme.typography.labelLarge)
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          listOf(
+              RuhiImeSettings.SOFT_KB_HEIGHT_COMPACT to "精簡",
+              RuhiImeSettings.SOFT_KB_HEIGHT_NORMAL to "標準（預設）",
+              RuhiImeSettings.SOFT_KB_HEIGHT_TALL to "加高護眼",
+            )
+            .forEach { (id, label) ->
+              FilterChip(
+                selected = settings.softKeyboardHeightScale == id,
+                onClick = { updateSettings { it.copy(softKeyboardHeightScale = id) } },
+                label = { Text(label) },
+              )
+            }
+        }
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("觸控按鍵震動回饋", style = MaterialTheme.typography.bodyMedium)
+            Text(
+              "按壓螢幕軟鍵盤按鍵時觸發微弱觸覺回饋",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Switch(
+            checked = settings.softKeyboardHapticEnabled,
+            onCheckedChange = { checked ->
+              updateSettings { it.copy(softKeyboardHapticEnabled = checked) }
+            },
+          )
+        }
       }
     }
 

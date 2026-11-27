@@ -168,3 +168,31 @@ pub extern "system" fn Java_org_ruhos_ruhi_ime_nativebridge_RuhiNativeBridge_nat
 ) -> jstring {
     with_session(&mut env, handle, |sess| sess.get_state())
 }
+
+#[no_mangle]
+pub extern "system" fn Java_org_ruhos_ruhi_ime_nativebridge_RuhiNativeBridge_nativeSetKeyboardMode(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    mode_str: JString<'_>,
+) -> jstring {
+    let mode: String = match env.get_string(&mode_str) {
+        Ok(s) => s.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    with_session(&mut env, handle, |sess| sess.set_keyboard_mode(&mode))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_ruhos_ruhi_ime_nativebridge_RuhiNativeBridge_nativeInsertDirectText(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    text_str: JString<'_>,
+) -> jstring {
+    let text: String = match env.get_string(&text_str) {
+        Ok(s) => s.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    with_session(&mut env, handle, |sess| sess.insert_direct_text(&text))
+}

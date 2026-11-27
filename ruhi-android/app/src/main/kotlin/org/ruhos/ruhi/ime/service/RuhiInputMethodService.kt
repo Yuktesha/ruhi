@@ -2,6 +2,7 @@ package org.ruhos.ruhi.ime.service
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
@@ -19,6 +20,7 @@ import android.view.inputmethod.CursorAnchorInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import java.util.Collections
@@ -36,6 +38,8 @@ import org.ruhos.ruhi.ime.ui.CursorAnchor
 import org.ruhos.ruhi.ime.ui.DeskLayoutSpec
 import org.ruhos.ruhi.ime.ui.DeskPositionCalculator
 import org.ruhos.ruhi.ime.ui.InputDeskView
+import org.ruhos.ruhi.ime.ui.SoftKeyActionKind
+import org.ruhos.ruhi.ime.ui.SoftKeyboardView
 
 class RuhiInputMethodService : InputMethodService() {
   private val mainHandler = Handler(Looper.getMainLooper())
@@ -62,10 +66,18 @@ class RuhiInputMethodService : InputMethodService() {
 
   @Volatile private var currentSettings: RuhiImeSettings = RuhiImeSettings()
 
+  private var workerHasBuffer: Boolean = false
+  private var workerFullwidthMode: Boolean = false
+
   private val consumedKeyCodes: MutableSet<Int> = Collections.synchronizedSet(HashSet())
 
   private var overlayRoot: FrameLayout? = null
+  private var dockedContainer: LinearLayout? = null
+  private var softKeyboardView: SoftKeyboardView? = null
   private var deskView: InputDeskView? = null
+  private var softKeyboardVisible: Boolean = false
+  private var lastHasHardKeyboard: Boolean = false
+
   private var latestCursorAnchor: CursorAnchor? = null
   private var lastComputedDeskPos: ComputedDeskPos? = null
   private var manualDragInSession: Boolean = false
@@ -76,12 +88,23 @@ class RuhiInputMethodService : InputMethodService() {
   private var dragStartTransX = 0f
   private var dragStartTransY = 0f
 
+  private fun hasConnectedHardKeyboard(): Boolean =
+    resources.configuration.keyboard != Configuration.KEYBOARD_NOKEYS &&
+      resources.configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+
   override fun onCreate() {
     super.onCreate()
     val settings = RuhiPrefs.load(this)
+    val hasHard = hasConnectedHardKeyboard()
+    val nextSoftVisible = settings.shouldShowSoftKeyboard(hasHard)
+    val targetCn = settings.effectiveChineseMode(nextSoftVisible)
+    val initMode = if (settings.preferredInitialMode == "english") "english" else targetCn
+
     currentSettings = settings
     appliedConfigVersion = settings.configVersion
-    latestKeyboardMode = settings.preferredInitialMode
+    lastHasHardKeyboard = hasHard
+    softKeyboardVisible = nextSoftVisible
+    latestKeyboardMode = initMode
 
     engineExecutor.execute {
       try {
@@ -89,7 +112,10 @@ class RuhiInputMethodService : InputMethodService() {
         val handle =
           RuhiNativeBridge.nativeCreate(
             dataDir.absolutePath,
-            settings.toEngineConfigJson(settings.preferredInitialMode),
+            settings.toEngineConfigJson(
+              initialModeOverride = initMode,
+              chineseModeOverride = targetCn,
+            ),
           )
         if (handle != 0L) {
           engineHandle = handle
@@ -114,6 +140,20 @@ class RuhiInputMethodService : InputMethodService() {
         clipChildren = false
         clipToPadding = false
       }
+
+    val dock =
+      LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setBackgroundColor(Color.TRANSPARENT)
+        addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+          if (!isFloatingMode() && (bottom - top) != (oldBottom - oldTop)) {
+            requestComputeInsets()
+          }
+        }
+      }
+
+    val softKb = SoftKeyboardView(this) { kind, payload -> handleSoftKeyAction(kind, payload) }
+
     val card =
       InputDeskView(
         context = this,
@@ -152,13 +192,28 @@ class RuhiInputMethodService : InputMethodService() {
       insets
     }
 
-    root.addView(card)
+    dock.addView(
+      softKb,
+      LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+      ),
+    )
+    root.addView(
+      dock,
+      FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+        Gravity.BOTTOM,
+      ),
+    )
+
     overlayRoot = root
+    dockedContainer = dock
+    softKeyboardView = softKb
     deskView = card
 
-    applyDisplayModeLayout(currentSettings)
-    configureImeWindowForMode()
-    refreshDeskView()
+    syncLayoutModeAndEngine(forceSyncEngine = false)
     return root
   }
 
@@ -172,6 +227,11 @@ class RuhiInputMethodService : InputMethodService() {
     return false
   }
 
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    syncLayoutModeAndEngine(forceSyncEngine = true)
+  }
+
   override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
     super.onStartInput(attribute, restarting)
     consumedKeyCodes.clear()
@@ -183,46 +243,17 @@ class RuhiInputMethodService : InputMethodService() {
       lastComputedDeskPos = null
     }
 
-    val latestCfg = RuhiPrefs.load(this)
-    currentSettings = latestCfg
-    if (engineReady && engineHandle != 0L) {
-      if (latestHasBuffer && !restarting) {
-        runEngineSync { RuhiNativeBridge.nativeReset(it) }
-      }
-      if (latestCfg.configVersion != appliedConfigVersion) {
-        appliedConfigVersion = latestCfg.configVersion
-        val cfgJson = latestCfg.toEngineConfigJson(latestKeyboardMode)
-        runEngineSync { RuhiNativeBridge.nativeApplyConfig(it, cfgJson) }
-      }
+    if (engineReady && engineHandle != 0L && latestHasBuffer && !restarting) {
+      runEngineSync { RuhiNativeBridge.nativeReset(it) }
     }
     requestCursorTracking()
-    mainHandler.post {
-      applyDisplayModeLayout(currentSettings)
-      configureImeWindowForMode()
-      refreshDeskView()
-      repositionFloatingDesk()
-    }
+    mainHandler.post { syncLayoutModeAndEngine(forceSyncEngine = false) }
   }
 
   override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
     super.onStartInputView(info, restarting)
-    val latestCfg = RuhiPrefs.load(this)
-    currentSettings = latestCfg
-    if (engineReady && engineHandle != 0L && latestCfg.configVersion != appliedConfigVersion) {
-      appliedConfigVersion = latestCfg.configVersion
-      val cfgJson = latestCfg.toEngineConfigJson(latestKeyboardMode)
-      engineExecutor.execute {
-        val h = engineHandle
-        if (h != 0L) {
-          RuhiNativeBridge.nativeApplyConfig(h, cfgJson)
-        }
-      }
-    }
-    applyDisplayModeLayout(latestCfg)
-    configureImeWindowForMode()
+    syncLayoutModeAndEngine(forceSyncEngine = false)
     requestCursorTracking()
-    refreshDeskView()
-    repositionFloatingDesk()
   }
 
   override fun onUpdateCursorAnchorInfo(cursorAnchorInfo: CursorAnchorInfo?) {
@@ -279,10 +310,11 @@ class RuhiInputMethodService : InputMethodService() {
         lastTouchableRect.setEmpty()
       }
     } else {
-      val topOfDesk =
-        if (root.height > 0 && card.height > 0) (root.height - card.height).coerceAtLeast(0) else 0
-      outInsets.contentTopInsets = topOfDesk
-      outInsets.visibleTopInsets = topOfDesk
+      val dock = dockedContainer?.takeIf { it.visibility == View.VISIBLE } ?: card
+      val topOfDock =
+        if (root.height > 0 && dock.height > 0) (root.height - dock.height).coerceAtLeast(0) else 0
+      outInsets.contentTopInsets = topOfDock
+      outInsets.visibleTopInsets = topOfDock
       outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_VISIBLE
     }
   }
@@ -305,21 +337,16 @@ class RuhiInputMethodService : InputMethodService() {
     }
 
     val latestCfg = RuhiPrefs.load(this)
-    currentSettings = latestCfg
-    if (latestCfg.configVersion != appliedConfigVersion) {
-      appliedConfigVersion = latestCfg.configVersion
-      val cfgJson = latestCfg.toEngineConfigJson(latestKeyboardMode)
-      engineExecutor.execute {
-        val h = engineHandle
-        if (h != 0L) {
-          RuhiNativeBridge.nativeApplyConfig(h, cfgJson)
-        }
-      }
-      mainHandler.post {
-        applyDisplayModeLayout(latestCfg)
-        configureImeWindowForMode()
-        repositionFloatingDesk()
-      }
+    val hasHard = hasConnectedHardKeyboard()
+    val nextSoftVisible = latestCfg.shouldShowSoftKeyboard(hasHard)
+    if (
+      latestCfg.configVersion != appliedConfigVersion ||
+        hasHard != lastHasHardKeyboard ||
+        nextSoftVisible != softKeyboardVisible
+    ) {
+      syncLayoutModeAndEngine(forceSyncEngine = false)
+    } else {
+      currentSettings = latestCfg
     }
 
     val metaForUnicode =
@@ -401,6 +428,180 @@ class RuhiInputMethodService : InputMethodService() {
     engineExecutor.shutdown()
   }
 
+  private fun syncLayoutModeAndEngine(forceSyncEngine: Boolean) {
+    val latestCfg = RuhiPrefs.load(this)
+    currentSettings = latestCfg
+    val hasHard = hasConnectedHardKeyboard()
+    val nextSoftVisible = latestCfg.shouldShowSoftKeyboard(hasHard)
+    val targetCn = latestCfg.effectiveChineseMode(nextSoftVisible)
+    val visibilityChanged =
+      nextSoftVisible != softKeyboardVisible || hasHard != lastHasHardKeyboard
+    val configChanged = latestCfg.configVersion != appliedConfigVersion
+
+    softKeyboardVisible = nextSoftVisible
+    lastHasHardKeyboard = hasHard
+
+    if (engineReady && engineHandle != 0L && (forceSyncEngine || configChanged || visibilityChanged)) {
+      appliedConfigVersion = latestCfg.configVersion
+      val initOverride = if (latestKeyboardMode == "english") "english" else targetCn
+      val cfgJson =
+        latestCfg.toEngineConfigJson(
+          initialModeOverride = initOverride,
+          chineseModeOverride = targetCn,
+        )
+      engineExecutor.execute {
+        val h = engineHandle
+        if (h == 0L) return@execute
+        var snap = EngineSnapshot.fromJson(RuhiNativeBridge.nativeApplyConfig(h, cfgJson))
+        if (latestKeyboardMode != "english" && latestKeyboardMode != targetCn) {
+          val switched =
+            EngineSnapshot.fromJson(RuhiNativeBridge.nativeSetKeyboardMode(h, targetCn))
+          if (switched != null) {
+            snap = switched
+            RuhiPrefs.saveLastKeyboardMode(applicationContext, switched.keyboardMode)
+          }
+        }
+        if (snap != null) {
+          updateMirrors(snap)
+          mainHandler.post { applySnapshotToUi(snap) }
+        }
+      }
+    }
+
+    applyDisplayModeLayout(latestCfg)
+    configureImeWindowForMode()
+    refreshDeskView()
+    repositionFloatingDesk()
+  }
+
+  private fun handleSoftKeyAction(kind: SoftKeyActionKind, payload: String) {
+    if (isPasswordField) {
+      when (kind) {
+        SoftKeyActionKind.ENGINE_KEY,
+        SoftKeyActionKind.DIRECT_TEXT -> {
+          if (payload.isNotEmpty()) {
+            currentInputConnection?.commitText(payload, 1)
+          }
+        }
+        SoftKeyActionKind.TAB -> sendDownUpKeyEvents(KeyEvent.KEYCODE_TAB)
+        SoftKeyActionKind.BACKSPACE -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+        SoftKeyActionKind.ENTER,
+        SoftKeyActionKind.NEWLINE -> sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+        SoftKeyActionKind.LEFT -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT)
+        SoftKeyActionKind.RIGHT -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT)
+        SoftKeyActionKind.UP -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_UP)
+        SoftKeyActionKind.DOWN -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_DOWN)
+        SoftKeyActionKind.TOGGLE_MODE,
+        SoftKeyActionKind.SWITCH_TO_SYMBOLS,
+        SoftKeyActionKind.SWITCH_TO_ALPHA,
+        SoftKeyActionKind.SHIFT -> {}
+      }
+      return
+    }
+
+    if (!engineReady || engineHandle == 0L) {
+      when (kind) {
+        SoftKeyActionKind.BACKSPACE -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+        SoftKeyActionKind.ENTER ->
+          if (!sendDefaultEditorAction(true)) sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+        SoftKeyActionKind.NEWLINE -> currentInputConnection?.commitText("\n", 1)
+        SoftKeyActionKind.DIRECT_TEXT -> {
+          if (payload.isNotEmpty()) currentInputConnection?.commitText(payload, 1)
+        }
+        else -> {}
+      }
+      return
+    }
+
+    when (kind) {
+      SoftKeyActionKind.TOGGLE_MODE -> dispatchEngineOp { RuhiNativeBridge.nativeToggleMode(it) }
+      SoftKeyActionKind.DIRECT_TEXT -> {
+        if (payload.isNotEmpty()) {
+          dispatchEngineOp { RuhiNativeBridge.nativeInsertDirectText(it, payload) }
+        }
+      }
+      SoftKeyActionKind.ENGINE_KEY -> {
+        if (payload == " ") {
+          dispatchEngineWithBufferFallback(
+            whenBuffered = { RuhiNativeBridge.nativeProcessKeyStr(it, "Space") },
+            requireBufferOrFullwidth = true,
+            whenEmpty = { currentInputConnection?.commitText(" ", 1) },
+          )
+        } else if (payload.isNotEmpty()) {
+          dispatchEngineOp { RuhiNativeBridge.nativeProcessKeyStr(it, payload) }
+        }
+      }
+      SoftKeyActionKind.BACKSPACE ->
+        dispatchEngineWithBufferFallback(
+          whenBuffered = { RuhiNativeBridge.nativeProcessKeyStr(it, "BackSpace") },
+          whenEmpty = { sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL) },
+        )
+      SoftKeyActionKind.ENTER ->
+        dispatchEngineWithBufferFallback(
+          whenBuffered = { RuhiNativeBridge.nativeProcessKeyStr(it, "Enter") },
+          whenEmpty = {
+            if (!sendDefaultEditorAction(true)) {
+              sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+            }
+          },
+        )
+      SoftKeyActionKind.NEWLINE ->
+        dispatchEngineWithBufferFallback(
+          whenBuffered = { RuhiNativeBridge.nativeProcessKeyStr(it, "Shift+Enter") },
+          whenEmpty = { currentInputConnection?.commitText("\n", 1) },
+        )
+      SoftKeyActionKind.LEFT ->
+        dispatchEngineWithBufferFallback(
+          whenBuffered = { RuhiNativeBridge.nativeProcessKeyStr(it, "Left") },
+          whenEmpty = { sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT) },
+        )
+      SoftKeyActionKind.RIGHT ->
+        dispatchEngineWithBufferFallback(
+          whenBuffered = { RuhiNativeBridge.nativeProcessKeyStr(it, "Right") },
+          whenEmpty = { sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT) },
+        )
+      SoftKeyActionKind.UP ->
+        dispatchEngineWithBufferFallback(
+          whenBuffered = { RuhiNativeBridge.nativeProcessKeyStr(it, "Up") },
+          whenEmpty = { sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_UP) },
+        )
+      SoftKeyActionKind.DOWN ->
+        dispatchEngineWithBufferFallback(
+          whenBuffered = { RuhiNativeBridge.nativeProcessKeyStr(it, "Down") },
+          whenEmpty = { sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_DOWN) },
+        )
+      SoftKeyActionKind.TAB ->
+        dispatchEngineWithBufferFallback(
+          whenBuffered = { RuhiNativeBridge.nativeProcessKeyStr(it, "Tab") },
+          whenEmpty = { sendDownUpKeyEvents(KeyEvent.KEYCODE_TAB) },
+        )
+      SoftKeyActionKind.SWITCH_TO_SYMBOLS,
+      SoftKeyActionKind.SWITCH_TO_ALPHA,
+      SoftKeyActionKind.SHIFT -> {}
+    }
+  }
+
+  private fun dispatchEngineWithBufferFallback(
+    whenBuffered: (Long) -> String?,
+    requireBufferOrFullwidth: Boolean = false,
+    whenEmpty: () -> Unit,
+  ) {
+    if (!engineReady || engineHandle == 0L) return
+    engineExecutor.execute {
+      val h = engineHandle
+      if (h == 0L) return@execute
+      val shouldRouteToEngine =
+        workerHasBuffer || (requireBufferOrFullwidth && workerFullwidthMode)
+      if (!shouldRouteToEngine) {
+        mainHandler.post(whenEmpty)
+        return@execute
+      }
+      val snap = EngineSnapshot.fromJson(whenBuffered(h)) ?: return@execute
+      updateMirrors(snap)
+      mainHandler.post { applySnapshotToUi(snap) }
+    }
+  }
+
   private fun runEngineSync(op: (Long) -> String?): EngineSnapshot? {
     val future =
       engineExecutor.submit<EngineSnapshot?> {
@@ -435,6 +636,8 @@ class RuhiInputMethodService : InputMethodService() {
   }
 
   private fun updateMirrors(snap: EngineSnapshot) {
+    workerHasBuffer = snap.hasBuffer
+    workerFullwidthMode = snap.fullwidthMode
     latestSnapshot = snap
     latestHasBuffer = snap.hasBuffer
     latestKeyboardMode = snap.keyboardMode
@@ -446,14 +649,27 @@ class RuhiInputMethodService : InputMethodService() {
       currentInputConnection?.commitText(snap.committedChunk, 1)
     }
     deskView?.render(snap, engineReady, isPasswordField)
+    softKeyboardView?.renderState(
+      keyboardMode = snap.keyboardMode,
+      activeChineseMode = currentSettings.effectiveChineseMode(softKeyboardVisible),
+      hasBuffer = engineReady && snap.hasBuffer,
+      settings = currentSettings,
+    )
   }
 
   private fun refreshDeskView() {
-    deskView?.render(latestSnapshot, engineReady, isPasswordField)
+    val snap = latestSnapshot
+    deskView?.render(snap, engineReady, isPasswordField)
+    softKeyboardView?.renderState(
+      keyboardMode = snap?.keyboardMode ?: latestKeyboardMode,
+      activeChineseMode = currentSettings.effectiveChineseMode(softKeyboardVisible),
+      hasBuffer = engineReady && (snap?.hasBuffer == true),
+      settings = currentSettings,
+    )
   }
 
   private fun isFloatingMode(settings: RuhiImeSettings = currentSettings): Boolean =
-    settings.isFloatingDesk
+    settings.isFloatingDesk && !softKeyboardVisible
 
   private fun configureImeWindowForMode() {
     val win = window?.window ?: return
@@ -466,10 +682,18 @@ class RuhiInputMethodService : InputMethodService() {
   private fun applyDisplayModeLayout(settings: RuhiImeSettings) {
     val root = overlayRoot ?: return
     val card = deskView ?: return
-    val floating = settings.isFloatingDesk
+    val dock = dockedContainer ?: return
+    val softKb = softKeyboardView ?: return
+    val floating = isFloatingMode(settings)
     val screenH = resources.displayMetrics.heightPixels
 
     if (floating) {
+      dock.visibility = View.GONE
+      softKb.visibility = View.GONE
+      if (card.parent !== root) {
+        (card.parent as? ViewGroup)?.removeView(card)
+        root.addView(card)
+      }
       root.minimumHeight = screenH
       root.layoutParams =
         (root.layoutParams ?: ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, screenH))
@@ -495,17 +719,40 @@ class RuhiInputMethodService : InputMethodService() {
             width = ViewGroup.LayoutParams.MATCH_PARENT
             height = ViewGroup.LayoutParams.WRAP_CONTENT
           }
-      card.layoutParams =
-        FrameLayout.LayoutParams(
-          ViewGroup.LayoutParams.MATCH_PARENT,
-          ViewGroup.LayoutParams.WRAP_CONTENT,
-          Gravity.BOTTOM,
+      dock.visibility = View.VISIBLE
+      softKb.visibility = if (softKeyboardVisible) View.VISIBLE else View.GONE
+      if (card.parent !== dock) {
+        (card.parent as? ViewGroup)?.removeView(card)
+        dock.addView(
+          card,
+          0,
+          LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+          ),
         )
+      } else {
+        card.layoutParams =
+          LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+          )
+      }
       card.translationX = 0f
       card.translationY = 0f
     }
 
-    card.applyAppearance(settings, floatingCard = floating)
+    card.applyAppearance(
+      settings,
+      floatingCard = floating,
+      compactDockedWithSoftKb = softKeyboardVisible,
+    )
+    softKb.renderState(
+      keyboardMode = latestSnapshot?.keyboardMode ?: latestKeyboardMode,
+      activeChineseMode = settings.effectiveChineseMode(softKeyboardVisible),
+      hasBuffer = engineReady && latestHasBuffer,
+      settings = settings,
+    )
     requestComputeInsets()
   }
 
@@ -580,7 +827,10 @@ class RuhiInputMethodService : InputMethodService() {
       MotionEvent.ACTION_MOVE -> {
         val spec = buildDeskLayoutSpec(root)
         val minX = spec.sideMarginPx.toFloat()
-        val maxX = (spec.viewportW - card.width - spec.sideMarginPx).coerceAtLeast(spec.sideMarginPx).toFloat()
+        val maxX =
+          (spec.viewportW - card.width - spec.sideMarginPx)
+            .coerceAtLeast(spec.sideMarginPx)
+            .toFloat()
         val minY = (spec.topInset + spec.sideMarginPx).toFloat()
         val maxY =
           (spec.viewportH - spec.bottomInset - card.height - spec.sideMarginPx)

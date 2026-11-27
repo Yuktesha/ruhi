@@ -1,0 +1,211 @@
+package org.ruhos.ruhi.ime.ui
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.ruhos.ruhi.ime.config.RuhiImeSettings
+
+class SoftKeyboardLayoutsTest {
+
+  @Test
+  fun standardDaikienCoversAll41BopomofoAndToneKeys() {
+    val grid =
+      SoftKeyboardLayouts.buildGrid(
+        layoutId = "standard",
+        activeChineseMode = "standard",
+        hasBuffer = false,
+        shiftState = SoftShiftState.OFF,
+      )
+
+    assertTrue(grid.isFourAlphaRows)
+    assertEquals(5, grid.utilityRow.size)
+    assertEquals(5, grid.mainRows.size)
+    assertEquals(11, grid.mainRows[0].size)
+    assertEquals(10, grid.mainRows[1].size)
+    assertEquals(10, grid.mainRows[2].size)
+    assertEquals(10, grid.mainRows[3].size)
+
+    val bopoKeys = grid.mainRows.take(4).flatten()
+    assertEquals(41, bopoKeys.size)
+
+    val expectedSymbols =
+      setOf(
+        "ㄅ", "ㄆ", "ㄇ", "ㄈ",
+        "ㄉ", "ㄊ", "ㄋ", "ㄌ",
+        "ㄍ", "ㄎ", "ㄏ",
+        "ㄐ", "ㄑ", "ㄒ",
+        "ㄓ", "ㄔ", "ㄕ", "ㄖ",
+        "ㄗ", "ㄘ", "ㄙ",
+        "ㄧ", "ㄨ", "ㄩ",
+        "ㄚ", "ㄛ", "ㄜ", "ㄝ",
+        "ㄞ", "ㄟ", "ㄠ", "ㄡ",
+        "ㄢ", "ㄣ", "ㄤ", "ㄥ", "ㄦ",
+        "ˇ", "ˋ", "ˊ", "˙",
+      )
+    assertEquals(expectedSymbols, bopoKeys.map { it.label }.toSet())
+
+    val toneKeys = bopoKeys.filter { it.label in setOf("ˇ", "ˋ", "ˊ", "˙") }
+    assertTrue(toneKeys.all { it.isAccent })
+    assertEquals("3", toneKeys.first { it.label == "ˇ" }.payload)
+    assertEquals("4", toneKeys.first { it.label == "ˋ" }.payload)
+    assertEquals("6", toneKeys.first { it.label == "ˊ" }.payload)
+    assertEquals("7", toneKeys.first { it.label == "˙" }.payload)
+
+    val bottomRow = grid.mainRows[4]
+    assertTrue(bottomRow.any { it.action == SoftKeyActionKind.SWITCH_TO_SYMBOLS && it.label == "123" })
+    assertTrue(bottomRow.any { it.action == SoftKeyActionKind.TOGGLE_MODE && it.label == "歐" })
+    assertTrue(bottomRow.any { it.action == SoftKeyActionKind.DIRECT_TEXT && it.payload == "，" })
+    assertTrue(bottomRow.any { it.action == SoftKeyActionKind.DIRECT_TEXT && it.payload == "。" })
+    assertTrue(bottomRow.any { it.action == SoftKeyActionKind.ENGINE_KEY && it.payload == " " })
+    assertTrue(bottomRow.any { it.action == SoftKeyActionKind.BACKSPACE })
+    assertTrue(bottomRow.any { it.action == SoftKeyActionKind.ENTER && it.isAccent })
+  }
+
+  @Test
+  fun hsuAndEt26CoverAll26LettersWithProperHints() {
+    for (layout in listOf("hsu", "et26")) {
+      val grid =
+        SoftKeyboardLayouts.buildGrid(
+          layoutId = layout,
+          activeChineseMode = layout,
+          hasBuffer = true,
+          shiftState = SoftShiftState.OFF,
+        )
+      assertFalse(grid.isFourAlphaRows)
+      assertEquals(4, grid.mainRows.size)
+      assertEquals(10, grid.mainRows[0].size)
+      assertEquals(9, grid.mainRows[1].size)
+      assertEquals(8, grid.mainRows[2].size) // 7 letters + backspace
+
+      val letterKeys =
+        grid.mainRows.take(3).flatten().filter { it.action == SoftKeyActionKind.ENGINE_KEY }
+      assertEquals(26, letterKeys.size)
+      assertEquals(('a'..'z').map { it.toString() }.toSet(), letterKeys.map { it.payload }.toSet())
+      assertEquals(SoftKeyActionKind.BACKSPACE, grid.mainRows[2].last().action)
+      assertTrue(grid.mainRows[3].any { it.action == SoftKeyActionKind.TOGGLE_MODE && it.label == "歐" })
+    }
+
+    val hsuGrid = SoftKeyboardLayouts.buildGrid("hsu", "hsu", false, SoftShiftState.OFF)
+    val hsuMap = hsuGrid.mainRows.take(3).flatten().associateBy { it.payload }
+    assertEquals("ㄠ", hsuMap["w"]?.subLabel)
+    assertEquals("ㄧㄝ", hsuMap["e"]?.subLabel)
+    assertEquals("ㄓˋ", hsuMap["j"]?.subLabel)
+
+    val et26Grid = SoftKeyboardLayouts.buildGrid("et26", "et26", false, SoftShiftState.OFF)
+    val et26Map = et26Grid.mainRows.take(3).flatten().associateBy { it.payload }
+    assertEquals("ㄔㄟ", et26Map["q"]?.subLabel)
+    assertEquals("ㄐ", et26Map["g"]?.subLabel)
+    assertEquals("ㄏㄦ", et26Map["h"]?.subLabel)
+  }
+
+  @Test
+  fun englishLayoutSupportsShiftStatesAndActiveChineseBadge() {
+    val offGrid =
+      SoftKeyboardLayouts.buildGrid(
+        layoutId = "english",
+        activeChineseMode = "standard",
+        hasBuffer = false,
+        shiftState = SoftShiftState.OFF,
+      )
+    assertFalse(offGrid.isFourAlphaRows)
+    assertEquals("q", offGrid.mainRows[0][0].label)
+    assertEquals("q", offGrid.mainRows[0][0].payload)
+    assertFalse(offGrid.mainRows[2][0].isAccent)
+    assertEquals(SoftKeyActionKind.SHIFT, offGrid.mainRows[2][0].action)
+    assertTrue(offGrid.mainRows[3].any { it.action == SoftKeyActionKind.TOGGLE_MODE && it.label == "注" })
+
+    val onceGrid =
+      SoftKeyboardLayouts.buildGrid(
+        layoutId = "english",
+        activeChineseMode = "et26",
+        hasBuffer = false,
+        shiftState = SoftShiftState.ONCE,
+      )
+    assertEquals("Q", onceGrid.mainRows[0][0].label)
+    assertEquals("Q", onceGrid.mainRows[0][0].payload)
+    assertTrue(onceGrid.mainRows[2][0].isAccent)
+    assertTrue(onceGrid.mainRows[3].any { it.action == SoftKeyActionKind.TOGGLE_MODE && it.label == "倚" })
+
+    val lockedGrid =
+      SoftKeyboardLayouts.buildGrid(
+        layoutId = "english",
+        activeChineseMode = "hsu",
+        hasBuffer = true,
+        shiftState = SoftShiftState.LOCKED,
+      )
+    assertEquals("M", lockedGrid.mainRows[2][7].label)
+    assertEquals("M", lockedGrid.mainRows[2][7].payload)
+    assertTrue(lockedGrid.mainRows[2][0].isAccent)
+    assertTrue(lockedGrid.mainRows[3].any { it.action == SoftKeyActionKind.TOGGLE_MODE && it.label == "許" })
+  }
+
+  @Test
+  fun symbolsLayoutSupportsBothPagesAndAlphaReturn() {
+    val page1 =
+      SoftKeyboardLayouts.buildGrid(
+        layoutId = "symbols",
+        activeChineseMode = "standard",
+        hasBuffer = false,
+        shiftState = SoftShiftState.OFF,
+        symbolPage = 1,
+      )
+    assertEquals(listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0"), page1.mainRows[0].map { it.payload })
+    assertTrue(page1.mainRows[0].all { it.action == SoftKeyActionKind.DIRECT_TEXT })
+    assertTrue(page1.mainRows[1].any { it.payload == "「" && it.action == SoftKeyActionKind.DIRECT_TEXT })
+    assertEquals("更多", page1.mainRows[3][0].label)
+    assertEquals("2", page1.mainRows[3][0].payload)
+    assertEquals(SoftKeyActionKind.SWITCH_TO_ALPHA, page1.mainRows[3][1].action)
+
+    val page2 =
+      SoftKeyboardLayouts.buildGrid(
+        layoutId = "symbols",
+        activeChineseMode = "standard",
+        hasBuffer = false,
+        shiftState = SoftShiftState.OFF,
+        symbolPage = 2,
+      )
+    assertEquals(listOf("!", "@", "#", "$", "%", "^", "&", "*", "(", ")"), page2.mainRows[0].map { it.payload })
+    assertTrue(page2.mainRows[1].any { it.payload == "{" && it.action == SoftKeyActionKind.DIRECT_TEXT })
+    assertEquals("123", page2.mainRows[3][0].label)
+    assertEquals("1", page2.mainRows[3][0].payload)
+    assertEquals(SoftKeyActionKind.SWITCH_TO_ALPHA, page2.mainRows[3][1].action)
+  }
+
+  @Test
+  fun settingsDualProfileSwitchingAndJsonSerialization() {
+    val defaults = RuhiImeSettings()
+    assertEquals("hsu", defaults.hardwareChineseMode)
+    assertEquals("standard", defaults.softChineseMode)
+    assertEquals(RuhiImeSettings.SOFT_KB_AUTO, defaults.softKeyboardVisibilityMode)
+    assertEquals(RuhiImeSettings.SOFT_KB_HEIGHT_NORMAL, defaults.softKeyboardHeightScale)
+    assertTrue(defaults.softKeyboardHapticEnabled)
+
+    // Auto visibility reacts to physical keyboard presence
+    assertTrue(defaults.shouldShowSoftKeyboard(hasHardKeyboard = false))
+    assertFalse(defaults.shouldShowSoftKeyboard(hasHardKeyboard = true))
+
+    val alwaysShow = defaults.copy(softKeyboardVisibilityMode = RuhiImeSettings.SOFT_KB_ALWAYS_SHOW)
+    assertTrue(alwaysShow.shouldShowSoftKeyboard(hasHardKeyboard = true))
+    assertTrue(alwaysShow.shouldShowSoftKeyboard(hasHardKeyboard = false))
+
+    val alwaysHide = defaults.copy(softKeyboardVisibilityMode = RuhiImeSettings.SOFT_KB_ALWAYS_HIDE)
+    assertFalse(alwaysHide.shouldShowSoftKeyboard(hasHardKeyboard = true))
+    assertFalse(alwaysHide.shouldShowSoftKeyboard(hasHardKeyboard = false))
+
+    // Effective Chinese layout splits between soft and hardware profiles
+    assertEquals("standard", defaults.effectiveChineseMode(softKeyboardVisible = true))
+    assertEquals("hsu", defaults.effectiveChineseMode(softKeyboardVisible = false))
+
+    val custom = defaults.copy(hardwareChineseMode = "et26", softChineseMode = "hsu")
+    assertEquals("hsu", custom.effectiveChineseMode(softKeyboardVisible = true))
+    assertEquals("et26", custom.effectiveChineseMode(softKeyboardVisible = false))
+
+    val defaultJson = custom.toEngineConfigJson()
+    assertTrue(defaultJson.contains("\"chinese_keyboard_mode\":\"et26\""))
+
+    val overrideJson = custom.toEngineConfigJson(initialModeOverride = "english", chineseModeOverride = "standard")
+    assertTrue(overrideJson.contains("\"initial_keyboard_mode\":\"english\""))
+    assertTrue(overrideJson.contains("\"chinese_keyboard_mode\":\"standard\""))
+  }
+}

@@ -16,6 +16,11 @@ data class RuhiImeSettings(
   val tabKeyMode: String = "associative",
   val tildeToggleMode: String = "punct",
   val preferredInitialMode: String = "hsu",
+  val hardwareChineseMode: String = "hsu",
+  val softChineseMode: String = "standard",
+  val softKeyboardVisibilityMode: String = SOFT_KB_AUTO,
+  val softKeyboardHeightScale: String = SOFT_KB_HEIGHT_NORMAL,
+  val softKeyboardHapticEnabled: Boolean = true,
   val deskDisplayMode: String = DESK_MODE_CURSOR_FOLLOW,
   val deskFontSizeSp: Int = 22,
   val candidateFontSizeSp: Int = 20,
@@ -30,7 +35,20 @@ data class RuhiImeSettings(
   val isFloatingDesk: Boolean
     get() = deskDisplayMode == DESK_MODE_CURSOR_FOLLOW || deskDisplayMode == DESK_MODE_FLOATING
 
-  fun toEngineConfigJson(initialModeOverride: String? = null): String {
+  fun shouldShowSoftKeyboard(hasHardKeyboard: Boolean): Boolean =
+    when (softKeyboardVisibilityMode) {
+      SOFT_KB_ALWAYS_SHOW -> true
+      SOFT_KB_ALWAYS_HIDE -> false
+      else -> !hasHardKeyboard
+    }
+
+  fun effectiveChineseMode(softKeyboardVisible: Boolean): String =
+    if (softKeyboardVisible) softChineseMode else hardwareChineseMode
+
+  fun toEngineConfigJson(
+    initialModeOverride: String? = null,
+    chineseModeOverride: String? = null,
+  ): String {
     val orderedLangs = listOf("en", "sa_am", "fr", "de", "es").filter { westernLanguages.contains(it) }
     val langsJson = JSONArray()
     if (orderedLangs.isEmpty()) {
@@ -49,6 +67,7 @@ data class RuhiImeSettings(
       .put("shift_space_toggle_fullwidth", shiftSpaceAction == SHIFT_SPACE_TOGGLE_FULLWIDTH)
       .put("enable_mixed_english", false)
       .put("initial_keyboard_mode", initialModeOverride ?: preferredInitialMode)
+      .put("chinese_keyboard_mode", chineseModeOverride ?: hardwareChineseMode)
       .put("variant_memory_enabled", variantMemoryEnabled)
       .put("variant_preset", variantPreset)
       .put("classical_mode", classicalMode)
@@ -63,6 +82,14 @@ data class RuhiImeSettings(
     const val DESK_MODE_CURSOR_FOLLOW = "cursor_follow"
     const val DESK_MODE_FLOATING = "floating"
     const val DESK_MODE_DOCK_BOTTOM = "dock_bottom"
+
+    const val SOFT_KB_AUTO = "auto"
+    const val SOFT_KB_ALWAYS_SHOW = "always_show"
+    const val SOFT_KB_ALWAYS_HIDE = "always_hide"
+
+    const val SOFT_KB_HEIGHT_COMPACT = "compact"
+    const val SOFT_KB_HEIGHT_NORMAL = "normal"
+    const val SOFT_KB_HEIGHT_TALL = "tall"
   }
 }
 
@@ -78,6 +105,11 @@ object RuhiPrefs {
   private const val KEY_TAB_KEY_MODE = "tab_key_mode"
   private const val KEY_TILDE_MODE = "tilde_toggle_mode"
   private const val KEY_INITIAL_MODE = "preferred_initial_mode"
+  private const val KEY_HARDWARE_CHINESE_MODE = "hardware_chinese_mode"
+  private const val KEY_SOFT_CHINESE_MODE = "soft_chinese_mode"
+  private const val KEY_SOFT_KB_VISIBILITY = "soft_keyboard_visibility_mode"
+  private const val KEY_SOFT_KB_HEIGHT_SCALE = "soft_keyboard_height_scale"
+  private const val KEY_SOFT_KB_HAPTIC = "soft_keyboard_haptic_enabled"
   private const val KEY_DESK_DISPLAY_MODE = "desk_display_mode"
   private const val KEY_DESK_FONT_SIZE_SP = "desk_font_size_sp"
   private const val KEY_CANDIDATE_FONT_SIZE_SP = "candidate_font_size_sp"
@@ -91,6 +123,39 @@ object RuhiPrefs {
 
   fun prefs(context: Context): SharedPreferences =
     context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+
+  private fun normalizeChineseMode(raw: String?, fallback: String): String =
+    when (raw) {
+      "hsu",
+      "standard",
+      "et26" -> raw
+      else -> fallback
+    }
+
+  private fun normalizeKeyboardMode(raw: String?): String =
+    when (raw) {
+      "english",
+      "hsu",
+      "standard",
+      "et26" -> raw
+      else -> "hsu"
+    }
+
+  private fun normalizeSoftKbVisibility(raw: String?): String =
+    when (raw) {
+      RuhiImeSettings.SOFT_KB_AUTO,
+      RuhiImeSettings.SOFT_KB_ALWAYS_SHOW,
+      RuhiImeSettings.SOFT_KB_ALWAYS_HIDE -> raw
+      else -> RuhiImeSettings.SOFT_KB_AUTO
+    }
+
+  private fun normalizeSoftKbHeightScale(raw: String?): String =
+    when (raw) {
+      RuhiImeSettings.SOFT_KB_HEIGHT_COMPACT,
+      RuhiImeSettings.SOFT_KB_HEIGHT_NORMAL,
+      RuhiImeSettings.SOFT_KB_HEIGHT_TALL -> raw
+      else -> RuhiImeSettings.SOFT_KB_HEIGHT_NORMAL
+    }
 
   private fun normalizeDeskMode(raw: String?): String =
     when (raw) {
@@ -131,6 +196,11 @@ object RuhiPrefs {
     s.copy(
       westernLanguages = if (s.westernLanguages.isEmpty()) setOf("en") else s.westernLanguages,
       punctuationCommitMode = normalizePunctCommitMode(s.punctuationCommitMode),
+      preferredInitialMode = normalizeKeyboardMode(s.preferredInitialMode),
+      hardwareChineseMode = normalizeChineseMode(s.hardwareChineseMode, "hsu"),
+      softChineseMode = normalizeChineseMode(s.softChineseMode, "standard"),
+      softKeyboardVisibilityMode = normalizeSoftKbVisibility(s.softKeyboardVisibilityMode),
+      softKeyboardHeightScale = normalizeSoftKbHeightScale(s.softKeyboardHeightScale),
       deskDisplayMode = normalizeDeskMode(s.deskDisplayMode),
       deskFontSizeSp = s.deskFontSizeSp.coerceIn(15, 34),
       candidateFontSizeSp = s.candidateFontSizeSp.coerceIn(13, 30),
@@ -158,9 +228,24 @@ object RuhiPrefs {
         candidateQuickKey = sp.getString(KEY_QUICK_KEY, "auto") ?: "auto",
         tabKeyMode = sp.getString(KEY_TAB_KEY_MODE, "associative") ?: "associative",
         tildeToggleMode = sp.getString(KEY_TILDE_MODE, "punct") ?: "punct",
-        preferredInitialMode = sp.getString(KEY_INITIAL_MODE, "hsu") ?: "hsu",
+        preferredInitialMode = normalizeKeyboardMode(sp.getString(KEY_INITIAL_MODE, "hsu")),
+        hardwareChineseMode =
+          normalizeChineseMode(sp.getString(KEY_HARDWARE_CHINESE_MODE, "hsu"), "hsu"),
+        softChineseMode =
+          normalizeChineseMode(sp.getString(KEY_SOFT_CHINESE_MODE, "standard"), "standard"),
+        softKeyboardVisibilityMode =
+          normalizeSoftKbVisibility(
+            sp.getString(KEY_SOFT_KB_VISIBILITY, RuhiImeSettings.SOFT_KB_AUTO)
+          ),
+        softKeyboardHeightScale =
+          normalizeSoftKbHeightScale(
+            sp.getString(KEY_SOFT_KB_HEIGHT_SCALE, RuhiImeSettings.SOFT_KB_HEIGHT_NORMAL)
+          ),
+        softKeyboardHapticEnabled = sp.getBoolean(KEY_SOFT_KB_HAPTIC, true),
         deskDisplayMode =
-          normalizeDeskMode(sp.getString(KEY_DESK_DISPLAY_MODE, RuhiImeSettings.DESK_MODE_CURSOR_FOLLOW)),
+          normalizeDeskMode(
+            sp.getString(KEY_DESK_DISPLAY_MODE, RuhiImeSettings.DESK_MODE_CURSOR_FOLLOW)
+          ),
         deskFontSizeSp = sp.getInt(KEY_DESK_FONT_SIZE_SP, 22),
         candidateFontSizeSp = sp.getInt(KEY_CANDIDATE_FONT_SIZE_SP, 20),
         deskOpacityPercent = sp.getInt(KEY_DESK_OPACITY_PERCENT, 95),
@@ -189,6 +274,11 @@ object RuhiPrefs {
       .putString(KEY_TAB_KEY_MODE, next.tabKeyMode)
       .putString(KEY_TILDE_MODE, next.tildeToggleMode)
       .putString(KEY_INITIAL_MODE, next.preferredInitialMode)
+      .putString(KEY_HARDWARE_CHINESE_MODE, next.hardwareChineseMode)
+      .putString(KEY_SOFT_CHINESE_MODE, next.softChineseMode)
+      .putString(KEY_SOFT_KB_VISIBILITY, next.softKeyboardVisibilityMode)
+      .putString(KEY_SOFT_KB_HEIGHT_SCALE, next.softKeyboardHeightScale)
+      .putBoolean(KEY_SOFT_KB_HAPTIC, next.softKeyboardHapticEnabled)
       .putString(KEY_DESK_DISPLAY_MODE, next.deskDisplayMode)
       .putInt(KEY_DESK_FONT_SIZE_SP, next.deskFontSizeSp)
       .putInt(KEY_CANDIDATE_FONT_SIZE_SP, next.candidateFontSizeSp)
@@ -214,7 +304,7 @@ object RuhiPrefs {
   }
 
   fun saveLastKeyboardMode(context: Context, mode: String) {
-    val norm = if (mode == "english") "english" else "hsu"
+    val norm = normalizeKeyboardMode(mode)
     prefs(context).edit().putString(KEY_INITIAL_MODE, norm).apply()
   }
 }

@@ -11,8 +11,8 @@ android {
     applicationId = "org.ruhos.ruhi.ime"
     minSdk = 29
     targetSdk = 36
-    versionCode = 4
-    versionName = "0.9.6.11.26-p1.2"
+    versionCode = 5
+    versionName = "0.9.6.11.27-p2"
 
     val abisProp = providers.gradleProperty("ruhiAbis").orNull
     val abis =
@@ -76,6 +76,7 @@ dependencies {
 
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
+  testImplementation("org.json:json:20240303")
 
   androidTestImplementation(libs.androidx.test.core)
   androidTestImplementation(libs.androidx.test.ext.junit)

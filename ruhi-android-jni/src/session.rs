@@ -28,6 +28,18 @@ fn default_initial_mode() -> String {
     "hsu".to_string()
 }
 
+fn default_chinese_mode() -> String {
+    "hsu".to_string()
+}
+
+fn normalize_android_chinese_mode(raw: &str) -> String {
+    match RuhiEngine::normalize_keyboard_mode(raw).as_str() {
+        "standard" => "standard".to_string(),
+        "et26" => "et26".to_string(),
+        _ => "hsu".to_string(),
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -71,6 +83,8 @@ pub struct AndroidConfig {
     pub enable_mixed_english: bool,
     #[serde(default = "default_initial_mode")]
     pub initial_keyboard_mode: String,
+    #[serde(default = "default_chinese_mode")]
+    pub chinese_keyboard_mode: String,
     #[serde(default = "default_true")]
     pub variant_memory_enabled: bool,
     #[serde(default = "default_variant_preset")]
@@ -92,6 +106,7 @@ impl Default for AndroidConfig {
             shift_space_toggle_fullwidth: false,
             enable_mixed_english: false,
             initial_keyboard_mode: default_initial_mode(),
+            chinese_keyboard_mode: default_chinese_mode(),
             variant_memory_enabled: true,
             variant_preset: default_variant_preset(),
             classical_mode: default_classical_mode(),
@@ -137,19 +152,23 @@ impl AndroidEngineSession {
         engine.bind_user_cache_lm_path(&dir_path.join("user_cache_lm.tsv"));
         engine.bind_user_variant_prefs_path(&dir_path.join("variant_prefs.json"));
         engine.bind_user_western_prefs_path(&dir_path.join("user_western_prefs.json"));
-        engine.set_enabled_keyboard_modes(vec!["hsu".to_string(), "english".to_string()]);
 
-        let init_mode = if RuhiEngine::normalize_keyboard_mode(&config.initial_keyboard_mode) == "english" {
-            "english"
+        let chinese_mode = normalize_android_chinese_mode(&config.chinese_keyboard_mode);
+        let init_norm = RuhiEngine::normalize_keyboard_mode(&config.initial_keyboard_mode);
+        if init_norm == "english" {
+            engine.set_enabled_keyboard_modes(vec![chinese_mode.clone(), "english".to_string()]);
+            engine.set_keyboard_mode("english");
+            engine.last_keyboard_mode = chinese_mode;
         } else {
-            "hsu"
-        };
-        engine.set_keyboard_mode(init_mode);
-        engine.last_keyboard_mode = if init_mode == "english" {
-            "hsu".to_string()
-        } else {
-            "english".to_string()
-        };
+            let active_cn = if matches!(init_norm.as_str(), "standard" | "et26") && chinese_mode == "hsu" {
+                init_norm
+            } else {
+                chinese_mode
+            };
+            engine.set_enabled_keyboard_modes(vec![active_cn.clone(), "english".to_string()]);
+            engine.set_keyboard_mode(&active_cn);
+            engine.last_keyboard_mode = "english".to_string();
+        }
 
         let mut session = Self {
             engine,
@@ -172,7 +191,8 @@ impl AndroidEngineSession {
         Self::new(data_dir, cfg)
     }
 
-    fn apply_config_internal(&mut self, config: AndroidConfig, _preserve_mode: bool) {
+    fn apply_config_internal(&mut self, config: AndroidConfig, preserve_mode: bool) {
+        let chinese_mode = normalize_android_chinese_mode(&config.chinese_keyboard_mode);
         let langs = if config.western_languages.is_empty() {
             default_western_langs()
         } else {
@@ -200,7 +220,7 @@ impl AndroidEngineSession {
         self.engine.shift_space_toggle_fullwidth = config.shift_space_toggle_fullwidth;
         self.engine.enable_mixed_english = config.enable_mixed_english;
         self.punctuation_commit_mode = normalize_punct_mode(&config.punctuation_commit_mode);
-        // 僅掛載許氏與歐文，不將輔助切換引導至未打包之龍龕
+        // 僅掛載注音（許氏／標準大千／倚天26）與歐文，不將輔助切換引導至未打包之龍龕
         self.engine.backtick_inline_mode = "user_abbrev".to_string();
         ruhi::router::variant_prefs::set_runtime_config(
             config.variant_memory_enabled,
@@ -209,6 +229,23 @@ impl AndroidEngineSession {
         self.engine.set_classical_mode(
             ruhi::router::ClassicalRegisterMode::from_config_str(&config.classical_mode),
         );
+        if preserve_mode {
+            let cur_norm = RuhiEngine::normalize_keyboard_mode(&self.engine.keyboard_mode);
+            if cur_norm == "english" {
+                self.engine
+                    .set_enabled_keyboard_modes(vec![chinese_mode.clone(), "english".to_string()]);
+                self.engine.last_keyboard_mode = chinese_mode;
+            } else if cur_norm != chinese_mode {
+                self.consolidate_engine_to_pending();
+                self.engine
+                    .set_enabled_keyboard_modes(vec![chinese_mode.clone(), "english".to_string()]);
+                self.engine.set_keyboard_mode(&chinese_mode);
+                self.engine.last_keyboard_mode = "english".to_string();
+            } else {
+                self.engine
+                    .set_enabled_keyboard_modes(vec![chinese_mode, "english".to_string()]);
+            }
+        }
     }
 
     pub fn apply_config(&mut self, config: AndroidConfig) -> AndroidEngineSnapshot {
@@ -301,36 +338,43 @@ impl AndroidEngineSession {
         out
     }
 
+    fn flush_user_prefs(&mut self) {
+        self.engine.flush_user_cache_lm();
+        self.engine.flush_user_variant_prefs();
+        self.engine.flush_user_western_prefs();
+    }
+
+    fn apply_punctuation_commit_policy(&mut self, text: &str) -> (String, String) {
+        let is_multiline = self.pending_compose.contains('\n');
+        let is_sentence_terminator = ["。", "？", "！", "；", "……", "…", "?", "!"]
+            .iter()
+            .any(|t| text.ends_with(t));
+        let keep_in_stream = is_multiline
+            || match self.punctuation_commit_mode.as_str() {
+                "C" => true,
+                "B" => !is_sentence_terminator,
+                _ => false,
+            };
+        if keep_in_stream {
+            self.flush_user_prefs();
+            self.splice_into_pending(text);
+            ("keep_punctuation_in_desk".to_string(), String::new())
+        } else {
+            let full = self.take_all_combined(text);
+            self.flush_user_prefs();
+            ("commit_punctuation".to_string(), full)
+        }
+    }
+
     fn finalize_engine_response(&mut self, mut resp: EngineResponse) -> AndroidEngineSnapshot {
         if resp.action == "commit_enter" {
             let full = self.take_all_combined(&resp.committed_chunk);
-            self.engine.flush_user_cache_lm();
-            self.engine.flush_user_variant_prefs();
-            self.engine.flush_user_western_prefs();
+            self.flush_user_prefs();
             resp.committed_chunk = full;
         } else if resp.action == "commit_punctuation" && !resp.committed_chunk.is_empty() {
-            let is_multiline = self.pending_compose.contains('\n');
-            let is_sentence_terminator = ["。", "？", "！", "；", "……", "…", "?", "!"]
-                .iter()
-                .any(|t| resp.committed_chunk.ends_with(t));
-            let keep_in_stream = is_multiline
-                || match self.punctuation_commit_mode.as_str() {
-                    "C" => true,
-                    "B" => !is_sentence_terminator,
-                    _ => false,
-                };
-            if keep_in_stream {
-                self.engine.flush_user_cache_lm();
-                self.engine.flush_user_variant_prefs();
-                self.splice_into_pending(&resp.committed_chunk);
-                resp.committed_chunk.clear();
-                resp.action = "keep_punctuation_in_desk".to_string();
-            } else {
-                let full = self.take_all_combined(&resp.committed_chunk);
-                self.engine.flush_user_cache_lm();
-                self.engine.flush_user_variant_prefs();
-                resp.committed_chunk = full;
-            }
+            let (action, committed) = self.apply_punctuation_commit_policy(&resp.committed_chunk);
+            resp.action = action;
+            resp.committed_chunk = committed;
         } else if !resp.committed_chunk.is_empty() && !self.pending_compose.is_empty() {
             self.splice_into_pending(&resp.committed_chunk);
             resp.committed_chunk.clear();
@@ -545,6 +589,54 @@ impl AndroidEngineSession {
         self.consolidate_engine_to_pending();
         let _ = self.engine.toggle_last_two_keyboard_modes();
         let resp = self.engine.build_response("switch_keyboard_mode", "");
+        self.snapshot_from_response(&resp)
+    }
+
+    pub fn set_keyboard_mode(&mut self, mode: &str) -> AndroidEngineSnapshot {
+        let target = RuhiEngine::normalize_keyboard_mode(mode);
+        let cur_norm = RuhiEngine::normalize_keyboard_mode(&self.engine.keyboard_mode);
+        if target == "english" {
+            let cn_partner = if matches!(cur_norm.as_str(), "hsu" | "standard" | "et26") {
+                cur_norm.clone()
+            } else {
+                normalize_android_chinese_mode(&self.engine.last_keyboard_mode)
+            };
+            if cur_norm != "english" {
+                self.consolidate_engine_to_pending();
+            }
+            self.engine
+                .set_enabled_keyboard_modes(vec![cn_partner.clone(), "english".to_string()]);
+            if cur_norm != "english" {
+                self.engine.set_keyboard_mode("english");
+            }
+            self.engine.last_keyboard_mode = cn_partner;
+        } else {
+            let target_cn = normalize_android_chinese_mode(&target);
+            if cur_norm != target_cn {
+                self.consolidate_engine_to_pending();
+            }
+            self.engine
+                .set_enabled_keyboard_modes(vec![target_cn.clone(), "english".to_string()]);
+            if cur_norm != target_cn {
+                self.engine.set_keyboard_mode(&target_cn);
+            }
+            self.engine.last_keyboard_mode = "english".to_string();
+        }
+        let resp = self.engine.build_response("switch_keyboard_mode", "");
+        self.snapshot_from_response(&resp)
+    }
+
+    pub fn insert_direct_text(&mut self, text: &str) -> AndroidEngineSnapshot {
+        if text.is_empty() {
+            return self.get_state();
+        }
+        if !self.has_buffer() {
+            let resp = self.engine.build_response("commit_direct", text);
+            return self.snapshot_from_response(&resp);
+        }
+        self.consolidate_engine_to_pending();
+        let (action, committed) = self.apply_punctuation_commit_policy(text);
+        let resp = self.engine.build_response(&action, &committed);
         self.snapshot_from_response(&resp)
     }
 
@@ -1003,6 +1095,7 @@ mod tests {
         assert_eq!(cfg.variant_preset, "general");
         assert_eq!(cfg.classical_mode, "auto");
         assert_eq!(cfg.initial_keyboard_mode, "hsu");
+        assert_eq!(cfg.chinese_keyboard_mode, "hsu");
         assert_eq!(cfg.punctuation_commit_mode, "C");
 
         let partial: AndroidConfig = serde_json::from_str(
@@ -1085,5 +1178,137 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_standard_daikien_and_et26_input_through_session() {
+        let _guard = lock_test_runtime();
+        let Some(data_dir) = repo_data_dir() else {
+            return;
+        };
+        let tmp_dir = new_temp_user_dir("std_et26");
+
+        // 1. 標準大千（別名 daikien）：su3cl3 -> 「你好」
+        let mut cfg_std = AndroidConfig::default();
+        cfg_std.chinese_keyboard_mode = "daikien".to_string();
+        let mut sess_std = AndroidEngineSession::new(&data_dir, cfg_std);
+        isolate_session_user_dir(&mut sess_std, &tmp_dir);
+        assert_eq!(sess_std.get_state().keyboard_mode, "standard");
+        assert_eq!(sess_std.get_state().mode_badge, "注");
+
+        let std_typed = type_chars(&mut sess_std, "su3cl3");
+        assert_eq!(std_typed.composed, "你好");
+        let std_committed = sess_std.commit_all();
+        assert_eq!(std_committed.committed_chunk, "你好");
+
+        // 2. 倚天 26 鍵（別名 eten26）：nedhzd -> 「你好」
+        let mut cfg_et = AndroidConfig::default();
+        cfg_et.chinese_keyboard_mode = "eten26".to_string();
+        let mut sess_et = AndroidEngineSession::new(&data_dir, cfg_et);
+        isolate_session_user_dir(&mut sess_et, &tmp_dir);
+        assert_eq!(sess_et.get_state().keyboard_mode, "et26");
+        assert_eq!(sess_et.get_state().mode_badge, "倚");
+
+        let et_typed = type_chars(&mut sess_et, "nedhzd");
+        assert_eq!(et_typed.composed, "你好");
+        let et_committed = sess_et.commit_all();
+        assert_eq!(et_committed.committed_chunk, "你好");
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_set_keyboard_mode_preserves_pending_and_updates_english_partner() {
+        let _guard = lock_test_runtime();
+        let mut sess = make_session();
+
+        // 在標準大千輸入「你」（su3）後切換為許氏雙拼，pending_compose 應保留「你」
+        let sw1 = sess.set_keyboard_mode("standard");
+        assert_eq!(sw1.keyboard_mode, "standard");
+        assert_eq!(sw1.mode_badge, "注");
+        let typed_std = type_chars(&mut sess, "su3");
+        assert_eq!(typed_std.composed, "你");
+
+        let sw2 = sess.set_keyboard_mode("hsu");
+        assert_eq!(sw2.keyboard_mode, "hsu");
+        assert_eq!(sw2.mode_badge, "許");
+        assert!(sw2.has_buffer);
+        assert_eq!(sw2.composed, "你");
+        assert_eq!(sw2.committed_chunk, "");
+
+        // 切換至歐文再切回，應回到最後啟用的中文方案（hsu）
+        let en = sess.toggle_mode();
+        assert_eq!(en.keyboard_mode, "english");
+        assert_eq!(en.mode_badge, "歐");
+        assert_eq!(en.composed, "你");
+
+        let back = sess.toggle_mode();
+        assert_eq!(back.keyboard_mode, "hsu");
+        assert_eq!(back.mode_badge, "許");
+        assert_eq!(back.composed, "你");
+
+        // 切至 standard 後對切歐文，再對切應回到 standard
+        let sw3 = sess.set_keyboard_mode("standard");
+        assert_eq!(sw3.keyboard_mode, "standard");
+        let en2 = sess.toggle_mode();
+        assert_eq!(en2.keyboard_mode, "english");
+        let back_std = sess.toggle_mode();
+        assert_eq!(back_std.keyboard_mode, "standard");
+        assert_eq!(back_std.mode_badge, "注");
+        assert_eq!(back_std.composed, "你");
+    }
+
+    #[test]
+    fn test_insert_direct_text_respects_punctuation_commit_modes_and_empty_buffer() {
+        let _guard = lock_test_runtime();
+        let mut sess = make_session();
+
+        // 1. 無緩衝區時直接輸出，action 為 "commit_direct"
+        let direct = sess.insert_direct_text("，");
+        assert_eq!(direct.action, "commit_direct");
+        assert_eq!(direct.committed_chunk, "，");
+        assert!(!direct.has_buffer);
+
+        // 2. Mode C（預設）：逗號與句號皆保留於輸入座
+        let _ = type_chars(&mut sess, "cxrxj");
+        let c_comma = sess.insert_direct_text("，");
+        assert_eq!(c_comma.action, "keep_punctuation_in_desk");
+        assert_eq!(c_comma.composed, "輸入，");
+        assert_eq!(c_comma.committed_chunk, "");
+        assert!(c_comma.has_buffer);
+
+        let c_period = sess.insert_direct_text("。");
+        assert_eq!(c_period.action, "keep_punctuation_in_desk");
+        assert_eq!(c_period.composed, "輸入，。");
+        assert_eq!(c_period.committed_chunk, "");
+        let _ = sess.commit_all();
+
+        // 3. Mode B：逗號留於輸入座，句號觸發整合送出
+        let mut cfg_b = AndroidConfig::default();
+        cfg_b.punctuation_commit_mode = "B".to_string();
+        sess.apply_config(cfg_b);
+
+        let _ = type_chars(&mut sess, "cxrxj");
+        let b_comma = sess.insert_direct_text("，");
+        assert_eq!(b_comma.action, "keep_punctuation_in_desk");
+        assert_eq!(b_comma.composed, "輸入，");
+        assert_eq!(b_comma.committed_chunk, "");
+        assert!(b_comma.has_buffer);
+
+        let b_period = sess.insert_direct_text("。");
+        assert_eq!(b_period.action, "commit_punctuation");
+        assert_eq!(b_period.committed_chunk, "輸入，。");
+        assert!(!b_period.has_buffer);
+
+        // 4. Mode A：逗號亦立即送出
+        let mut cfg_a = AndroidConfig::default();
+        cfg_a.punctuation_commit_mode = "A".to_string();
+        sess.apply_config(cfg_a);
+
+        let _ = type_chars(&mut sess, "cxrxj");
+        let a_comma = sess.insert_direct_text("，");
+        assert_eq!(a_comma.action, "commit_punctuation");
+        assert_eq!(a_comma.committed_chunk, "輸入，");
+        assert!(!a_comma.has_buffer);
     }
 }

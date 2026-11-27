@@ -172,6 +172,7 @@ class InputDeskView(
   private val statusBadgeFontSp: Float = 11.5f
   private var deskOpacityPercent: Int = 95
   private var isFloatingCard: Boolean = true
+  private var compactDockedWithSoftKb: Boolean = false
   private var lastNavBottomInset: Int = 0
   private var lastSnapshot: EngineSnapshot? = null
   private var lastIsReady: Boolean = false
@@ -423,16 +424,25 @@ class InputDeskView(
     statusSpacer.setOnTouchListener(listener)
   }
 
-  fun applyAppearance(settings: RuhiImeSettings, floatingCard: Boolean) {
+  fun applyAppearance(
+    settings: RuhiImeSettings,
+    floatingCard: Boolean,
+    compactDockedWithSoftKb: Boolean = false,
+  ) {
     deskFontSizeSp = settings.deskFontSizeSp.coerceIn(15, 34)
     candidateFontSizeSp = settings.candidateFontSizeSp.coerceIn(13, 30)
     deskOpacityPercent = settings.deskOpacityPercent.coerceIn(60, 100)
     isFloatingCard = floatingCard
+    this.compactDockedWithSoftKb = compactDockedWithSoftKb
 
     deskTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, deskFontSizeSp.toFloat())
     deskTextView.setLineSpacing(dp(3).toFloat(), 1.15f)
     deskScrollView.maxHeightPx =
-      (spToPx(deskFontSizeSp) * 5.2f).roundToInt().coerceIn(dp(120), dp(250))
+      if (compactDockedWithSoftKb) {
+        (spToPx(deskFontSizeSp) * 2.9f).roundToInt().coerceIn(dp(72), dp(130))
+      } else {
+        (spToPx(deskFontSizeSp) * 5.2f).roundToInt().coerceIn(dp(120), dp(250))
+      }
 
     dragHandleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, statusBadgeFontSp)
     dragHandleView.visibility = if (floatingCard) VISIBLE else GONE
@@ -492,7 +502,7 @@ class InputDeskView(
   private fun applyContentPadding() {
     val topPad = if (isCompactIdleState()) dp(4) else dp(6)
     val bottomPad = dp(4)
-    if (isFloatingCard) {
+    if (isFloatingCard || compactDockedWithSoftKb) {
       contentWrap.setPadding(dp(10), topPad, dp(10), bottomPad)
     } else {
       contentWrap.setPadding(dp(10), topPad, dp(10), bottomPad + lastNavBottomInset)
@@ -545,7 +555,9 @@ class InputDeskView(
         when {
           !lastIsReady -> "如喜詞庫載入中…"
           lastIsPasswordField -> "密碼欄位安全直通中"
-          snap?.keyboardMode == "english" -> "歐文就緒 · Caps Lock 切換許氏"
+          snap?.keyboardMode == "english" -> "歐文就緒 · Caps Lock 切換中文"
+          snap?.keyboardMode == "standard" -> "大千注音就緒 · Caps Lock 切換歐文"
+          snap?.keyboardMode == "et26" -> "倚天26就緒 · Caps Lock 切換歐文"
           else -> "許氏就緒 · Caps Lock 切換歐文"
         }
     }

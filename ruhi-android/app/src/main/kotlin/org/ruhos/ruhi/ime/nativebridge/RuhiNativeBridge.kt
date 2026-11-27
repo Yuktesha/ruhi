@@ -15,6 +15,10 @@ object RuhiNativeBridge {
 
   external fun nativeToggleMode(handle: Long): String?
 
+  external fun nativeSetKeyboardMode(handle: Long, mode: String): String?
+
+  external fun nativeInsertDirectText(handle: Long, text: String): String?
+
   external fun nativeToggleFullwidth(handle: Long): String?
 
   external fun nativeSelectCandidate(handle: Long, index: Int): String?
