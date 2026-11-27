@@ -44,13 +44,14 @@ $env:ANDROID_NDK_HOME = $NdkDir
 Write-Host "[Android SDK] $SdkDir" -ForegroundColor Cyan
 Write-Host "[Android NDK] $NdkDir" -ForegroundColor Cyan
 
-# 2. 同步精簡核心詞庫與梵語包（排除龍龕、倉頡、行列、四角、日韓）
+# 2. 同步 RLNG0002 統計 N-gram 語言模型與精簡核心詞庫（Phase 1 暫排除龍龕、倉頡、行列、四角、日韓）
 $curatedFiles = @(
     "lexicon_core.tsv",
     "lexicon_english.tsv",
     "transitions_user.tsv",
     "patterns_user.jsonl",
     "feature_weights.tsv",
+    "ngram_zh_tw.bin",
     "symbols.tsv",
     "symbol_tree.tsv",
     "templates.tsv",
@@ -82,7 +83,7 @@ try {
 }
 $manifestPath = Join-Path $AssetsDataDir "manifest_version.txt"
 [System.IO.File]::WriteAllText($manifestPath, $manifestHash + "`n", (New-Object System.Text.UTF8Encoding($false)))
-Write-Host "[Assets] 已同步 9 份精選資料檔，版本雜湊：$manifestHash" -ForegroundColor Green
+Write-Host "[Assets] 已同步 $($curatedFiles.Count) 份精選資料檔，版本雜湊：$manifestHash" -ForegroundColor Green
 
 # 3. 編譯原生 ARM64 (及可選 x86_64) libruhi_android_jni.so（含 16 KB 分頁對齊）
 $abis = @("arm64-v8a")

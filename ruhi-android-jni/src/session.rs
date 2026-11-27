@@ -28,6 +28,18 @@ fn default_initial_mode() -> String {
     "hsu".to_string()
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_variant_preset() -> String {
+    "general".to_string()
+}
+
+fn default_classical_mode() -> String {
+    "auto".to_string()
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct AndroidConfig {
@@ -47,6 +59,12 @@ pub struct AndroidConfig {
     pub enable_mixed_english: bool,
     #[serde(default = "default_initial_mode")]
     pub initial_keyboard_mode: String,
+    #[serde(default = "default_true")]
+    pub variant_memory_enabled: bool,
+    #[serde(default = "default_variant_preset")]
+    pub variant_preset: String,
+    #[serde(default = "default_classical_mode")]
+    pub classical_mode: String,
 }
 
 impl Default for AndroidConfig {
@@ -60,6 +78,9 @@ impl Default for AndroidConfig {
             shift_space_toggle_fullwidth: false,
             enable_mixed_english: false,
             initial_keyboard_mode: default_initial_mode(),
+            variant_memory_enabled: true,
+            variant_preset: default_variant_preset(),
+            classical_mode: default_classical_mode(),
         }
     }
 }
@@ -93,6 +114,9 @@ pub struct AndroidEngineSession {
 impl AndroidEngineSession {
     pub fn new(data_dir: &str, config: AndroidConfig) -> Self {
         let mut engine = RuhiEngine::new_with_data_dir(data_dir);
+        let dir_path = std::path::Path::new(data_dir);
+        engine.bind_user_cache_lm_path(&dir_path.join("user_cache_lm.tsv"));
+        engine.bind_user_variant_prefs_path(&dir_path.join("variant_prefs.json"));
         engine.set_enabled_keyboard_modes(vec!["hsu".to_string(), "english".to_string()]);
 
         let init_mode = if RuhiEngine::normalize_keyboard_mode(&config.initial_keyboard_mode) == "english" {
@@ -151,6 +175,13 @@ impl AndroidEngineSession {
         self.engine.enable_mixed_english = config.enable_mixed_english;
         // 僅掛載許氏與歐文，不將輔助切換引導至未打包之龍龕
         self.engine.backtick_inline_mode = "user_abbrev".to_string();
+        ruhi::router::variant_prefs::set_runtime_config(
+            config.variant_memory_enabled,
+            &config.variant_preset,
+        );
+        self.engine.set_classical_mode(
+            ruhi::router::ClassicalRegisterMode::from_config_str(&config.classical_mode),
+        );
     }
 
     pub fn apply_config(&mut self, config: AndroidConfig) -> AndroidEngineSnapshot {
@@ -260,8 +291,11 @@ impl AndroidEngineSession {
         }
         let committed = self.engine.composed_sentence.clone();
         if !committed.is_empty() {
+            self.engine.capture_sentence_revision_before_commit("");
             self.engine.record_committed(&committed);
         }
+        self.engine.flush_user_cache_lm();
+        self.engine.flush_user_variant_prefs();
         self.engine.reset_buffer();
         committed
     }
@@ -320,6 +354,8 @@ impl AndroidEngineSession {
     }
 
     pub fn reset(&mut self) -> AndroidEngineSnapshot {
+        self.engine.flush_user_cache_lm();
+        self.engine.flush_user_variant_prefs();
         self.engine.reset_buffer();
         let resp = self.engine.build_response("reset", "");
         self.snapshot_from_response(&resp)
@@ -384,10 +420,29 @@ impl AndroidEngineSession {
     }
 }
 
+impl Drop for AndroidEngineSession {
+    fn drop(&mut self) {
+        self.engine.flush_user_cache_lm();
+        self.engine.flush_user_variant_prefs();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Mutex, MutexGuard, OnceLock};
+
+    static TEST_TMP_SEQ: AtomicUsize = AtomicUsize::new(1);
+    static RUNTIME_CFG_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+    fn lock_test_runtime() -> MutexGuard<'static, ()> {
+        RUNTIME_CFG_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
 
     fn repo_data_dir() -> Option<String> {
         let candidates = [
@@ -404,9 +459,33 @@ mod tests {
         None
     }
 
+    fn new_temp_user_dir(tag: &str) -> PathBuf {
+        let seq = TEST_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "ruhi_android_jni_{}_{}_{}",
+            tag,
+            std::process::id(),
+            seq
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp test dir");
+        dir
+    }
+
+    fn isolate_session_user_dir(sess: &mut AndroidEngineSession, user_dir: &Path) {
+        sess.engine.data_dir = Some(user_dir.to_string_lossy().to_string());
+        sess.engine
+            .bind_user_cache_lm_path(&user_dir.join("user_cache_lm.tsv"));
+        sess.engine
+            .bind_user_variant_prefs_path(&user_dir.join("variant_prefs.json"));
+    }
+
     fn make_session() -> AndroidEngineSession {
         let dir = repo_data_dir().expect("repo ruhi_lexicon/data directory must exist for tests");
-        AndroidEngineSession::new(&dir, AndroidConfig::default())
+        let tmp_dir = new_temp_user_dir("shared");
+        let mut sess = AndroidEngineSession::new(&dir, AndroidConfig::default());
+        isolate_session_user_dir(&mut sess, &tmp_dir);
+        sess
     }
 
     fn type_chars(sess: &mut AndroidEngineSession, s: &str) -> AndroidEngineSnapshot {
@@ -424,6 +503,7 @@ mod tests {
 
     #[test]
     fn test_hsu_sentence_decoding_and_commit() {
+        let _guard = lock_test_runtime();
         let mut sess = make_session();
         assert_eq!(sess.get_state().keyboard_mode, "hsu");
         assert_eq!(sess.get_state().mode_badge, "許");
@@ -441,6 +521,7 @@ mod tests {
 
     #[test]
     fn test_hsu_single_char_candidate_popup_escape_and_asdf_select() {
+        let _guard = lock_test_runtime();
         let mut sess = make_session();
         // 打「ㄕˋ」(許氏 c j)
         let s1 = type_chars(&mut sess, "cj");
@@ -483,6 +564,7 @@ mod tests {
 
     #[test]
     fn test_mode_toggle_flushes_pending_composition_without_loss() {
+        let _guard = lock_test_runtime();
         let mut sess = make_session();
         // 測試有已成字＋未完成音節時切換中／歐，應先沖洗上屏
         let s1 = type_chars(&mut sess, "cxr"); // 「輸」＋未結算之 ㄖ
@@ -501,6 +583,7 @@ mod tests {
 
     #[test]
     fn test_english_autocorrect_rollback_and_tab_completion() {
+        let _guard = lock_test_runtime();
         let mut sess = make_session();
         sess.toggle_mode();
         assert_eq!(sess.get_state().keyboard_mode, "english");
@@ -529,6 +612,7 @@ mod tests {
 
     #[test]
     fn test_english_sa_am_sanskrit_pack_enabled_by_default() {
+        let _guard = lock_test_runtime();
         let mut sess = make_session();
         sess.toggle_mode();
 
@@ -551,6 +635,7 @@ mod tests {
 
     #[test]
     fn test_quick_num_mode_and_commit() {
+        let _guard = lock_test_runtime();
         let mut sess = make_session();
         let q1 = sess.process_key_str("~");
         // tilde_toggle_mode 預設為 "punct" 輸出全形波浪號；但雙波浪進入數字快打需確認行為
@@ -569,5 +654,95 @@ mod tests {
         let idx = typed.candidates.iter().position(|c| c == "一百二十三").unwrap();
         let res = sess.select_candidate(idx);
         assert_eq!(res.committed_chunk, "一百二十三");
+    }
+
+    #[test]
+    fn test_android_config_defaults_backward_compat() {
+        let cfg: AndroidConfig = serde_json::from_str("{}").expect("empty JSON must deserialize");
+        assert!(cfg.variant_memory_enabled);
+        assert_eq!(cfg.variant_preset, "general");
+        assert_eq!(cfg.classical_mode, "auto");
+        assert_eq!(cfg.initial_keyboard_mode, "hsu");
+
+        let partial: AndroidConfig = serde_json::from_str(
+            r#"{"variant_memory_enabled":false,"variant_preset":"official_tw","classical_mode":"explicit"}"#,
+        )
+        .expect("partial JSON must deserialize");
+        assert!(!partial.variant_memory_enabled);
+        assert_eq!(partial.variant_preset, "official_tw");
+        assert_eq!(partial.classical_mode, "explicit");
+        assert_eq!(partial.candidate_quick_key, "auto");
+    }
+
+    #[test]
+    fn test_variant_prefs_official_tw_persistence_and_disable() {
+        let _guard = lock_test_runtime();
+        let Some(data_dir) = repo_data_dir() else {
+            return;
+        };
+        let tmp_dir = new_temp_user_dir("variant_prefs");
+        let vp_path = tmp_dir.join("variant_prefs.json");
+
+        // 1. official_tw 預設集：輸出「臺灣」與「臺北」
+        {
+            let mut cfg_tw = AndroidConfig::default();
+            cfg_tw.variant_preset = "official_tw".to_string();
+            let mut sess_tw = AndroidEngineSession::new(&data_dir, cfg_tw);
+            isolate_session_user_dir(&mut sess_tw, &tmp_dir);
+
+            let tw = type_chars(&mut sess_tw, "tidxm ");
+            assert_eq!(tw.composed, "臺灣");
+            sess_tw.reset();
+
+            let tb = type_chars(&mut sess_tw, "tidbaf");
+            assert_eq!(tb.composed, "臺北");
+            sess_tw.reset();
+        }
+
+        // 2. general 預設集學習「台北 -> 臺北」並透過 flush_pending_text 持久化至 temp variant_prefs.json
+        {
+            let mut sess1 = AndroidEngineSession::new(&data_dir, AndroidConfig::default());
+            isolate_session_user_dir(&mut sess1, &tmp_dir);
+
+            let s1 = type_chars(&mut sess1, "xhfvujtidbaf");
+            assert_eq!(s1.composed, "我去台北");
+
+            // 移至「台」字（cursor_pos=3 -> active_idx=2）開啟候選窗改選「臺」，再透過 commit_all -> flush_pending_text 送出寫盤
+            let _ = sess1.process_key_str("Left");
+            let pop = sess1.process_key_str("Down");
+            assert!(pop.show_candidates);
+            let tai_idx = pop
+                .candidates
+                .iter()
+                .position(|c| c == "臺")
+                .expect("candidates for 台 must include 臺");
+            let picked = sess1.select_candidate(tai_idx);
+            assert_eq!(picked.composed, "我去臺北");
+
+            let committed = sess1.commit_all();
+            assert_eq!(committed.committed_chunk, "我去臺北");
+            assert!(
+                vp_path.is_file(),
+                "variant_prefs.json must be persisted in temp user dir"
+            );
+        }
+
+        // 3. 重新建立 session 載入同一 temp variant_prefs.json，確認「我去臺北」記憶生效
+        {
+            let mut sess2 = AndroidEngineSession::new(&data_dir, AndroidConfig::default());
+            isolate_session_user_dir(&mut sess2, &tmp_dir);
+            let reloaded = type_chars(&mut sess2, "xhfvujtidbaf");
+            assert_eq!(reloaded.composed, "我去臺北");
+            sess2.reset();
+
+            // 4. 關閉 variant_memory_enabled 後，不再套用「臺北」記憶覆寫
+            let mut cfg_off = AndroidConfig::default();
+            cfg_off.variant_memory_enabled = false;
+            sess2.apply_config(cfg_off);
+            let disabled = type_chars(&mut sess2, "xhfvujtidbaf");
+            assert_eq!(disabled.composed, "我去台北");
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

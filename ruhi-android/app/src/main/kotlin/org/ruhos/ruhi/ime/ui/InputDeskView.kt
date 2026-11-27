@@ -19,6 +19,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import kotlin.math.roundToInt
+import org.ruhos.ruhi.ime.config.RuhiImeSettings
 import org.ruhos.ruhi.ime.nativebridge.EngineSnapshot
 
 class InputDeskView(
@@ -33,22 +35,53 @@ class InputDeskView(
   private val onOpenSettings: () -> Unit,
 ) : LinearLayout(context) {
 
+  private class BoundedHorizontalScrollView(context: Context) : HorizontalScrollView(context) {
+    var maxWidthPx: Int = Int.MAX_VALUE
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+      val cappedSpec =
+        if (maxWidthPx < Int.MAX_VALUE) {
+          val mode = MeasureSpec.getMode(widthMeasureSpec)
+          val size = MeasureSpec.getSize(widthMeasureSpec)
+          val capped = if (mode == MeasureSpec.UNSPECIFIED) maxWidthPx else minOf(size, maxWidthPx)
+          MeasureSpec.makeMeasureSpec(capped, MeasureSpec.AT_MOST)
+        } else {
+          widthMeasureSpec
+        }
+      super.onMeasure(cappedSpec, heightMeasureSpec)
+    }
+  }
+
+  private val topDivider: View
+  private val contentWrap: LinearLayout
+  private val row1: LinearLayout
+  private val dragHandleView: TextView
   private val modeBadgeView: TextView
   private val widthBadgeView: TextView
-  private val deskScrollView: HorizontalScrollView
+  private val deskScrollView: BoundedHorizontalScrollView
   private val deskTextView: TextView
   private val commitBtn: TextView
   private val resetBtn: TextView
   private val settingsBtn: TextView
 
   private val candidateRow: LinearLayout
-  private val candidateScrollView: HorizontalScrollView
+  private val candidateScrollView: BoundedHorizontalScrollView
   private val candidateContainer: LinearLayout
   private val pagePrevBtn: TextView
   private val pageLabelView: TextView
   private val pageNextBtn: TextView
 
   private val palette: ThemePalette
+
+  private var deskFontSizeSp: Int = 22
+  private var candidateFontSizeSp: Int = 20
+  private var badgeFontSizeSp: Int = 18
+  private var deskOpacityPercent: Int = 95
+  private var isFloatingCard: Boolean = true
+  private var lastNavBottomInset: Int = 0
+  private var lastSnapshot: EngineSnapshot? = null
+  private var lastIsReady: Boolean = false
+  private var lastIsPasswordField: Boolean = false
 
   private data class ThemePalette(
     val barBg: Int,
@@ -99,14 +132,14 @@ class InputDeskView(
     orientation = VERTICAL
     setBackgroundColor(palette.barBg)
 
-    val topDivider =
+    topDivider =
       View(context).apply {
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(1))
         setBackgroundColor(palette.barBorder)
       }
     addView(topDivider)
 
-    val contentWrap =
+    contentWrap =
       LinearLayout(context).apply {
         orientation = VERTICAL
         setPadding(dp(8), dp(4), dp(8), dp(4))
@@ -115,18 +148,31 @@ class InputDeskView(
     // 底部避讓系統手勢導覽列（Galaxy Z Flip 5）
     ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
       val nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
-      contentWrap.setPadding(dp(8), dp(4), dp(8), dp(4) + nav.bottom)
+      lastNavBottomInset = nav.bottom
+      applyContentPadding()
       insets
     }
 
-    // Row 1: [許/歐] [半/全] | 輸入座組字句 (水平捲動) | [送] [✕] / [⚙]
-    val row1 =
+    // Row 1: [⋮⋮] [許/歐] [半/全] | 輸入座組字句 (水平捲動) | [送] [✕] / [⚙]
+    row1 =
       LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         minimumHeight = dp(34)
       }
 
+    dragHandleView =
+      TextView(context).apply {
+        text = "⋮⋮"
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, badgeFontSizeSp.toFloat())
+        setTextColor(palette.textMuted)
+        typeface = Typeface.DEFAULT_BOLD
+        gravity = Gravity.CENTER
+        maxLines = 1
+        setSingleLine(true)
+        setPadding(dp(6), dp(4), dp(6), dp(4))
+        contentDescription = "拖曳輸入座"
+      }
     modeBadgeView =
       makePill("許", palette.hsuAccent, palette.textOnAccent, bold = true).apply {
         setOnClickListener { onToggleMode() }
@@ -136,21 +182,22 @@ class InputDeskView(
         setOnClickListener { onToggleFullwidth() }
       }
 
+    row1.addView(dragHandleView, rowMarginRight(4))
     row1.addView(modeBadgeView, rowMarginRight(4))
     row1.addView(widthBadgeView, rowMarginRight(6))
 
     deskTextView =
       TextView(context).apply {
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, deskFontSizeSp.toFloat())
         setTextColor(palette.textMuted)
         maxLines = 1
         setSingleLine(true)
         text = "如喜詞庫載入中…"
       }
     deskScrollView =
-      HorizontalScrollView(context).apply {
+      BoundedHorizontalScrollView(context).apply {
         isHorizontalScrollBarEnabled = false
-        isFillViewport = true
+        isFillViewport = false
         addView(
           deskTextView,
           LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
@@ -183,7 +230,7 @@ class InputDeskView(
     row1.addView(settingsBtn)
     contentWrap.addView(row1, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
-    // Row 2: 候選字列（有候選字或選單時展開，約 36dp）
+    // Row 2: 候選字列（有候選字或選單時展開）
     candidateRow =
       LinearLayout(context).apply {
         orientation = HORIZONTAL
@@ -197,7 +244,7 @@ class InputDeskView(
         gravity = Gravity.CENTER_VERTICAL
       }
     candidateScrollView =
-      HorizontalScrollView(context).apply {
+      BoundedHorizontalScrollView(context).apply {
         isHorizontalScrollBarEnabled = false
         addView(candidateContainer)
       }
@@ -212,7 +259,7 @@ class InputDeskView(
       }
     pageLabelView =
       TextView(context).apply {
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, (badgeFontSizeSp - 2).coerceIn(11, 16).toFloat())
         setTextColor(palette.textMuted)
         maxLines = 1
         setPadding(dp(4), 0, dp(4), 0)
@@ -233,10 +280,210 @@ class InputDeskView(
     )
 
     addView(contentWrap, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+    applyAppearance(RuhiImeSettings(), floatingCard = true)
+  }
+
+  fun setOnDragTouchListener(listener: OnTouchListener?) {
+    dragHandleView.setOnTouchListener(listener)
+  }
+
+  fun applyAppearance(settings: RuhiImeSettings, floatingCard: Boolean) {
+    deskFontSizeSp = settings.deskFontSizeSp.coerceIn(15, 34)
+    candidateFontSizeSp = settings.candidateFontSizeSp.coerceIn(13, 30)
+    badgeFontSizeSp = (candidateFontSizeSp - 2).coerceIn(13, 24)
+    deskOpacityPercent = settings.deskOpacityPercent.coerceIn(60, 100)
+    isFloatingCard = floatingCard
+
+    deskTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, deskFontSizeSp.toFloat())
+    dragHandleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, badgeFontSizeSp.toFloat())
+    dragHandleView.visibility = if (floatingCard) VISIBLE else GONE
+
+    val pillPadH = dp(10)
+    val pillPadV = dp(4)
+    listOf(modeBadgeView, widthBadgeView, commitBtn, resetBtn, settingsBtn, pagePrevBtn, pageNextBtn)
+      .forEach { pill ->
+        pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, badgeFontSizeSp.toFloat())
+        pill.setPadding(pillPadH, pillPadV, pillPadH, pillPadV)
+      }
+    pageLabelView.setTextSize(
+      TypedValue.COMPLEX_UNIT_SP,
+      (badgeFontSizeSp - 2).coerceIn(11, 16).toFloat(),
+    )
+
+    for (i in 0 until candidateContainer.childCount) {
+      val child = candidateContainer.getChildAt(i)
+      if (child is TextView) {
+        child.setTextSize(TypedValue.COMPLEX_UNIT_SP, candidateFontSizeSp.toFloat())
+        child.setPadding(pillPadH, pillPadV, pillPadH, pillPadV)
+        child.maxWidth = dp(340)
+      }
+    }
+
+    val alpha = ((deskOpacityPercent * 255f) / 100f).roundToInt().coerceIn(0, 255)
+    val bgWithAlpha =
+      Color.argb(
+        alpha,
+        Color.red(palette.barBg),
+        Color.green(palette.barBg),
+        Color.blue(palette.barBg),
+      )
+
+    if (floatingCard) {
+      topDivider.visibility = GONE
+      background =
+        roundedBgWithStroke(
+          fillColor = bgWithAlpha,
+          radiusPx = dp(14).toFloat(),
+          strokeColor = palette.barBorder,
+          strokeWidthPx = dp(1),
+        )
+      elevation = dp(8).toFloat()
+      updateRowLayoutForFloating(floating = true)
+    } else {
+      topDivider.visibility = VISIBLE
+      setBackgroundColor(bgWithAlpha)
+      elevation = 0f
+      updateRowLayoutForFloating(floating = false)
+    }
+
+    applyContentPadding()
+    updateDeskScrollVisibility()
+    requestLayout()
+  }
+
+  private fun applyContentPadding() {
+    if (isFloatingCard) {
+      contentWrap.setPadding(dp(10), dp(6), dp(10), dp(6))
+    } else {
+      contentWrap.setPadding(dp(8), dp(4), dp(8), dp(4) + lastNavBottomInset)
+    }
+  }
+
+  private fun updateRowLayoutForFloating(floating: Boolean) {
+    val wrapWidth = if (floating) LayoutParams.WRAP_CONTENT else LayoutParams.MATCH_PARENT
+    contentWrap.layoutParams =
+      (contentWrap.layoutParams as? LayoutParams ?: LayoutParams(wrapWidth, LayoutParams.WRAP_CONTENT))
+        .apply { width = wrapWidth }
+    row1.layoutParams =
+      (row1.layoutParams as? LayoutParams ?: LayoutParams(wrapWidth, LayoutParams.WRAP_CONTENT))
+        .apply { width = wrapWidth }
+    candidateRow.layoutParams =
+      (candidateRow.layoutParams as? LayoutParams
+          ?: LayoutParams(wrapWidth, LayoutParams.WRAP_CONTENT))
+        .apply {
+          width = wrapWidth
+          topMargin = dp(4)
+        }
+
+    deskScrollView.layoutParams =
+      (deskScrollView.layoutParams as? LayoutParams
+          ?: LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        .apply {
+          if (floating) {
+            width = LayoutParams.WRAP_CONTENT
+            weight = 0f
+          } else {
+            width = 0
+            weight = 1f
+          }
+          rightMargin = dp(6)
+        }
+    deskScrollView.isFillViewport = !floating
+
+    candidateScrollView.layoutParams =
+      (candidateScrollView.layoutParams as? LayoutParams
+          ?: LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        .apply {
+          if (floating) {
+            width = LayoutParams.WRAP_CONTENT
+            weight = 0f
+          } else {
+            width = 0
+            weight = 1f
+          }
+          rightMargin = dp(4)
+        }
+
+    if (!floating) {
+      deskScrollView.maxWidthPx = Int.MAX_VALUE
+      candidateScrollView.maxWidthPx = Int.MAX_VALUE
+    }
+  }
+
+  override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+    if (!isFloatingCard) {
+      deskScrollView.maxWidthPx = Int.MAX_VALUE
+      candidateScrollView.maxWidthPx = Int.MAX_VALUE
+      super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+      return
+    }
+
+    val screenMaxW = (resources.displayMetrics.widthPixels - dp(24)).coerceAtLeast(dp(160))
+    val specMode = MeasureSpec.getMode(widthMeasureSpec)
+    val specSize = MeasureSpec.getSize(widthMeasureSpec)
+    val maxCardW = if (specMode == MeasureSpec.UNSPECIFIED) screenMaxW else minOf(specSize, screenMaxW)
+    val outerPadW =
+      paddingLeft + paddingRight + contentWrap.paddingLeft + contentWrap.paddingRight
+
+    var fixedRow1W = 0
+    for (i in 0 until row1.childCount) {
+      val child = row1.getChildAt(i)
+      val lp = child.layoutParams as? MarginLayoutParams
+      val margins = (lp?.leftMargin ?: 0) + (lp?.rightMargin ?: 0)
+      if (child === deskScrollView) {
+        if (child.visibility != GONE) {
+          fixedRow1W += margins
+        }
+      } else if (child.visibility != GONE) {
+        child.measure(
+          MeasureSpec.makeMeasureSpec(maxCardW, MeasureSpec.AT_MOST),
+          MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+        )
+        fixedRow1W += child.measuredWidth + margins
+      }
+    }
+    deskScrollView.maxWidthPx = (maxCardW - outerPadW - fixedRow1W).coerceAtLeast(dp(72))
+
+    var fixedRow2W = 0
+    for (i in 0 until candidateRow.childCount) {
+      val child = candidateRow.getChildAt(i)
+      val lp = child.layoutParams as? MarginLayoutParams
+      val margins = (lp?.leftMargin ?: 0) + (lp?.rightMargin ?: 0)
+      if (child === candidateScrollView) {
+        if (child.visibility != GONE) {
+          fixedRow2W += margins
+        }
+      } else if (child.visibility != GONE) {
+        child.measure(
+          MeasureSpec.makeMeasureSpec(maxCardW, MeasureSpec.AT_MOST),
+          MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+        )
+        fixedRow2W += child.measuredWidth + margins
+      }
+    }
+    candidateScrollView.maxWidthPx = (maxCardW - outerPadW - fixedRow2W).coerceAtLeast(dp(80))
+
+    super.onMeasure(
+      MeasureSpec.makeMeasureSpec(maxCardW, MeasureSpec.AT_MOST),
+      heightMeasureSpec,
+    )
+  }
+
+  private fun updateDeskScrollVisibility() {
+    val snap = lastSnapshot
+    val compactIdle =
+      isFloatingCard &&
+        lastIsReady &&
+        snap != null &&
+        !snap.hasBuffer &&
+        !snap.showCandidates
+    deskScrollView.visibility = if (compactIdle) GONE else VISIBLE
   }
 
   fun renderLoading(loading: Boolean) {
     if (loading) {
+      lastIsReady = false
+      deskScrollView.visibility = VISIBLE
       deskTextView.setTextColor(palette.textMuted)
       deskTextView.text = "如喜詞庫載入中…"
       candidateRow.visibility = GONE
@@ -244,6 +491,10 @@ class InputDeskView(
   }
 
   fun render(snapshot: EngineSnapshot?, isReady: Boolean, isPasswordField: Boolean) {
+    lastSnapshot = snapshot
+    lastIsReady = isReady
+    lastIsPasswordField = isPasswordField
+
     if (!isReady) {
       renderLoading(true)
       return
@@ -275,7 +526,9 @@ class InputDeskView(
       deskTextView.text = formatCompositionSpannable(snap, accentColor)
       deskScrollView.post {
         val layout = deskTextView.layout ?: return@post
-        val targetChar = snap.cursorPos.coerceIn(0, deskTextView.text.length)
+        val targetChar =
+          codePointOffsetToCharIndex(deskTextView.text.toString(), snap.cursorPos)
+            .coerceIn(0, deskTextView.text.length)
         val x = layout.getPrimaryHorizontal(targetChar).toInt()
         val targetScroll = (x - deskScrollView.width / 2).coerceAtLeast(0)
         deskScrollView.smoothScrollTo(targetScroll, 0)
@@ -300,6 +553,8 @@ class InputDeskView(
       candidateRow.visibility = GONE
       candidateContainer.removeAllViews()
     }
+
+    updateDeskScrollVisibility()
   }
 
   private fun codePointOffsetToCharIndex(text: String, cpOffset: Int): Int {
@@ -410,13 +665,20 @@ class InputDeskView(
       val fg = if (isActive) palette.textOnAccent else palette.textPrimary
 
       val pill =
-        makePill(label, bg, fg, bold = isActive).apply {
-          maxLines = 1
-          setSingleLine(true)
-          ellipsize = TextUtils.TruncateAt.END
-          maxWidth = dp(220)
-          setOnClickListener { onCandidateClick(i) }
-        }
+        makePill(
+            label = label,
+            bgColor = bg,
+            fgColor = fg,
+            bold = isActive,
+            textSizeSp = candidateFontSizeSp.toFloat(),
+          )
+          .apply {
+            maxLines = 1
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+            maxWidth = dp(340)
+            setOnClickListener { onCandidateClick(i) }
+          }
       if (isActive) {
         activeView = pill
       }
@@ -442,16 +704,22 @@ class InputDeskView(
     }
   }
 
-  private fun makePill(label: String, bgColor: Int, fgColor: Int, bold: Boolean): TextView {
+  private fun makePill(
+    label: String,
+    bgColor: Int,
+    fgColor: Int,
+    bold: Boolean,
+    textSizeSp: Float = badgeFontSizeSp.toFloat(),
+  ): TextView {
     return TextView(context).apply {
       text = label
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
       setTextColor(fgColor)
       typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
       maxLines = 1
       setSingleLine(true)
       gravity = Gravity.CENTER
-      setPadding(dp(9), dp(4), dp(9), dp(4))
+      setPadding(dp(10), dp(4), dp(10), dp(4))
       background = roundedBg(bgColor, dp(8).toFloat())
     }
   }
@@ -461,6 +729,20 @@ class InputDeskView(
       shape = GradientDrawable.RECTANGLE
       cornerRadius = radiusPx
       setColor(color)
+    }
+  }
+
+  private fun roundedBgWithStroke(
+    fillColor: Int,
+    radiusPx: Float,
+    strokeColor: Int,
+    strokeWidthPx: Int,
+  ): GradientDrawable {
+    return GradientDrawable().apply {
+      shape = GradientDrawable.RECTANGLE
+      cornerRadius = radiusPx
+      setColor(fillColor)
+      setStroke(strokeWidthPx, strokeColor)
     }
   }
 

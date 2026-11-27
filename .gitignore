@@ -68,6 +68,9 @@ scripts/ruhi.ico
 /user_cache_lm.tsv
 scripts/user_cache_lm.tsv
 dist/user_cache_lm.tsv
+/variant_prefs.json
+scripts/variant_prefs.json
+dist/variant_prefs.json
 /templates.tsv
 /deleted_dict.tsv
 /hot_reload.ps1

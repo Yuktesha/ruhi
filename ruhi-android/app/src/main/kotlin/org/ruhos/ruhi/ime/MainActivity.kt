@@ -9,6 +9,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -31,6 +33,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -47,9 +50,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlin.math.roundToInt
 import org.ruhos.ruhi.ime.config.RuhiImeSettings
 import org.ruhos.ruhi.ime.config.RuhiPrefs
 import org.ruhos.ruhi.ime.data.RuhiAssetManager
@@ -125,7 +130,7 @@ private fun RuhiSettingsScreen() {
       fontWeight = FontWeight.Bold,
     )
     Text(
-      text = "Android 外接實體鍵盤版 · 許氏雙拼 × 歐文鍵盤（純 Rust 核心）",
+      text = "Android 全功能版階段一 (v0.9.6.11.26) · 許氏 × 歐文 × 統計底盤",
       style = MaterialTheme.typography.bodyMedium,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -218,7 +223,192 @@ private fun RuhiSettingsScreen() {
       }
     }
 
-    // 3. 偏好設定區
+    // 3. 輸入座顯示與護眼大字設定
+    Card(modifier = Modifier.fillMaxWidth()) {
+      Column(
+        modifier = Modifier.padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Text(
+          text = "輸入座顯示與護眼大字設定",
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.SemiBold,
+        )
+
+        Text("顯示模式", style = MaterialTheme.typography.labelLarge)
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          listOf(
+              RuhiImeSettings.DESK_MODE_CURSOR_FOLLOW to "游標跟隨（智慧浮動）",
+              RuhiImeSettings.DESK_MODE_FLOATING to "可拖曳浮動座",
+              RuhiImeSettings.DESK_MODE_DOCK_BOTTOM to "底部大字停駐",
+            )
+            .forEach { (id, label) ->
+              FilterChip(
+                selected = settings.deskDisplayMode == id,
+                onClick = { updateSettings { it.copy(deskDisplayMode = id) } },
+                label = { Text(label) },
+              )
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+          Text(
+            text = "組字輸入座字體大小：${settings.deskFontSizeSp} sp",
+            style = MaterialTheme.typography.labelLarge,
+          )
+          Slider(
+            value = settings.deskFontSizeSp.toFloat(),
+            onValueChange = { raw ->
+              val next = raw.roundToInt().coerceIn(15, 34)
+              if (next != settings.deskFontSizeSp) {
+                updateSettings { it.copy(deskFontSizeSp = next) }
+              }
+            },
+            valueRange = 15f..34f,
+            steps = 18,
+          )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+          Text(
+            text = "候選字列字體大小：${settings.candidateFontSizeSp} sp",
+            style = MaterialTheme.typography.labelLarge,
+          )
+          Slider(
+            value = settings.candidateFontSizeSp.toFloat(),
+            onValueChange = { raw ->
+              val next = raw.roundToInt().coerceIn(13, 30)
+              if (next != settings.candidateFontSizeSp) {
+                updateSettings { it.copy(candidateFontSizeSp = next) }
+              }
+            },
+            valueRange = 13f..30f,
+            steps = 16,
+          )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+          Text(
+            text = "輸入座背景不透明度：${settings.deskOpacityPercent}%",
+            style = MaterialTheme.typography.labelLarge,
+          )
+          Slider(
+            value = settings.deskOpacityPercent.toFloat(),
+            onValueChange = { raw ->
+              val next = raw.roundToInt().coerceIn(60, 100)
+              if (next != settings.deskOpacityPercent) {
+                updateSettings { it.copy(deskOpacityPercent = next) }
+              }
+            },
+            valueRange = 60f..100f,
+          )
+        }
+
+        Text("即時預覽", style = MaterialTheme.typography.labelLarge)
+        val previewAlpha = (settings.deskOpacityPercent / 100f).coerceIn(0.6f, 1f)
+        Surface(
+          modifier = Modifier.fillMaxWidth(),
+          shape = RoundedCornerShape(14.dp),
+          color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = previewAlpha),
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+          tonalElevation = 4.dp,
+        ) {
+          Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Text(
+              text = "正在使用如喜輸入座",
+              fontSize = settings.deskFontSizeSp.sp,
+              lineHeight = (settings.deskFontSizeSp + 6).sp,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            FlowRow(
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.primary,
+              ) {
+                Text(
+                  text = "1 許氏",
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                  fontSize = settings.candidateFontSizeSp.sp,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.onPrimary,
+                )
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 4. 異體雙寫自動記憶（variant_prefs.json）
+    Card(modifier = Modifier.fillMaxWidth()) {
+      Column(
+        modifier = Modifier.padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Text(
+          text = "異體雙寫自動記憶（variant_prefs.json）",
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.SemiBold,
+        )
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("啟用異體字選字偏好自動記憶", style = MaterialTheme.typography.bodyMedium)
+            Text(
+              "依平時選字習慣自動記憶異體寫法並於下次輸入優先呈現",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Switch(
+            checked = settings.variantMemoryEnabled,
+            onCheckedChange = { checked ->
+              updateSettings { it.copy(variantMemoryEnabled = checked) }
+            },
+          )
+        }
+
+        Text("異體字偏好預設集", style = MaterialTheme.typography.labelLarge)
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          listOf(
+              "general" to "一般自動學習",
+              "official_tw" to "公文書正寫（臺北／臺灣／公佈）",
+              "custom" to "手動自訂",
+            )
+            .forEach { (id, label) ->
+              FilterChip(
+                selected = settings.variantPreset == id,
+                onClick = { updateSettings { it.copy(variantPreset = id) } },
+                label = { Text(label) },
+              )
+            }
+        }
+
+        Text(
+          text = "古文／文言模式（classical_mode）：${settings.classicalMode}（auto 自動偵測｜off 關閉｜explicit 手動切換）",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+    }
+
+    // 5. 偏好設定區
     Card(modifier = Modifier.fillMaxWidth()) {
       Column(
         modifier = Modifier.padding(14.dp),

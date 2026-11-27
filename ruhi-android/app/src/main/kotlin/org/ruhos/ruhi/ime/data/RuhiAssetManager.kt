@@ -17,6 +17,7 @@ object RuhiAssetManager {
       "transitions_user.tsv",
       "patterns_user.jsonl",
       "feature_weights.tsv",
+      "ngram_zh_tw.bin",
       "symbols.tsv",
       "symbol_tree.tsv",
       "packs/pack_western_sanskrit.tsv",
@@ -28,6 +29,10 @@ object RuhiAssetManager {
   fun getDataDir(context: Context): File = File(context.filesDir, DATA_DIR_NAME)
 
   fun getUserDictFile(context: Context): File = File(getDataDir(context), "user_dict.tsv")
+
+  fun getVariantPrefsFile(context: Context): File = File(getDataDir(context), "variant_prefs.json")
+
+  fun getCacheLmFile(context: Context): File = File(getDataDir(context), "user_cache_lm.tsv")
 
   fun ensureExtracted(context: Context): File {
     val targetDir = getDataDir(context)
@@ -103,7 +108,7 @@ object RuhiAssetManager {
     val tmp = File(destFile.parentFile, "${destFile.name}.tmp")
     context.assets.open(assetPath).use { input ->
       FileOutputStream(tmp).use { output ->
-        input.copyTo(output, bufferSize = 32 * 1024)
+        input.copyTo(output, bufferSize = 128 * 1024)
         output.fd.sync()
       }
     }
