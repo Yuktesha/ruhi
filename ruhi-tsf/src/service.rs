@@ -2348,6 +2348,7 @@ impl RuhiTextService {
             let mut eng = engine_arc.lock().unwrap_or_else(|e| e.into_inner());
             eng.bind_user_cache_lm_path(&paths.sandbox_dir.join("user_cache_lm.tsv"));
             eng.bind_user_variant_prefs_path(&paths.sandbox_dir.join("variant_prefs.json"));
+            eng.bind_user_western_prefs_path(&paths.sandbox_dir.join("user_western_prefs.json"));
         }
 
         Self {
@@ -2452,6 +2453,7 @@ impl RuhiTextService {
             *eng = engine;
             eng.bind_user_cache_lm_path(&paths.sandbox_dir.join("user_cache_lm.tsv"));
             eng.bind_user_variant_prefs_path(&paths.sandbox_dir.join("variant_prefs.json"));
+            eng.bind_user_western_prefs_path(&paths.sandbox_dir.join("user_western_prefs.json"));
         }
         {
             let mut cw_guard = self.candidate_window.lock().unwrap_or_else(|e| e.into_inner());
@@ -6921,6 +6923,27 @@ impl RuhiTextService_Impl {
         if !treat_as_sym && !rejected.is_empty() && rejected != *chosen {
             let mut eng = self.engine.lock().unwrap();
             eng.record_revision(&bpm_str, &rejected, chosen, &prev_context, &next_context);
+        } else if !is_sym_cand
+            && !is_wrap_pair
+            && !rejected.is_empty()
+            && rejected != *chosen
+            && rejected.chars().any(|c| {
+                ruhi::western::WesternEngine::strip_char_diacritic(c).is_ascii_alphabetic()
+            })
+            && !chosen.chars().any(|c| {
+                matches!(
+                    c,
+                    '\u{3100}'..='\u{312F}'
+                        | '\u{3400}'..='\u{4DBF}'
+                        | '\u{4E00}'..='\u{9FFF}'
+                        | '\u{F900}'..='\u{FAFF}'
+                        | '\u{3040}'..='\u{30FF}'
+                        | '\u{AC00}'..='\u{D7AF}'
+                )
+            })
+        {
+            let eng = self.engine.lock().unwrap();
+            eng.western.record_candidate_choice(&rejected, chosen);
         }
 
         let replacement: Vec<char> = chosen.chars().collect();
@@ -11725,6 +11748,94 @@ mod tests {
             Some("keep_me")
         );
 
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_western_tab_and_up_arrow_candidate_learning_261127() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "ruhi_tsf_western_prefs_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let prefs_path = tmp_dir.join("user_western_prefs.json");
+
+        let svc1 = make_p1_t4_test_svc("hsu");
+        {
+            let mut eng = svc1.engine.lock().unwrap();
+            eng.set_western_languages(&["en".to_string(), "sa_am".to_string()]);
+            eng.bind_user_western_prefs_path(&prefs_path);
+        }
+
+        // 1. 預設查詢 nmsk 應將 Namaskára 排在首位
+        svc1.clear_all_pending();
+        for ch in "nmsk".chars() {
+            svc1.insert_pending_char(ch, None);
+        }
+        let (ti, tr, cands) = svc1.detect_up_arrow_target_and_cands("nmsk", 4);
+        assert_eq!(cands.first().map(String::as_str), Some("Namaska\u{0301}ra"));
+        assert!(cands.iter().any(|c| c == "Namaska\u{0301}r"));
+
+        // 2. 模擬 Tab 區間彈窗選取 Namaskár（即使 is_tab_range_popup 為 true 亦必須記錄歐文偏好）
+        set_tab_range_popup_active(svc1.western_instance_key(), true);
+        *svc1.target_char_idx.lock().unwrap() = ti;
+        *svc1.target_range.lock().unwrap() = tr;
+        *svc1.sel_anchor.lock().unwrap() = None;
+        *svc1.sentence_cursor.lock().unwrap() = ti;
+        *svc1.active_candidates.lock().unwrap() = cands.clone();
+        *svc1.candidate_selecting.lock().unwrap() = true;
+        svc1.apply_candidate_selection_in_desk("Namaska\u{0301}r", &cands);
+
+        assert_eq!(*svc1.pending_compose.lock().unwrap(), "Namaska\u{0301}r");
+        assert!(
+            prefs_path.is_file(),
+            "選取歐文 Tab 候選後應將偏好持久化至 user_western_prefs.json"
+        );
+
+        let (_ti2, _tr2, cands_after) = svc1.detect_up_arrow_target_and_cands("nmsk", 4);
+        assert_eq!(
+            cands_after.first().map(String::as_str),
+            Some("Namaska\u{0301}r")
+        );
+        drop(svc1);
+
+        // 3. 重新載入新實例並以一般 Tab/↑ 路徑改選 namaskár，驗證順序反轉與持久化
+        let svc2 = make_p1_t4_test_svc("english");
+        {
+            let mut eng = svc2.engine.lock().unwrap();
+            eng.set_western_languages(&["en".to_string(), "sa_am".to_string()]);
+            eng.bind_user_western_prefs_path(&prefs_path);
+        }
+        let (_ti3, _tr3, cands_reloaded) = svc2.detect_up_arrow_target_and_cands("nmsk", 4);
+        assert_eq!(
+            cands_reloaded.first().map(String::as_str),
+            Some("Namaska\u{0301}r")
+        );
+
+        svc2.clear_all_pending();
+        for ch in "nmsk".chars() {
+            svc2.insert_pending_char(ch, None);
+        }
+        set_tab_range_popup_active(svc2.western_instance_key(), false);
+        *svc2.target_char_idx.lock().unwrap() = 0;
+        *svc2.target_range.lock().unwrap() = (0, 4);
+        *svc2.sentence_cursor.lock().unwrap() = 0;
+        *svc2.active_candidates.lock().unwrap() = cands_reloaded.clone();
+        *svc2.candidate_selecting.lock().unwrap() = true;
+        svc2.apply_candidate_selection_in_desk("namaska\u{0301}r", &cands_reloaded);
+
+        let (_ti4, _tr4, cands_flipped) = svc2.detect_up_arrow_target_and_cands("nmsk", 4);
+        assert_eq!(
+            cands_flipped.first().map(String::as_str),
+            Some("namaska\u{0301}r")
+        );
+        assert_eq!(
+            cands_flipped.get(1).map(String::as_str),
+            Some("Namaska\u{0301}r")
+        );
+
+        drop(svc2);
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

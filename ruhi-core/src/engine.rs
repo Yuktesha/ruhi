@@ -5336,11 +5336,17 @@ impl RuhiEngine {
         }
 
         let rejected: String = self.sentence_chars[start..end].join("");
-        if !rejected.is_empty() && rejected != chosen && !self.is_latin_mode {
-            let bpm = self.get_syllable_at(start).unwrap_or_default();
-            let prev_ctx = if start > 0 { self.sentence_chars[start - 1].clone() } else { String::new() };
-            let next_ctx = if end < self.sentence_chars.len() { self.sentence_chars[end].clone() } else { String::new() };
-            self.record_revision(&bpm, &rejected, &chosen, &prev_ctx, &next_ctx);
+        if !rejected.is_empty() && rejected != chosen {
+            if self.is_latin_mode || self.is_english_keyboard_mode() {
+                if Self::is_western_learning_candidate(&chosen) {
+                    self.western.record_candidate_choice(&rejected, &chosen);
+                }
+            } else {
+                let bpm = self.get_syllable_at(start).unwrap_or_default();
+                let prev_ctx = if start > 0 { self.sentence_chars[start - 1].clone() } else { String::new() };
+                let next_ctx = if end < self.sentence_chars.len() { self.sentence_chars[end].clone() } else { String::new() };
+                self.record_revision(&bpm, &rejected, &chosen, &prev_ctx, &next_ctx);
+            }
         }
 
         let chosen_chars: Vec<String> = chosen.chars().map(|c| c.to_string()).collect();
@@ -9299,6 +9305,43 @@ impl RuhiEngine {
         crate::router::variant_prefs::clear_for_key(self.transitions.cache_lm_key());
     }
 
+    /// 綁定歐文候選偏好學習記憶（`user_western_prefs.json`）之儲存路徑
+    pub fn bind_user_western_prefs_path(&mut self, path: &std::path::Path) {
+        self.western.bind_prefs_path(path);
+    }
+
+    /// 立即將已更動之歐文候選偏好記憶寫入磁碟（原子寫入）
+    pub fn flush_user_western_prefs(&self) {
+        self.western.flush_prefs();
+    }
+
+    /// 清除目前引擎實例之歐文候選偏好記憶
+    pub fn clear_user_western_prefs(&self) {
+        self.western.clear_prefs();
+    }
+
+    #[inline]
+    fn is_western_learning_candidate(cand: &str) -> bool {
+        let trimmed = cand.trim();
+        if trimmed.is_empty()
+            || crate::symbol_tree::is_symbol_candidate(trimmed)
+            || crate::symbol_tree::is_paired_wrap_symbol(trimmed)
+        {
+            return false;
+        }
+        !trimmed.chars().any(|c| {
+            matches!(
+                c,
+                '\u{3100}'..='\u{312F}'
+                    | '\u{3400}'..='\u{4DBF}'
+                    | '\u{4E00}'..='\u{9FFF}'
+                    | '\u{F900}'..='\u{FAFF}'
+                    | '\u{3040}'..='\u{30FF}'
+                    | '\u{AC00}'..='\u{D7AF}'
+            )
+        })
+    }
+
     pub fn record_revision(&mut self, bopomofo: &str, rejected: &str, accepted: &str, prev_context: &str, next_context: &str) {
         if rejected.is_empty() || accepted.is_empty() || rejected == accepted {
             return;
@@ -9307,6 +9350,16 @@ impl RuhiEngine {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
+
+        if (self.is_latin_mode
+            || (bopomofo.trim().is_empty()
+                && rejected.chars().any(|c| {
+                    crate::western::WesternEngine::strip_char_diacritic(c).is_ascii_alphabetic()
+                })))
+            && Self::is_western_learning_candidate(accepted)
+        {
+            self.western.record_candidate_choice(rejected, accepted);
+        }
 
         // 防重機制：若同一秒內已有相同字詞與上下文的修訂，則合併補充注音，杜絕重複寫盤
         if let Some(last) = self.pending_revisions.last_mut() {
@@ -9418,6 +9471,7 @@ impl RuhiEngine {
         }
         crate::router::cache_lm::flush_if_dirty_for_key(self.transitions.cache_lm_key());
         crate::router::variant_prefs::flush_if_dirty_for_key(self.transitions.cache_lm_key());
+        self.western.flush_prefs();
     }
 
     pub fn has_pending_revisions(&self) -> bool {

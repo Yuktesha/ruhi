@@ -71,6 +71,9 @@ dist/user_cache_lm.tsv
 /variant_prefs.json
 scripts/variant_prefs.json
 dist/variant_prefs.json
+/user_western_prefs.json
+scripts/user_western_prefs.json
+dist/user_western_prefs.json
 /templates.tsv
 /deleted_dict.tsv
 /hot_reload.ps1

@@ -14,9 +14,12 @@ pub use lexicon::WesternLexicon;
 pub use morphology::{MorphologicalVariant, MorphologyEngine};
 pub use scoring::WesternConfidenceScorer;
 
-use std::collections::{HashMap, VecDeque};
-use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct WesternResponse {
@@ -50,6 +53,271 @@ fn western_session_store() -> &'static Mutex<HashMap<usize, WesternSessionMemory
     STORE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+const WESTERN_PREFS_RELOAD_THROTTLE_SECS: u64 = 2;
+const WESTERN_PREFS_MAX_TRACKED_KEYS: usize = 256;
+const WESTERN_PREFS_MAX_QUERY_KEYS: usize = 1024;
+const WESTERN_PREFS_MAX_CANDIDATES_PER_KEY: usize = 4;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct WesternPrefCandidate {
+    surface: String,
+    #[serde(default)]
+    count: u32,
+    #[serde(default)]
+    updated_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+struct WesternPrefEntry {
+    #[serde(default)]
+    candidates: Vec<WesternPrefCandidate>,
+    #[serde(default)]
+    updated_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct WesternPrefsFile {
+    #[serde(default = "default_western_prefs_version")]
+    version: u32,
+    #[serde(default)]
+    entries: BTreeMap<String, WesternPrefEntry>,
+}
+
+fn default_western_prefs_version() -> u32 {
+    1
+}
+
+#[derive(Debug, Default)]
+struct WesternPrefsState {
+    entries: BTreeMap<String, WesternPrefEntry>,
+    file_path: Option<PathBuf>,
+    last_mtime: Option<SystemTime>,
+    last_check: Option<Instant>,
+    dirty: bool,
+}
+
+fn western_prefs_store() -> &'static RwLock<HashMap<usize, WesternPrefsState>> {
+    static STORE: OnceLock<RwLock<HashMap<usize, WesternPrefsState>>> = OnceLock::new();
+    STORE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn current_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn is_under_program_files(path: &Path) -> bool {
+    let low = path.to_string_lossy().to_ascii_lowercase();
+    low.contains("\\program files\\") || low.contains("\\program files (x86)\\")
+}
+
+fn appdata_western_prefs_fallback_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA")
+        .filter(|s| !s.is_empty())
+        .map(|base| PathBuf::from(base).join("Ruhi").join("user_western_prefs.json"))
+}
+
+fn ensure_western_prefs_store_capacity(map: &mut HashMap<usize, WesternPrefsState>, keep_key: usize) {
+    if map.contains_key(&keep_key) || map.len() < WESTERN_PREFS_MAX_TRACKED_KEYS {
+        return;
+    }
+    map.retain(|&k, st| k == keep_key || st.file_path.is_some() || !st.entries.is_empty());
+    if map.len() >= WESTERN_PREFS_MAX_TRACKED_KEYS {
+        if let Some(evict_k) = map.keys().copied().find(|&k| k != keep_key) {
+            map.remove(&evict_k);
+        }
+    }
+}
+
+fn write_western_prefs_atomic(target: &Path, json: &str) -> bool {
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() && fs::create_dir_all(parent).is_err() {
+            return false;
+        }
+    }
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("user_western_prefs.json");
+    let tmp_path = target.with_file_name(format!("{}.tmp.{}", file_name, std::process::id()));
+    if fs::write(&tmp_path, json.as_bytes()).is_err() {
+        let _ = fs::remove_file(&tmp_path);
+        return fs::write(target, json.as_bytes()).is_ok();
+    }
+    if fs::rename(&tmp_path, target).is_err() {
+        let copied = fs::copy(&tmp_path, target).is_ok();
+        let _ = fs::remove_file(&tmp_path);
+        return copied;
+    }
+    true
+}
+
+impl WesternPrefsState {
+    fn enforce_limits(&mut self) {
+        for entry in self.entries.values_mut() {
+            entry.candidates.truncate(WESTERN_PREFS_MAX_CANDIDATES_PER_KEY);
+        }
+        while self.entries.len() > WESTERN_PREFS_MAX_QUERY_KEYS {
+            let oldest_key = self
+                .entries
+                .iter()
+                .min_by_key(|(_, v)| v.updated_at)
+                .map(|(k, _)| k.clone());
+            if let Some(k) = oldest_key {
+                self.entries.remove(&k);
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn load_from_path(&mut self, path: &Path) {
+        let chosen_path = if is_under_program_files(path) {
+            if let Some(fb) = appdata_western_prefs_fallback_path() {
+                if fb.is_file() || !path.is_file() {
+                    fb
+                } else {
+                    path.to_path_buf()
+                }
+            } else {
+                path.to_path_buf()
+            }
+        } else {
+            path.to_path_buf()
+        };
+
+        self.file_path = Some(chosen_path.clone());
+        self.last_check = Some(Instant::now());
+
+        let content = match fs::read_to_string(&chosen_path) {
+            Ok(s) => s,
+            Err(_) => {
+                self.last_mtime = None;
+                return;
+            }
+        };
+        let parsed: WesternPrefsFile = match serde_json::from_str(&content) {
+            Ok(v) => v,
+            Err(_) => return,
+        };
+
+        self.last_mtime = fs::metadata(&chosen_path).and_then(|m| m.modified()).ok();
+        self.entries.clear();
+        for (raw_k, mut entry) in parsed.entries {
+            let k = raw_k.trim().to_lowercase();
+            if k.is_empty() {
+                continue;
+            }
+            entry.candidates.retain(|c| !c.surface.trim().is_empty());
+            if entry.candidates.is_empty() {
+                continue;
+            }
+            entry.candidates.truncate(WESTERN_PREFS_MAX_CANDIDATES_PER_KEY);
+            self.entries.insert(k, entry);
+        }
+        self.enforce_limits();
+        self.dirty = false;
+    }
+
+    fn flush_if_dirty(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        let Some(path) = self.file_path.clone() else {
+            return;
+        };
+
+        let file_obj = WesternPrefsFile {
+            version: default_western_prefs_version(),
+            entries: self.entries.clone(),
+        };
+        let Ok(json) = serde_json::to_string_pretty(&file_obj) else {
+            return;
+        };
+
+        let mut final_path = path.clone();
+        let wrote = if is_under_program_files(&path) {
+            false
+        } else {
+            write_western_prefs_atomic(&path, &json)
+        };
+
+        if !wrote {
+            if let Some(fb) = appdata_western_prefs_fallback_path() {
+                if write_western_prefs_atomic(&fb, &json) {
+                    final_path = fb;
+                    self.file_path = Some(final_path.clone());
+                } else {
+                    return;
+                }
+            } else {
+                return;
+            }
+        }
+
+        self.last_mtime = fs::metadata(&final_path).and_then(|m| m.modified()).ok();
+        self.last_check = Some(Instant::now());
+        self.dirty = false;
+    }
+
+    fn needs_reload_check(&self) -> bool {
+        !self.dirty
+            && self.file_path.is_some()
+            && self.last_check.map_or(true, |t| {
+                t.elapsed() >= Duration::from_secs(WESTERN_PREFS_RELOAD_THROTTLE_SECS)
+            })
+    }
+
+    fn maybe_reload_if_newer(&mut self) {
+        if !self.needs_reload_check() {
+            return;
+        }
+        self.last_check = Some(Instant::now());
+        let Some(path) = self.file_path.clone() else {
+            return;
+        };
+        let cur_mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if cur_mtime.is_some() && cur_mtime != self.last_mtime {
+            self.load_from_path(&path);
+        }
+    }
+
+    fn record_choice(&mut self, query_key: &str, chosen: &str, now_secs: u64) {
+        let entry = self.entries.entry(query_key.to_string()).or_default();
+        let mut prev_count = 0u32;
+        let mut idx = 0usize;
+        while idx < entry.candidates.len() {
+            if WesternEngine::same_candidate_surface(&entry.candidates[idx].surface, chosen) {
+                prev_count = prev_count.max(entry.candidates[idx].count);
+                entry.candidates.remove(idx);
+            } else {
+                idx += 1;
+            }
+        }
+        entry.candidates.insert(
+            0,
+            WesternPrefCandidate {
+                surface: chosen.to_string(),
+                count: prev_count.saturating_add(1),
+                updated_at: now_secs,
+            },
+        );
+        entry.candidates.truncate(WESTERN_PREFS_MAX_CANDIDATES_PER_KEY);
+        entry.updated_at = now_secs;
+        self.enforce_limits();
+        self.dirty = true;
+    }
+
+    fn preferred_for(&self, query_key: &str) -> Vec<String> {
+        self.entries
+            .get(query_key)
+            .map(|e| e.candidates.iter().map(|c| c.surface.clone()).collect())
+            .unwrap_or_default()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct WesternEngine {
     pub fsm: WesternFSM,
@@ -62,6 +330,11 @@ impl Drop for WesternEngine {
         let key = self.session_key();
         if let Ok(mut map) = western_session_store().lock() {
             map.remove(&key);
+        }
+        if let Ok(mut prefs_map) = western_prefs_store().write() {
+            if let Some(mut st) = prefs_map.remove(&key) {
+                st.flush_if_dirty();
+            }
         }
     }
 }
@@ -154,6 +427,241 @@ impl WesternEngine {
     #[inline]
     fn session_key(&self) -> usize {
         self as *const Self as usize
+    }
+
+    /// 綁定個人歐文候選偏好學習記憶（`user_western_prefs.json`）之儲存路徑。
+    pub fn bind_prefs_path(&self, path: &Path) {
+        let key = self.session_key();
+        if let Ok(mut map) = western_prefs_store().write() {
+            ensure_western_prefs_store_capacity(&mut map, key);
+            let st = map.entry(key).or_default();
+            st.load_from_path(path);
+        }
+    }
+
+    /// 立即將已更動之歐文候選偏好記憶寫入磁碟（原子寫入）。
+    pub fn flush_prefs(&self) {
+        let key = self.session_key();
+        if let Ok(mut map) = western_prefs_store().write() {
+            if let Some(st) = map.get_mut(&key) {
+                st.flush_if_dirty();
+            }
+        }
+    }
+
+    /// 清除目前引擎實例之歐文候選偏好記憶，並同步清空已綁定檔案。
+    pub fn clear_prefs(&self) {
+        let key = self.session_key();
+        if let Ok(mut map) = western_prefs_store().write() {
+            if let Some(st) = map.get_mut(&key) {
+                st.entries.clear();
+                st.dirty = true;
+                st.flush_if_dirty();
+            }
+        }
+    }
+
+    /// 記錄使用者針對特定輸入詞元之歐文候選選取偏好；若已綁定路徑則立即原子寫入磁碟。
+    pub fn record_candidate_choice(&self, query_token: &str, chosen: &str) {
+        let q = query_token.trim();
+        let c = chosen.trim();
+        if q.is_empty() || c.is_empty() || q == c || Self::same_candidate_surface(q, c) {
+            return;
+        }
+        let query_key = q.to_lowercase();
+        if query_key.is_empty() {
+            return;
+        }
+        let key = self.session_key();
+        let now_secs = current_unix_secs();
+        if let Ok(mut map) = western_prefs_store().write() {
+            ensure_western_prefs_store_capacity(&mut map, key);
+            let st = map.entry(key).or_default();
+            st.maybe_reload_if_newer();
+            st.record_choice(&query_key, c, now_secs);
+            st.flush_if_dirty();
+        }
+    }
+
+    fn preferred_choices_for(&self, query: &str) -> Vec<String> {
+        let q = query.trim();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let query_key = q.to_lowercase();
+        let key = self.session_key();
+
+        let needs_reload = {
+            let Ok(map) = western_prefs_store().read() else {
+                return Vec::new();
+            };
+            let Some(st) = map.get(&key) else {
+                return Vec::new();
+            };
+            if !st.needs_reload_check() {
+                return st.preferred_for(&query_key);
+            }
+            true
+        };
+
+        if needs_reload {
+            if let Ok(mut map) = western_prefs_store().write() {
+                if let Some(st) = map.get_mut(&key) {
+                    st.maybe_reload_if_newer();
+                    return st.preferred_for(&query_key);
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    fn decompose_latin_for_dedup(s: &str) -> String {
+        let mut out = String::with_capacity(s.len() + 4);
+        for ch in s.chars() {
+            match ch {
+                'á' => out.push_str("a\u{0301}"),
+                'Á' => out.push_str("A\u{0301}"),
+                'à' => out.push_str("a\u{0300}"),
+                'À' => out.push_str("A\u{0300}"),
+                'â' => out.push_str("a\u{0302}"),
+                'Â' => out.push_str("A\u{0302}"),
+                'ä' => out.push_str("a\u{0308}"),
+                'Ä' => out.push_str("A\u{0308}"),
+                'ã' => out.push_str("a\u{0303}"),
+                'Ã' => out.push_str("A\u{0303}"),
+                'å' => out.push_str("a\u{030A}"),
+                'Å' => out.push_str("A\u{030A}"),
+                'ā' => out.push_str("a\u{0304}"),
+                'Ā' => out.push_str("A\u{0304}"),
+                'é' => out.push_str("e\u{0301}"),
+                'É' => out.push_str("E\u{0301}"),
+                'è' => out.push_str("e\u{0300}"),
+                'È' => out.push_str("E\u{0300}"),
+                'ê' => out.push_str("e\u{0302}"),
+                'Ê' => out.push_str("E\u{0302}"),
+                'ë' => out.push_str("e\u{0308}"),
+                'Ë' => out.push_str("E\u{0308}"),
+                'ē' => out.push_str("e\u{0304}"),
+                'Ē' => out.push_str("E\u{0304}"),
+                'í' => out.push_str("i\u{0301}"),
+                'Í' => out.push_str("I\u{0301}"),
+                'ì' => out.push_str("i\u{0300}"),
+                'Ì' => out.push_str("I\u{0300}"),
+                'î' => out.push_str("i\u{0302}"),
+                'Î' => out.push_str("I\u{0302}"),
+                'ï' => out.push_str("i\u{0308}"),
+                'Ï' => out.push_str("I\u{0308}"),
+                'ī' => out.push_str("i\u{0304}"),
+                'Ī' => out.push_str("I\u{0304}"),
+                'ó' => out.push_str("o\u{0301}"),
+                'Ó' => out.push_str("O\u{0301}"),
+                'ò' => out.push_str("o\u{0300}"),
+                'Ò' => out.push_str("O\u{0300}"),
+                'ô' => out.push_str("o\u{0302}"),
+                'Ô' => out.push_str("O\u{0302}"),
+                'ö' => out.push_str("o\u{0308}"),
+                'Ö' => out.push_str("O\u{0308}"),
+                'õ' => out.push_str("o\u{0303}"),
+                'Õ' => out.push_str("O\u{0303}"),
+                'ō' => out.push_str("o\u{0304}"),
+                'Ō' => out.push_str("O\u{0304}"),
+                'ú' => out.push_str("u\u{0301}"),
+                'Ú' => out.push_str("U\u{0301}"),
+                'ù' => out.push_str("u\u{0300}"),
+                'Ù' => out.push_str("U\u{0300}"),
+                'û' => out.push_str("u\u{0302}"),
+                'Û' => out.push_str("U\u{0302}"),
+                'ü' => out.push_str("u\u{0308}"),
+                'Ü' => out.push_str("U\u{0308}"),
+                'ū' => out.push_str("u\u{0304}"),
+                'Ū' => out.push_str("U\u{0304}"),
+                'ý' => out.push_str("y\u{0301}"),
+                'Ý' => out.push_str("Y\u{0301}"),
+                'ÿ' => out.push_str("y\u{0308}"),
+                'Ÿ' => out.push_str("Y\u{0308}"),
+                'ç' => out.push_str("c\u{0327}"),
+                'Ç' => out.push_str("C\u{0327}"),
+                'ć' => out.push_str("c\u{0301}"),
+                'Ć' => out.push_str("C\u{0301}"),
+                'ñ' => out.push_str("n\u{0303}"),
+                'Ñ' => out.push_str("N\u{0303}"),
+                'ń' => out.push_str("n\u{0301}"),
+                'Ń' => out.push_str("N\u{0301}"),
+                'ṅ' => out.push_str("n\u{0307}"),
+                'Ṅ' => out.push_str("N\u{0307}"),
+                'ṇ' => out.push_str("n\u{0323}"),
+                'Ṇ' => out.push_str("N\u{0323}"),
+                'ś' => out.push_str("s\u{0301}"),
+                'Ś' => out.push_str("S\u{0301}"),
+                'ṣ' => out.push_str("s\u{0323}"),
+                'Ṣ' => out.push_str("S\u{0323}"),
+                'ṭ' => out.push_str("t\u{0323}"),
+                'Ṭ' => out.push_str("T\u{0323}"),
+                'ḍ' => out.push_str("d\u{0323}"),
+                'Ḍ' => out.push_str("D\u{0323}"),
+                'ṛ' => out.push_str("r\u{0323}"),
+                'Ṛ' => out.push_str("R\u{0323}"),
+                'ṝ' => out.push_str("r\u{0323}\u{0304}"),
+                'Ṝ' => out.push_str("R\u{0323}\u{0304}"),
+                'ḷ' => out.push_str("l\u{0323}"),
+                'Ḷ' => out.push_str("L\u{0323}"),
+                'ḹ' => out.push_str("l\u{0323}\u{0304}"),
+                'Ḹ' => out.push_str("L\u{0323}\u{0304}"),
+                'ṁ' => out.push_str("m\u{0307}"),
+                'Ṁ' => out.push_str("M\u{0307}"),
+                'ṃ' => out.push_str("m\u{0323}"),
+                'Ṃ' => out.push_str("M\u{0323}"),
+                'ḥ' => out.push_str("h\u{0323}"),
+                'Ḥ' => out.push_str("H\u{0323}"),
+                'ŕ' => out.push_str("r\u{0301}"),
+                'Ŕ' => out.push_str("R\u{0301}"),
+                'ź' => out.push_str("z\u{0301}"),
+                'Ź' => out.push_str("Z\u{0301}"),
+                other => out.push(other),
+            }
+        }
+        out
+    }
+
+    fn same_candidate_surface(a: &str, b: &str) -> bool {
+        if a == b {
+            return true;
+        }
+        if a.is_ascii() && b.is_ascii() {
+            return false;
+        }
+        Self::decompose_latin_for_dedup(a) == Self::decompose_latin_for_dedup(b)
+    }
+
+    fn promote_preferred_choices(
+        &self,
+        query: &str,
+        protected_prefix_len: usize,
+        results: &mut Vec<String>,
+    ) {
+        let prefs = self.preferred_choices_for(query);
+        if prefs.is_empty() {
+            return;
+        }
+        let mut insert_at = protected_prefix_len.min(results.len());
+        for pref in prefs {
+            if results[..insert_at]
+                .iter()
+                .any(|existing| Self::same_candidate_surface(existing, &pref))
+            {
+                continue;
+            }
+            let mut idx = insert_at;
+            while idx < results.len() {
+                if Self::same_candidate_surface(&results[idx], &pref) {
+                    results.remove(idx);
+                } else {
+                    idx += 1;
+                }
+            }
+            results.insert(insert_at, pref);
+            insert_at += 1;
+        }
     }
 
     fn snapshot_session_memory(&self) -> WesternSessionMemory {
@@ -1260,7 +1768,9 @@ impl WesternEngine {
         let word_chars: Vec<char> = trimmed.chars().collect();
         // 1. 單一字元：直接回傳該字母之完整變音同位字集
         if word_chars.len() == 1 {
-            return Self::lookup_char_diacritics(word_chars[0]);
+            let mut char_results = Self::lookup_char_diacritics(word_chars[0]);
+            self.promote_preferred_choices(trimmed, 0, &mut char_results);
+            return char_results;
         }
 
         // 2. 多字元單字：優先檢查外來語重音整詞表（如 cafe -> café, resume -> résumé, naive -> naïve, strasse -> Straße）
@@ -1400,6 +1910,7 @@ impl WesternEngine {
             }
         }
 
+        self.promote_preferred_choices(trimmed, 0, &mut results);
         results
     }
 
@@ -1584,6 +2095,7 @@ impl WesternEngine {
                 }
             }
         }
+        let confusable_prefix_count = results.len();
 
         // 2. 明確單詞級拼寫救援與縮寫／梵語／外來語變音擴展（若當前存在縮略語定義上下文則延後至語境排序後插入）
         if acro_cands.is_empty() {
@@ -1924,6 +2436,9 @@ impl WesternEngine {
             push_pref_and_multi(&mut results);
             push_deferred_exact_rescues(&mut results);
         }
+
+        // 6. 依使用者近期選詞記憶前置個人偏好（嚴格保留 Step 1 高信心語境消歧首位不受覆寫）
+        self.promote_preferred_choices(trimmed, confusable_prefix_count, &mut results);
 
         // 7. 保留原始輸入字串於末位作為保底選項
         if !results.contains(&trimmed.to_string()) {
@@ -3493,5 +4008,117 @@ mod tests {
             skt_machine.process_char(' '),
             fsm::FsmAction::CommitToken("jin\u{032d}a\u{0301}na ".to_string())
         );
+    }
+
+    #[test]
+    fn test_sanskrit_nmsk_default_and_western_prefs_learning_persistence() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "ruhi_western_prefs_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).expect("create temp dir");
+        let prefs_path = tmp_dir.join("user_western_prefs.json");
+
+        let eng_key;
+        {
+            let mut eng = WesternEngine::new();
+            eng.set_enabled_languages(&["en".to_string(), "sa_am".to_string()]);
+            eng.bind_prefs_path(&prefs_path);
+            eng_key = eng.session_key();
+
+            // 1. nmsk / nmskr 預設首位應為 Namaskára
+            let nmsk_cands = eng.lookup_contextual_up_arrow_candidates("", "nmsk", "");
+            assert_eq!(nmsk_cands.first().map(String::as_str), Some("Namaska\u{0301}ra"));
+            assert!(nmsk_cands.iter().any(|c| c == "Namaska\u{0301}r"));
+
+            let nmskr_cands = eng.lookup_contextual_up_arrow_candidates("", "nmskr", "");
+            assert_eq!(nmskr_cands.first().map(String::as_str), Some("Namaska\u{0301}ra"));
+
+            // 2. 空白、純空白與相同字元輸入應安全忽略且不建立偏好
+            eng.record_candidate_choice("", "Namaska\u{0301}r");
+            eng.record_candidate_choice("   ", "Namaska\u{0301}r");
+            eng.record_candidate_choice("nmsk", "   ");
+            eng.record_candidate_choice("nmsk", "nmsk");
+            assert_eq!(
+                eng.lookup_contextual_up_arrow_candidates("", "nmsk", "")
+                    .first()
+                    .map(String::as_str),
+                Some("Namaska\u{0301}ra")
+            );
+
+            // 3. 記錄選用 Namaskár -> 立即躍升首位且無重複；再改選 namaskár -> 反轉排序
+            eng.record_candidate_choice("nmsk", "Namaska\u{0301}r");
+            let after_pick1 = eng.lookup_contextual_up_arrow_candidates("", "nmsk", "");
+            assert_eq!(after_pick1.first().map(String::as_str), Some("Namaska\u{0301}r"));
+            assert_eq!(
+                after_pick1.iter().filter(|c| *c == "Namaska\u{0301}r").count(),
+                1,
+                "偏好前置後不可出現重複項目: {:?}",
+                after_pick1
+            );
+
+            eng.record_candidate_choice("nmsk", "namaska\u{0301}r");
+            let after_pick2 = eng.lookup_contextual_up_arrow_candidates("", "nmsk", "");
+            assert_eq!(after_pick2.first().map(String::as_str), Some("namaska\u{0301}r"));
+            assert_eq!(after_pick2.get(1).map(String::as_str), Some("Namaska\u{0301}r"));
+
+            // 4. NFC vs NFD 等價去重：若使用者記錄 NFC 版 Namaskára，不可與 NFD 版 Namaskára 同時出現
+            eng.record_candidate_choice("nmskr", "Namask\u{00E1}ra");
+            let nmskr_nfc = eng.lookup_contextual_up_arrow_candidates("", "nmskr", "");
+            assert_eq!(nmskr_nfc.first().map(String::as_str), Some("Namask\u{00E1}ra"));
+            let namaskara_dups = nmskr_nfc
+                .iter()
+                .filter(|c| WesternEngine::same_candidate_surface(c, "Namaska\u{0301}ra"))
+                .count();
+            assert_eq!(
+                namaskara_dups, 1,
+                "NFC 與 NFD 同形詞不得重複出現: {:?}",
+                nmskr_nfc
+            );
+
+            // 5. 高信心雙向語境易混詞 (confusable_prefix_count > 0) 必須優先於個人偏好
+            eng.record_candidate_choice("their", "theirs");
+            let ctx_cands = eng.lookup_contextual_up_arrow_candidates("", "their", " are");
+            assert_eq!(ctx_cands.first().map(String::as_str), Some("there"));
+            assert_eq!(ctx_cands.get(1).map(String::as_str), Some("theirs"));
+
+            // 6. 下箭頭查表亦同步套用偏好前置（如 cafe -> cafè 優先於 café）
+            eng.record_candidate_choice("cafe", "cafè");
+            let down_cafe = eng.lookup_down_arrow_candidates("cafe", None);
+            assert_eq!(down_cafe.first().map(String::as_str), Some("cafè"));
+            assert_eq!(
+                down_cafe.iter().filter(|c| *c == "cafè").count(),
+                1,
+                "lookup_down_arrow_candidates 不可重複: {:?}",
+                down_cafe
+            );
+
+            assert!(prefs_path.is_file(), "user_western_prefs.json 應已持久化至磁碟");
+        }
+
+        // Drop 後應自動清理旁表鍵值
+        assert!(
+            !western_prefs_store()
+                .read()
+                .unwrap()
+                .contains_key(&eng_key),
+            "WesternEngine Drop 後應清理對應之偏好旁表條目"
+        );
+
+        // 7. 建立全新 WesternEngine 實例綁定同一 JSON，驗證持久化載入與 clear_prefs
+        let mut eng2 = WesternEngine::new();
+        eng2.set_enabled_languages(&["en".to_string(), "sa_am".to_string()]);
+        eng2.bind_prefs_path(&prefs_path);
+        let reloaded = eng2.lookup_contextual_up_arrow_candidates("", "nmsk", "");
+        assert_eq!(reloaded.first().map(String::as_str), Some("namaska\u{0301}r"));
+        assert_eq!(reloaded.get(1).map(String::as_str), Some("Namaska\u{0301}r"));
+
+        eng2.clear_prefs();
+        let after_clear = eng2.lookup_contextual_up_arrow_candidates("", "nmsk", "");
+        assert_eq!(after_clear.first().map(String::as_str), Some("Namaska\u{0301}ra"));
+
+        drop(eng2);
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

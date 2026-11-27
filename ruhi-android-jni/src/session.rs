@@ -136,6 +136,7 @@ impl AndroidEngineSession {
         let dir_path = std::path::Path::new(data_dir);
         engine.bind_user_cache_lm_path(&dir_path.join("user_cache_lm.tsv"));
         engine.bind_user_variant_prefs_path(&dir_path.join("variant_prefs.json"));
+        engine.bind_user_western_prefs_path(&dir_path.join("user_western_prefs.json"));
         engine.set_enabled_keyboard_modes(vec!["hsu".to_string(), "english".to_string()]);
 
         let init_mode = if RuhiEngine::normalize_keyboard_mode(&config.initial_keyboard_mode) == "english" {
@@ -284,6 +285,7 @@ impl AndroidEngineSession {
             self.splice_into_pending(&segment);
             self.engine.flush_user_cache_lm();
             self.engine.flush_user_variant_prefs();
+            self.engine.flush_user_western_prefs();
         }
         self.engine.reset_buffer();
         self.engine.mode = EngineMode::Normal;
@@ -304,6 +306,7 @@ impl AndroidEngineSession {
             let full = self.take_all_combined(&resp.committed_chunk);
             self.engine.flush_user_cache_lm();
             self.engine.flush_user_variant_prefs();
+            self.engine.flush_user_western_prefs();
             resp.committed_chunk = full;
         } else if resp.action == "commit_punctuation" && !resp.committed_chunk.is_empty() {
             let is_multiline = self.pending_compose.contains('\n');
@@ -534,6 +537,7 @@ impl AndroidEngineSession {
         let combined = self.take_all_combined("");
         self.engine.flush_user_cache_lm();
         self.engine.flush_user_variant_prefs();
+        self.engine.flush_user_western_prefs();
         combined
     }
 
@@ -596,6 +600,7 @@ impl AndroidEngineSession {
         self.fed_left_ctx_signature.clear();
         self.engine.flush_user_cache_lm();
         self.engine.flush_user_variant_prefs();
+        self.engine.flush_user_western_prefs();
         self.engine.reset_buffer();
         let resp = self.engine.build_response("reset", "");
         self.snapshot_from_response(&resp)
@@ -679,6 +684,7 @@ impl Drop for AndroidEngineSession {
     fn drop(&mut self) {
         self.engine.flush_user_cache_lm();
         self.engine.flush_user_variant_prefs();
+        self.engine.flush_user_western_prefs();
     }
 }
 
@@ -733,6 +739,8 @@ mod tests {
             .bind_user_cache_lm_path(&user_dir.join("user_cache_lm.tsv"));
         sess.engine
             .bind_user_variant_prefs_path(&user_dir.join("variant_prefs.json"));
+        sess.engine
+            .bind_user_western_prefs_path(&user_dir.join("user_western_prefs.json"));
     }
 
     fn make_session() -> AndroidEngineSession {
