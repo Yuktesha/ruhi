@@ -11,6 +11,7 @@ data class RuhiImeSettings(
   val shiftSpaceAction: String = SHIFT_SPACE_PASSTHROUGH,
   val altSpaceToggleMode: Boolean = true,
   val halfwidthPunctMode: String = "fullwidth",
+  val punctuationCommitMode: String = "C",
   val candidateQuickKey: String = "auto",
   val tabKeyMode: String = "associative",
   val tildeToggleMode: String = "punct",
@@ -41,6 +42,7 @@ data class RuhiImeSettings(
     return JSONObject()
       .put("western_languages", langsJson)
       .put("halfwidth_punct_mode", halfwidthPunctMode)
+      .put("punctuation_commit_mode", punctuationCommitMode)
       .put("candidate_quick_key", candidateQuickKey)
       .put("tab_key_mode", tabKeyMode)
       .put("tilde_toggle_mode", tildeToggleMode)
@@ -71,6 +73,7 @@ object RuhiPrefs {
   private const val KEY_SHIFT_SPACE_ACTION = "shift_space_action"
   private const val KEY_ALT_SPACE_TOGGLE = "alt_space_toggle_mode"
   private const val KEY_HALFWIDTH_PUNCT = "halfwidth_punct_mode"
+  private const val KEY_PUNCT_COMMIT_MODE = "punctuation_commit_mode"
   private const val KEY_QUICK_KEY = "candidate_quick_key"
   private const val KEY_TAB_KEY_MODE = "tab_key_mode"
   private const val KEY_TILDE_MODE = "tilde_toggle_mode"
@@ -113,12 +116,21 @@ object RuhiPrefs {
       else -> "auto"
     }
 
+  private fun normalizePunctCommitMode(raw: String?): String =
+    when (raw) {
+      "C",
+      "B",
+      "A" -> raw
+      else -> "C"
+    }
+
   private fun clampFraction(value: Float, fallback: Float): Float =
     if (value.isFinite()) value.coerceIn(0f, 1f) else fallback
 
   private fun normalizeSettings(s: RuhiImeSettings): RuhiImeSettings =
     s.copy(
       westernLanguages = if (s.westernLanguages.isEmpty()) setOf("en") else s.westernLanguages,
+      punctuationCommitMode = normalizePunctCommitMode(s.punctuationCommitMode),
       deskDisplayMode = normalizeDeskMode(s.deskDisplayMode),
       deskFontSizeSp = s.deskFontSizeSp.coerceIn(15, 34),
       candidateFontSizeSp = s.candidateFontSizeSp.coerceIn(13, 30),
@@ -141,6 +153,8 @@ object RuhiPrefs {
             ?: RuhiImeSettings.SHIFT_SPACE_PASSTHROUGH,
         altSpaceToggleMode = sp.getBoolean(KEY_ALT_SPACE_TOGGLE, true),
         halfwidthPunctMode = sp.getString(KEY_HALFWIDTH_PUNCT, "fullwidth") ?: "fullwidth",
+        punctuationCommitMode =
+          normalizePunctCommitMode(sp.getString(KEY_PUNCT_COMMIT_MODE, "C")),
         candidateQuickKey = sp.getString(KEY_QUICK_KEY, "auto") ?: "auto",
         tabKeyMode = sp.getString(KEY_TAB_KEY_MODE, "associative") ?: "associative",
         tildeToggleMode = sp.getString(KEY_TILDE_MODE, "punct") ?: "punct",
@@ -170,6 +184,7 @@ object RuhiPrefs {
       .putString(KEY_SHIFT_SPACE_ACTION, next.shiftSpaceAction)
       .putBoolean(KEY_ALT_SPACE_TOGGLE, next.altSpaceToggleMode)
       .putString(KEY_HALFWIDTH_PUNCT, next.halfwidthPunctMode)
+      .putString(KEY_PUNCT_COMMIT_MODE, next.punctuationCommitMode)
       .putString(KEY_QUICK_KEY, next.candidateQuickKey)
       .putString(KEY_TAB_KEY_MODE, next.tabKeyMode)
       .putString(KEY_TILDE_MODE, next.tildeToggleMode)

@@ -140,7 +140,21 @@ class InputDeskView(
   private val topDivider: View
   private val contentWrap: LinearLayout
 
-  // Band 1: Top Status Row
+  // Band 1: Top Multi-Line Composition Band
+  private val deskScrollView: BoundedVerticalScrollView
+  private val deskTextView: TextView
+
+  // Band 2: Middle Flow-Wrapped Candidate Area
+  private val candidateDivider: View
+  private val candidateSection: LinearLayout
+  private val candidateContainer: CandidateFlowLayout
+  private val pageControlRow: LinearLayout
+  private val pagePrevBtn: TextView
+  private val pageLabelView: TextView
+  private val pageNextBtn: TextView
+
+  // Band 3: Bottom Ultra-Slim Status Micro-Bar
+  private val statusDivider: View
   private val statusRow: LinearLayout
   private val dragHandleView: TextView
   private val modeBadgeView: TextView
@@ -151,25 +165,11 @@ class InputDeskView(
   private val resetBtn: TextView
   private val settingsBtn: TextView
 
-  // Band 2: Multi-Line Composition Band
-  private val deskDivider: View
-  private val deskScrollView: BoundedVerticalScrollView
-  private val deskTextView: TextView
-
-  // Band 3: Flow-Wrapped Candidate Area
-  private val candidateDivider: View
-  private val candidateSection: LinearLayout
-  private val candidateContainer: CandidateFlowLayout
-  private val pageControlRow: LinearLayout
-  private val pagePrevBtn: TextView
-  private val pageLabelView: TextView
-  private val pageNextBtn: TextView
-
   private val palette: ThemePalette
 
   private var deskFontSizeSp: Int = 22
   private var candidateFontSizeSp: Int = 20
-  private var statusBadgeFontSp: Int = 15
+  private val statusBadgeFontSp: Float = 11.5f
   private var deskOpacityPercent: Int = 95
   private var isFloatingCard: Boolean = true
   private var lastNavBottomInset: Int = 0
@@ -236,7 +236,7 @@ class InputDeskView(
     contentWrap =
       LinearLayout(context).apply {
         orientation = VERTICAL
-        setPadding(dp(10), dp(6), dp(10), dp(6))
+        setPadding(dp(10), dp(6), dp(10), dp(4))
       }
 
     // 底部避讓系統手勢導覽列（Galaxy Z Flip 5）
@@ -247,24 +247,123 @@ class InputDeskView(
       insets
     }
 
-    // Band 1: [⋮⋮] [許/歐] [半/全] (狀態提示) [拖曳空白區] [送] [✕] / [⚙]
+    // Band 1 (TOP): 多行可垂直捲動組字區
+    deskTextView =
+      TextView(context).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, deskFontSizeSp.toFloat())
+        setTextColor(palette.textMuted)
+        setSingleLine(false)
+        maxLines = Int.MAX_VALUE
+        setLineSpacing(dp(3).toFloat(), 1.15f)
+        setPadding(dp(2), dp(2), dp(2), dp(2))
+        text = "如喜詞庫載入中…"
+      }
+    deskScrollView =
+      BoundedVerticalScrollView(context).apply {
+        isVerticalScrollBarEnabled = true
+        isFillViewport = false
+        addView(
+          deskTextView,
+          LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
+        )
+      }
+    contentWrap.addView(
+      deskScrollView,
+      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
+    )
+
+    // Band 2 (MIDDLE): 水平分隔線 + 流式折行候選字區 + 右對齊翻頁控制列
+    candidateDivider =
+      View(context).apply {
+        setBackgroundColor(palette.barBorder)
+        visibility = GONE
+      }
+    contentWrap.addView(
+      candidateDivider,
+      LayoutParams(LayoutParams.MATCH_PARENT, dp(1)).apply {
+        topMargin = dp(5)
+        bottomMargin = dp(5)
+      },
+    )
+
+    candidateSection =
+      LinearLayout(context).apply {
+        orientation = VERTICAL
+        visibility = GONE
+      }
+    candidateContainer = CandidateFlowLayout(context, hGapPx = dp(6), vGapPx = dp(5))
+    candidateSection.addView(
+      candidateContainer,
+      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
+    )
+
+    pageControlRow =
+      LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        visibility = GONE
+      }
+    pagePrevBtn =
+      makePill("◀", palette.pillBg, palette.textPrimary, bold = false).apply {
+        setOnClickListener { onPagePrev() }
+      }
+    pageLabelView =
+      TextView(context).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, statusBadgeFontSp)
+        setTextColor(palette.textMuted)
+        maxLines = 1
+        setSingleLine(true)
+        setPadding(dp(4), 0, dp(4), 0)
+      }
+    pageNextBtn =
+      makePill("▶", palette.pillBg, palette.textPrimary, bold = false).apply {
+        setOnClickListener { onPageNext() }
+      }
+    pageControlRow.addView(pagePrevBtn, rowMarginRight(4))
+    pageControlRow.addView(pageLabelView, rowMarginRight(4))
+    pageControlRow.addView(pageNextBtn)
+    candidateSection.addView(
+      pageControlRow,
+      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+        topMargin = dp(4)
+      },
+    )
+
+    contentWrap.addView(
+      candidateSection,
+      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
+    )
+
+    // Band 3 (BOTTOM): 水平分隔線 + 極簡狀態微控制列 [⋮⋮] [許/歐] [半/全] (狀態提示) [拖曳空白區] [送] [✕] / [⚙]
+    statusDivider =
+      View(context).apply {
+        setBackgroundColor(palette.barBorder)
+      }
+    contentWrap.addView(
+      statusDivider,
+      LayoutParams(LayoutParams.MATCH_PARENT, dp(1)).apply {
+        topMargin = dp(4)
+        bottomMargin = dp(4)
+      },
+    )
+
     statusRow =
       LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        minimumHeight = dp(30)
+        minimumHeight = dp(20)
       }
 
     dragHandleView =
       TextView(context).apply {
         text = "⋮⋮"
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, statusBadgeFontSp.toFloat())
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, statusBadgeFontSp)
         setTextColor(palette.textMuted)
         typeface = Typeface.DEFAULT_BOLD
         gravity = Gravity.CENTER
         maxLines = 1
         setSingleLine(true)
-        setPadding(dp(5), dp(3), dp(5), dp(3))
+        setPadding(dp(4), dp(1), dp(4), dp(1))
         contentDescription = "拖曳輸入座"
       }
     modeBadgeView =
@@ -277,7 +376,7 @@ class InputDeskView(
       }
     statusHintView =
       TextView(context).apply {
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, (statusBadgeFontSp - 1).coerceIn(11, 14).toFloat())
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
         setTextColor(palette.textMuted)
         maxLines = 1
         setSingleLine(true)
@@ -309,110 +408,11 @@ class InputDeskView(
     statusRow.addView(modeBadgeView, rowMarginRight(4))
     statusRow.addView(widthBadgeView, rowMarginRight(6))
     statusRow.addView(statusHintView, rowMarginRight(6))
-    statusRow.addView(statusSpacer, LayoutParams(0, dp(20), 1f))
+    statusRow.addView(statusSpacer, LayoutParams(0, dp(18), 1f))
     statusRow.addView(commitBtn, rowMarginRight(4))
     statusRow.addView(resetBtn)
     statusRow.addView(settingsBtn)
     contentWrap.addView(statusRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-
-    // Band 2: 水平分隔線 + 多行可垂直捲動組字區
-    deskDivider =
-      View(context).apply {
-        setBackgroundColor(palette.barBorder)
-      }
-    contentWrap.addView(
-      deskDivider,
-      LayoutParams(LayoutParams.MATCH_PARENT, dp(1)).apply {
-        topMargin = dp(5)
-        bottomMargin = dp(5)
-      },
-    )
-
-    deskTextView =
-      TextView(context).apply {
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, deskFontSizeSp.toFloat())
-        setTextColor(palette.textMuted)
-        setSingleLine(false)
-        maxLines = Int.MAX_VALUE
-        setLineSpacing(dp(3).toFloat(), 1.15f)
-        setPadding(dp(2), dp(2), dp(2), dp(2))
-        text = "如喜詞庫載入中…"
-      }
-    deskScrollView =
-      BoundedVerticalScrollView(context).apply {
-        isVerticalScrollBarEnabled = true
-        isFillViewport = false
-        addView(
-          deskTextView,
-          LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
-        )
-      }
-    contentWrap.addView(
-      deskScrollView,
-      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
-    )
-
-    // Band 3: 水平分隔線 + 流式折行候選字區 + 右對齊翻頁控制列
-    candidateDivider =
-      View(context).apply {
-        setBackgroundColor(palette.barBorder)
-        visibility = GONE
-      }
-    contentWrap.addView(
-      candidateDivider,
-      LayoutParams(LayoutParams.MATCH_PARENT, dp(1)).apply {
-        topMargin = dp(6)
-        bottomMargin = dp(6)
-      },
-    )
-
-    candidateSection =
-      LinearLayout(context).apply {
-        orientation = VERTICAL
-        visibility = GONE
-      }
-    candidateContainer = CandidateFlowLayout(context, hGapPx = dp(6), vGapPx = dp(5))
-    candidateSection.addView(
-      candidateContainer,
-      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
-    )
-
-    pageControlRow =
-      LinearLayout(context).apply {
-        orientation = HORIZONTAL
-        gravity = Gravity.END or Gravity.CENTER_VERTICAL
-        visibility = GONE
-      }
-    pagePrevBtn =
-      makePill("◀", palette.pillBg, palette.textPrimary, bold = false).apply {
-        setOnClickListener { onPagePrev() }
-      }
-    pageLabelView =
-      TextView(context).apply {
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, (statusBadgeFontSp - 1).coerceIn(11, 15).toFloat())
-        setTextColor(palette.textMuted)
-        maxLines = 1
-        setSingleLine(true)
-        setPadding(dp(4), 0, dp(4), 0)
-      }
-    pageNextBtn =
-      makePill("▶", palette.pillBg, palette.textPrimary, bold = false).apply {
-        setOnClickListener { onPageNext() }
-      }
-    pageControlRow.addView(pagePrevBtn, rowMarginRight(4))
-    pageControlRow.addView(pageLabelView, rowMarginRight(4))
-    pageControlRow.addView(pageNextBtn)
-    candidateSection.addView(
-      pageControlRow,
-      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-        topMargin = dp(4)
-      },
-    )
-
-    contentWrap.addView(
-      candidateSection,
-      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
-    )
 
     addView(contentWrap, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     applyAppearance(RuhiImeSettings(), floatingCard = true)
@@ -426,7 +426,6 @@ class InputDeskView(
   fun applyAppearance(settings: RuhiImeSettings, floatingCard: Boolean) {
     deskFontSizeSp = settings.deskFontSizeSp.coerceIn(15, 34)
     candidateFontSizeSp = settings.candidateFontSizeSp.coerceIn(13, 30)
-    statusBadgeFontSp = (candidateFontSizeSp - 5).coerceIn(12, 16)
     deskOpacityPercent = settings.deskOpacityPercent.coerceIn(60, 100)
     isFloatingCard = floatingCard
 
@@ -435,24 +434,18 @@ class InputDeskView(
     deskScrollView.maxHeightPx =
       (spToPx(deskFontSizeSp) * 5.2f).roundToInt().coerceIn(dp(120), dp(250))
 
-    dragHandleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, statusBadgeFontSp.toFloat())
+    dragHandleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, statusBadgeFontSp)
     dragHandleView.visibility = if (floatingCard) VISIBLE else GONE
-    statusHintView.setTextSize(
-      TypedValue.COMPLEX_UNIT_SP,
-      (statusBadgeFontSp - 1).coerceIn(11, 14).toFloat(),
-    )
+    statusHintView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
 
-    val statusPadH = dp(8)
-    val statusPadV = dp(3)
+    val statusPadH = dp(6)
+    val statusPadV = dp(2)
     listOf(modeBadgeView, widthBadgeView, commitBtn, resetBtn, settingsBtn, pagePrevBtn, pageNextBtn)
       .forEach { pill ->
-        pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, statusBadgeFontSp.toFloat())
+        pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, statusBadgeFontSp)
         pill.setPadding(statusPadH, statusPadV, statusPadH, statusPadV)
       }
-    pageLabelView.setTextSize(
-      TypedValue.COMPLEX_UNIT_SP,
-      (statusBadgeFontSp - 1).coerceIn(11, 15).toFloat(),
-    )
+    pageLabelView.setTextSize(TypedValue.COMPLEX_UNIT_SP, statusBadgeFontSp)
 
     val candPadH = dp(10)
     val candPadV = dp(5)
@@ -497,10 +490,12 @@ class InputDeskView(
   }
 
   private fun applyContentPadding() {
+    val topPad = if (isCompactIdleState()) dp(4) else dp(6)
+    val bottomPad = dp(4)
     if (isFloatingCard) {
-      contentWrap.setPadding(dp(10), dp(6), dp(10), dp(6))
+      contentWrap.setPadding(dp(10), topPad, dp(10), bottomPad)
     } else {
-      contentWrap.setPadding(dp(10), dp(6), dp(10), dp(6) + lastNavBottomInset)
+      contentWrap.setPadding(dp(10), topPad, dp(10), bottomPad + lastNavBottomInset)
     }
   }
 
@@ -574,18 +569,19 @@ class InputDeskView(
       }
     }
 
-    // Band 2: shown when !isReady || snap.hasBuffer; hidden in idle (isReady && !hasBuffer)
+    // Band 1 (TOP): shown when !isReady || snap.hasBuffer; hidden in idle (isReady && !hasBuffer)
     val showDesk = !lastIsReady || hasBuffer
-    val deskVis = if (showDesk) VISIBLE else GONE
-    deskDivider.visibility = deskVis
-    deskScrollView.visibility = deskVis
+    deskScrollView.visibility = if (showDesk) VISIBLE else GONE
 
-    // Band 3: shown ONLY when isReady && snap.showCandidates && snap.candidates.isNotEmpty()
+    // Band 2 (MIDDLE): shown ONLY when isReady && snap.showCandidates && snap.candidates.isNotEmpty()
     val showCand =
       lastIsReady && snap != null && snap.showCandidates && snap.candidates.isNotEmpty()
-    val candVis = if (showCand) VISIBLE else GONE
-    candidateDivider.visibility = candVis
-    candidateSection.visibility = candVis
+    candidateDivider.visibility = if (showDesk && showCand) VISIBLE else GONE
+    candidateSection.visibility = if (showCand) VISIBLE else GONE
+
+    // Band 3 (BOTTOM): divider shown ONLY when Band 1 or Band 2 is visible above statusRow
+    statusDivider.visibility = if (showDesk || showCand) VISIBLE else GONE
+    applyContentPadding()
   }
 
   fun renderLoading(loading: Boolean) {
@@ -618,16 +614,16 @@ class InputDeskView(
     modeBadgeView.text = snap.modeBadge
     val accentColor =
       if (snap.keyboardMode == "english") palette.englishAccent else palette.hsuAccent
-    modeBadgeView.background = roundedBg(accentColor, dp(8).toFloat())
+    modeBadgeView.background = roundedBg(accentColor, dp(5).toFloat())
     modeBadgeView.setTextColor(palette.textOnAccent)
 
     // 全半形徽章 [半] / [全]
     widthBadgeView.text = if (snap.fullwidthMode) "全" else "半"
     if (snap.fullwidthMode) {
-      widthBadgeView.background = roundedBg(palette.pillActiveBg, dp(8).toFloat())
+      widthBadgeView.background = roundedBg(palette.pillActiveBg, dp(5).toFloat())
       widthBadgeView.setTextColor(palette.textOnAccent)
     } else {
-      widthBadgeView.background = roundedBg(palette.pillBg, dp(8).toFloat())
+      widthBadgeView.background = roundedBg(palette.pillBg, dp(5).toFloat())
       widthBadgeView.setTextColor(palette.textPrimary)
     }
 
@@ -679,60 +675,62 @@ class InputDeskView(
     return text.offsetByCodePoints(0, clamped)
   }
 
+  private fun isBopomofoChar(c: Char): Boolean =
+    c in '\u3105'..'\u3129' || c == 'ˇ' || c == 'ˊ' || c == 'ˋ' || c == '˙'
+
   private fun formatCompositionSpannable(snap: EngineSnapshot, accentColor: Int): CharSequence {
     val composed = snap.composed
     val preedit = snap.preedit
     val sb = SpannableStringBuilder()
-    val safeCursor = codePointOffsetToCharIndex(composed, snap.cursorPos)
 
-    if (composed.isNotEmpty()) {
-      sb.append(composed)
-      if (snap.selectionStart >= 0 && snap.selectionEnd > snap.selectionStart) {
-        val s = codePointOffsetToCharIndex(composed, snap.selectionStart)
-        val e = codePointOffsetToCharIndex(composed, snap.selectionEnd).coerceAtLeast(s)
-        if (e > s) {
-          sb.setSpan(
-            BackgroundColorSpan(palette.selectionBg),
-            s,
-            e,
-            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-          )
-        }
+    if (composed.isEmpty() && preedit.isNotEmpty()) {
+      sb.append(preedit)
+      sb.setSpan(
+        ForegroundColorSpan(accentColor),
+        0,
+        sb.length,
+        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+      )
+      return sb
+    }
+
+    sb.append(composed)
+    if (snap.selectionStart >= 0 && snap.selectionEnd > snap.selectionStart) {
+      val s = codePointOffsetToCharIndex(composed, snap.selectionStart)
+      val e = codePointOffsetToCharIndex(composed, snap.selectionEnd).coerceAtLeast(s)
+      if (e > s) {
+        sb.setSpan(
+          BackgroundColorSpan(palette.selectionBg),
+          s,
+          e,
+          Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+        )
       }
     }
 
-    if (preedit.isNotEmpty()) {
-      val matchesAtCursor =
-        safeCursor + preedit.length <= sb.length &&
-          composed.regionMatches(safeCursor, preedit, 0, preedit.length)
-      if (matchesAtCursor) {
-        sb.setSpan(
-          UnderlineSpan(),
-          safeCursor,
-          safeCursor + preedit.length,
-          Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-        )
-        sb.setSpan(
-          ForegroundColorSpan(accentColor),
-          safeCursor,
-          safeCursor + preedit.length,
-          Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-        )
-      } else if (!composed.contains(preedit)) {
-        sb.insert(safeCursor, preedit)
-        sb.setSpan(
-          UnderlineSpan(),
-          safeCursor,
-          safeCursor + preedit.length,
-          Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-        )
-        sb.setSpan(
-          ForegroundColorSpan(accentColor),
-          safeCursor,
-          safeCursor + preedit.length,
-          Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-        )
-      }
+    val safeCursor = codePointOffsetToCharIndex(composed, snap.cursorPos)
+    var i = safeCursor
+    while (i > 0 && isBopomofoChar(composed[i - 1])) {
+      i--
+    }
+    var j = safeCursor
+    while (j < composed.length && isBopomofoChar(composed[j])) {
+      j++
+    }
+
+    if (j > i) {
+      sb.setSpan(
+        UnderlineSpan(),
+        i,
+        j,
+        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+      )
+      sb.setSpan(
+        ForegroundColorSpan(accentColor),
+        i,
+        j,
+        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+      )
     } else {
       val markerPos = safeCursor.coerceIn(0, sb.length)
       sb.insert(markerPos, "|")
@@ -789,6 +787,7 @@ class InputDeskView(
             textSizeSp = candidateFontSizeSp.toFloat(),
             padHDp = 10,
             padVDp = 5,
+            cornerRadiusDp = 8,
           )
           .apply {
             maxLines = 1
@@ -819,9 +818,10 @@ class InputDeskView(
     bgColor: Int,
     fgColor: Int,
     bold: Boolean,
-    textSizeSp: Float = statusBadgeFontSp.toFloat(),
-    padHDp: Int = 8,
-    padVDp: Int = 3,
+    textSizeSp: Float = statusBadgeFontSp,
+    padHDp: Int = 6,
+    padVDp: Int = 2,
+    cornerRadiusDp: Int = 5,
   ): TextView {
     return TextView(context).apply {
       text = label
@@ -832,7 +832,7 @@ class InputDeskView(
       setSingleLine(true)
       gravity = Gravity.CENTER
       setPadding(dp(padHDp), dp(padVDp), dp(padHDp), dp(padVDp))
-      background = roundedBg(bgColor, dp(8).toFloat())
+      background = roundedBg(bgColor, dp(cornerRadiusDp).toFloat())
     }
   }
 

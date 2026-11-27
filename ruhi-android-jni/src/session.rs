@@ -40,6 +40,18 @@ fn default_classical_mode() -> String {
     "auto".to_string()
 }
 
+fn default_punctuation_commit_mode() -> String {
+    "C".to_string()
+}
+
+fn normalize_punct_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "A" => "A".to_string(),
+        "B" => "B".to_string(),
+        _ => "C".to_string(),
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct AndroidConfig {
@@ -65,6 +77,8 @@ pub struct AndroidConfig {
     pub variant_preset: String,
     #[serde(default = "default_classical_mode")]
     pub classical_mode: String,
+    #[serde(default = "default_punctuation_commit_mode")]
+    pub punctuation_commit_mode: String,
 }
 
 impl Default for AndroidConfig {
@@ -81,6 +95,7 @@ impl Default for AndroidConfig {
             variant_memory_enabled: true,
             variant_preset: default_variant_preset(),
             classical_mode: default_classical_mode(),
+            punctuation_commit_mode: default_punctuation_commit_mode(),
         }
     }
 }
@@ -109,6 +124,10 @@ pub struct AndroidEngineSnapshot {
 
 pub struct AndroidEngineSession {
     pub engine: RuhiEngine,
+    pending_compose: String,
+    pending_cursor: usize,
+    punctuation_commit_mode: String,
+    fed_left_ctx_signature: String,
 }
 
 impl AndroidEngineSession {
@@ -131,7 +150,13 @@ impl AndroidEngineSession {
             "english".to_string()
         };
 
-        let mut session = Self { engine };
+        let mut session = Self {
+            engine,
+            pending_compose: String::new(),
+            pending_cursor: 0,
+            punctuation_commit_mode: normalize_punct_mode(&config.punctuation_commit_mode),
+            fed_left_ctx_signature: String::new(),
+        };
         session.apply_config_internal(config, false);
 
         // 在背景初始化階段主動預熱全域 OnceLock 索引，避免首字輸入卡頓
@@ -173,6 +198,7 @@ impl AndroidEngineSession {
         };
         self.engine.shift_space_toggle_fullwidth = config.shift_space_toggle_fullwidth;
         self.engine.enable_mixed_english = config.enable_mixed_english;
+        self.punctuation_commit_mode = normalize_punct_mode(&config.punctuation_commit_mode);
         // 僅掛載許氏與歐文，不將輔助切換引導至未打包之龍龕
         self.engine.backtick_inline_mode = "user_abbrev".to_string();
         ruhi::router::variant_prefs::set_runtime_config(
@@ -190,12 +216,124 @@ impl AndroidEngineSession {
         self.snapshot_from_response(&resp)
     }
 
-    pub fn has_buffer(&self) -> bool {
+    fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
+        s.char_indices()
+            .nth(char_idx)
+            .map(|(idx, _)| idx)
+            .unwrap_or(s.len())
+    }
+
+    fn pending_char_len(&self) -> usize {
+        self.pending_compose.chars().count()
+    }
+
+    fn splice_into_pending(&mut self, chunk: &str) {
+        if chunk.is_empty() {
+            return;
+        }
+        let clamped_cur = self.pending_cursor.min(self.pending_char_len());
+        let byte_idx = Self::char_to_byte_idx(&self.pending_compose, clamped_cur);
+        self.pending_compose.insert_str(byte_idx, chunk);
+        self.pending_cursor = clamped_cur + chunk.chars().count();
+    }
+
+    fn remove_pending_char_at(&mut self, char_idx: usize) -> bool {
+        let len = self.pending_char_len();
+        if char_idx >= len {
+            return false;
+        }
+        let start = Self::char_to_byte_idx(&self.pending_compose, char_idx);
+        let end = Self::char_to_byte_idx(&self.pending_compose, char_idx + 1);
+        self.pending_compose.replace_range(start..end, "");
+        true
+    }
+
+    fn engine_has_active_buffer(&self) -> bool {
         !self.engine.composed_sentence.is_empty()
             || self.engine.fsm.has_pending()
+            || !self.engine.raw_ascii_buffer.is_empty()
             || self.engine.inline_longkan_active
             || self.engine.mode != EngineMode::Normal
             || self.engine.is_backslash_escape_pending()
+    }
+
+    pub fn has_buffer(&self) -> bool {
+        !self.pending_compose.is_empty() || self.engine_has_active_buffer()
+    }
+
+    fn consolidate_engine_to_pending(&mut self) {
+        if matches!(self.engine.mode, EngineMode::Normal | EngineMode::CandidatePopup)
+            && !self.engine.inline_longkan_active
+            && !self.engine.is_english_keyboard_mode()
+            && self.engine.fsm.has_pending()
+            && !self.engine.is_latin_mode
+        {
+            self.engine.fsm.commit_current('1');
+            self.engine.update_sentence_composition();
+        }
+        let segment = if !self.engine.composed_sentence.is_empty() {
+            self.engine.composed_sentence.clone()
+        } else if !self.engine.raw_ascii_buffer.is_empty() {
+            self.engine.raw_ascii_buffer.clone()
+        } else {
+            String::new()
+        };
+        if !segment.is_empty() {
+            self.engine.capture_sentence_revision_before_commit("");
+            self.engine.record_committed(&segment);
+            self.splice_into_pending(&segment);
+            self.engine.flush_user_cache_lm();
+            self.engine.flush_user_variant_prefs();
+        }
+        self.engine.reset_buffer();
+        self.engine.mode = EngineMode::Normal;
+    }
+
+    fn take_all_combined(&mut self, tail_chunk: &str) -> String {
+        if !tail_chunk.is_empty() {
+            self.splice_into_pending(tail_chunk);
+        }
+        let out = std::mem::take(&mut self.pending_compose);
+        self.pending_cursor = 0;
+        self.fed_left_ctx_signature.clear();
+        out
+    }
+
+    fn finalize_engine_response(&mut self, mut resp: EngineResponse) -> AndroidEngineSnapshot {
+        if resp.action == "commit_enter" {
+            let full = self.take_all_combined(&resp.committed_chunk);
+            self.engine.flush_user_cache_lm();
+            self.engine.flush_user_variant_prefs();
+            resp.committed_chunk = full;
+        } else if resp.action == "commit_punctuation" && !resp.committed_chunk.is_empty() {
+            let is_multiline = self.pending_compose.contains('\n');
+            let is_sentence_terminator = ["。", "？", "！", "；", "……", "…", "?", "!"]
+                .iter()
+                .any(|t| resp.committed_chunk.ends_with(t));
+            let keep_in_stream = is_multiline
+                || match self.punctuation_commit_mode.as_str() {
+                    "C" => true,
+                    "B" => !is_sentence_terminator,
+                    _ => false,
+                };
+            if keep_in_stream {
+                self.engine.flush_user_cache_lm();
+                self.engine.flush_user_variant_prefs();
+                self.splice_into_pending(&resp.committed_chunk);
+                resp.committed_chunk.clear();
+                resp.action = "keep_punctuation_in_desk".to_string();
+            } else {
+                let full = self.take_all_combined(&resp.committed_chunk);
+                self.engine.flush_user_cache_lm();
+                self.engine.flush_user_variant_prefs();
+                resp.committed_chunk = full;
+            }
+        } else if !resp.committed_chunk.is_empty() && !self.pending_compose.is_empty() {
+            self.splice_into_pending(&resp.committed_chunk);
+            resp.committed_chunk.clear();
+            resp.action = "update_preedit".to_string();
+        }
+        self.snapshot_from_response(&resp)
     }
 
     fn effective_quick_key_mode_str(&self) -> String {
@@ -275,35 +413,134 @@ impl AndroidEngineSession {
             }
         }
 
+        if matches!(
+            key_str,
+            "Shift+Enter" | "Shift+Return" | "shift+enter" | "shift+return"
+        ) {
+            if self.has_buffer() {
+                self.consolidate_engine_to_pending();
+                self.splice_into_pending("\n");
+                let resp = self.engine.build_response("newline_in_desk", "");
+                return self.snapshot_from_response(&resp);
+            }
+            let resp = self.engine.build_response("none", "");
+            return self.snapshot_from_response(&resp);
+        }
+
+        if !self.engine_has_active_buffer() && !self.pending_compose.is_empty() {
+            match key_str {
+                "Enter" | "Return" | "enter" | "return" => return self.commit_all(),
+                "BackSpace" | "backspace" | "\x08" => {
+                    if self.pending_cursor > 0 {
+                        let target = self.pending_cursor - 1;
+                        if self.remove_pending_char_at(target) {
+                            self.pending_cursor -= 1;
+                        }
+                        let resp = self.engine.build_response("backspace_pending", "");
+                        return self.snapshot_from_response(&resp);
+                    }
+                    let resp = self.engine.build_response("none", "");
+                    return self.snapshot_from_response(&resp);
+                }
+                "Delete" | "delete" => {
+                    let cur = self.pending_cursor;
+                    if self.remove_pending_char_at(cur) {
+                        let resp = self.engine.build_response("delete_pending", "");
+                        return self.snapshot_from_response(&resp);
+                    }
+                    let resp = self.engine.build_response("none", "");
+                    return self.snapshot_from_response(&resp);
+                }
+                "Left" | "left" => {
+                    if self.pending_cursor > 0 {
+                        self.pending_cursor -= 1;
+                    }
+                    let resp = self.engine.build_response("cursor_left_pending", "");
+                    return self.snapshot_from_response(&resp);
+                }
+                "Right" | "right" => {
+                    if self.pending_cursor < self.pending_char_len() {
+                        self.pending_cursor += 1;
+                    }
+                    let resp = self.engine.build_response("cursor_right_pending", "");
+                    return self.snapshot_from_response(&resp);
+                }
+                "Home" | "home" => {
+                    self.pending_cursor = 0;
+                    let resp = self.engine.build_response("cursor_home_pending", "");
+                    return self.snapshot_from_response(&resp);
+                }
+                "End" | "end" => {
+                    self.pending_cursor = self.pending_char_len();
+                    let resp = self.engine.build_response("cursor_end_pending", "");
+                    return self.snapshot_from_response(&resp);
+                }
+                "Escape" | "escape" => return self.reset(),
+                _ => {}
+            }
+        }
+
+        if self.engine_has_active_buffer()
+            && !self.pending_compose.is_empty()
+            && !self.is_popup_candidate_modal_active()
+        {
+            if matches!(key_str, "Left" | "left")
+                && self.engine.cursor_pos == 0
+                && !self.engine.fsm.has_pending()
+            {
+                self.consolidate_engine_to_pending();
+                if self.pending_cursor > 0 {
+                    self.pending_cursor -= 1;
+                }
+                let resp = self.engine.build_response("cursor_left_pending", "");
+                return self.snapshot_from_response(&resp);
+            }
+            if matches!(key_str, "BackSpace" | "backspace" | "\x08")
+                && self.engine.cursor_pos == 0
+                && !self.engine.fsm.has_pending()
+                && !self.engine.is_english_keyboard_mode()
+                && !self.engine.is_latin_mode
+            {
+                if self.pending_cursor > 0 {
+                    let target = self.pending_cursor - 1;
+                    if self.remove_pending_char_at(target) {
+                        self.pending_cursor -= 1;
+                    }
+                }
+                let resp = self.engine.build_response("backspace_pending", "");
+                return self.snapshot_from_response(&resp);
+            }
+        }
+
+        if self.engine.fsm.is_empty()
+            && self.engine.composed_sentence.is_empty()
+            && self.engine.raw_ascii_buffer.is_empty()
+            && self.pending_cursor > 0
+        {
+            let byte_idx = Self::char_to_byte_idx(&self.pending_compose, self.pending_cursor);
+            let left_slice = &self.pending_compose[..byte_idx];
+            if self.fed_left_ctx_signature != left_slice {
+                self.engine.record_committed(left_slice);
+                self.fed_left_ctx_signature = left_slice.to_string();
+            }
+        }
+
         let resp = self.engine.process_key_str(key_str);
-        self.snapshot_from_response(&resp)
+        self.finalize_engine_response(resp)
     }
 
     pub fn flush_pending_text(&mut self) -> String {
-        if matches!(self.engine.mode, EngineMode::Normal | EngineMode::CandidatePopup)
-            && !self.engine.inline_longkan_active
-            && !self.engine.is_english_keyboard_mode()
-            && self.engine.fsm.has_pending()
-            && !self.engine.is_latin_mode
-        {
-            self.engine.fsm.commit_current('1');
-            self.engine.update_sentence_composition();
-        }
-        let committed = self.engine.composed_sentence.clone();
-        if !committed.is_empty() {
-            self.engine.capture_sentence_revision_before_commit("");
-            self.engine.record_committed(&committed);
-        }
+        self.consolidate_engine_to_pending();
+        let combined = self.take_all_combined("");
         self.engine.flush_user_cache_lm();
         self.engine.flush_user_variant_prefs();
-        self.engine.reset_buffer();
-        committed
+        combined
     }
 
     pub fn toggle_mode(&mut self) -> AndroidEngineSnapshot {
-        let committed = self.flush_pending_text();
+        self.consolidate_engine_to_pending();
         let _ = self.engine.toggle_last_two_keyboard_modes();
-        let resp = self.engine.build_response("switch_keyboard_mode", &committed);
+        let resp = self.engine.build_response("switch_keyboard_mode", "");
         self.snapshot_from_response(&resp)
     }
 
@@ -326,7 +563,7 @@ impl AndroidEngineSession {
             if index < self.engine.current_candidates.len() {
                 self.engine.candidate_cycle_idx = index;
                 let resp = self.engine.process_key('\n');
-                return self.snapshot_from_response(&resp);
+                return self.finalize_engine_response(resp);
             }
             let resp = self.engine.build_response("none", "");
             return self.snapshot_from_response(&resp);
@@ -354,6 +591,9 @@ impl AndroidEngineSession {
     }
 
     pub fn reset(&mut self) -> AndroidEngineSnapshot {
+        self.pending_compose.clear();
+        self.pending_cursor = 0;
+        self.fed_left_ctx_signature.clear();
         self.engine.flush_user_cache_lm();
         self.engine.flush_user_variant_prefs();
         self.engine.reset_buffer();
@@ -369,8 +609,18 @@ impl AndroidEngineSession {
     fn snapshot_from_response(&self, resp: &EngineResponse) -> AndroidEngineSnapshot {
         let kb_norm = RuhiEngine::normalize_keyboard_mode(&self.engine.keyboard_mode);
         let badge = self.engine.get_keyboard_mode_badge().to_string();
+        let clamped_pending_cur = self.pending_cursor.min(self.pending_char_len());
         let (sel_start, sel_end) = match self.engine.get_selection_range() {
-            Some((s, e)) => (s as i32, e as i32),
+            Some((s, e)) => {
+                let s_i32 = s as i32;
+                let e_i32 = e as i32;
+                if s_i32 >= 0 && e_i32 > s_i32 {
+                    let offset = clamped_pending_cur as i32;
+                    (s_i32 + offset, e_i32 + offset)
+                } else {
+                    (s_i32, e_i32)
+                }
+            }
             None => (-1, -1),
         };
 
@@ -397,6 +647,11 @@ impl AndroidEngineSession {
             Vec::new()
         };
 
+        let split_byte = Self::char_to_byte_idx(&self.pending_compose, clamped_pending_cur);
+        let (left_p, right_p) = self.pending_compose.split_at(split_byte);
+        let composed = format!("{}{}{}", left_p, resp.composed, right_p);
+        let cursor_pos = clamped_pending_cur + resp.cursor_pos;
+
         AndroidEngineSnapshot {
             action: resp.action.clone(),
             ui_mode: resp.mode.clone(),
@@ -408,8 +663,8 @@ impl AndroidEngineSession {
             quick_select_active,
             quick_key_mode: self.effective_quick_key_mode_str(),
             preedit: resp.preedit.clone(),
-            composed: resp.composed.clone(),
-            cursor_pos: resp.cursor_pos,
+            composed,
+            cursor_pos,
             selection_start: sel_start,
             selection_end: sel_end,
             candidates,
@@ -566,19 +821,95 @@ mod tests {
     fn test_mode_toggle_flushes_pending_composition_without_loss() {
         let _guard = lock_test_runtime();
         let mut sess = make_session();
-        // 測試有已成字＋未完成音節時切換中／歐，應先沖洗上屏
+        // 測試有已成字＋未完成音節時切換中／歐，保留於輸入座 (pending_compose) 不提前送出
         let s1 = type_chars(&mut sess, "cxr"); // 「輸」＋未結算之 ㄖ
         assert!(s1.has_buffer);
 
         let toggled = sess.toggle_mode();
         assert_eq!(toggled.keyboard_mode, "english");
         assert_eq!(toggled.mode_badge, "歐");
-        assert!(!toggled.has_buffer);
-        assert!(!toggled.committed_chunk.is_empty(), "切換時必須先送出未上屏文字，絕不丟字");
+        assert!(toggled.has_buffer);
+        assert_eq!(toggled.committed_chunk, "", "切換時應留在輸入座，不應提前上屏");
+        assert!(!toggled.composed.is_empty(), "切換時必須保留已組文字");
+        let chinese_prefix = toggled.composed.clone();
+
+        // 接著切換至歐文模式輸入單字與空白，確認仍留在輸入座並可一併送出
+        let en = type_chars(&mut sess, " world ");
+        assert!(en.has_buffer);
+        assert_eq!(en.committed_chunk, "");
+        assert_eq!(en.composed, format!("{} world ", chinese_prefix));
+
+        let committed = sess.commit_all();
+        assert_eq!(committed.committed_chunk, format!("{} world ", chinese_prefix));
+        assert!(!committed.has_buffer);
 
         let back = sess.toggle_mode();
         assert_eq!(back.keyboard_mode, "hsu");
         assert_eq!(back.mode_badge, "許");
+    }
+
+    #[test]
+    fn test_punctuation_commit_modes_and_shift_enter() {
+        let _guard = lock_test_runtime();
+        let mut sess = make_session();
+
+        // 1. 預設 Mode "C"：逗號與句號皆保留於輸入座，並支援 Shift+Enter 多行與遊標編輯
+        let c1 = type_chars(&mut sess, "cxrxj,");
+        assert_eq!(c1.composed, "輸入，");
+        assert_eq!(c1.committed_chunk, "");
+        assert!(c1.has_buffer);
+
+        let c2 = type_chars(&mut sess, "cxrxj.");
+        assert_eq!(c2.composed, "輸入，輸入。");
+        assert_eq!(c2.committed_chunk, "");
+        assert!(c2.has_buffer);
+
+        let nl = sess.process_key_str("Shift+Enter");
+        assert_eq!(nl.action, "newline_in_desk");
+        assert_eq!(nl.composed, "輸入，輸入。\n");
+        assert_eq!(nl.committed_chunk, "");
+        assert!(nl.has_buffer);
+        assert_eq!(nl.cursor_pos, 7);
+
+        // 游標左移兩次至「輸|入。\n」後再右移一次至「輸入|。\n」，退格刪除「入」
+        let l1 = sess.process_key_str("Left");
+        assert_eq!(l1.cursor_pos, 6);
+        let l2 = sess.process_key_str("Left");
+        assert_eq!(l2.cursor_pos, 5);
+        let l3 = sess.process_key_str("Left");
+        assert_eq!(l3.cursor_pos, 4);
+        let r1 = sess.process_key_str("Right");
+        assert_eq!(r1.cursor_pos, 5);
+        let bs = sess.process_key_str("BackSpace");
+        assert_eq!(bs.composed, "輸入，輸。\n");
+        assert_eq!(bs.cursor_pos, 4);
+
+        let committed_c = sess.process_key_str("Enter");
+        assert_eq!(committed_c.committed_chunk, "輸入，輸。\n");
+        assert!(!committed_c.has_buffer);
+
+        // 2. Mode "B"：逗號留於輸入座，句尾標點（。？！；…）觸發送出
+        let mut cfg_b = AndroidConfig::default();
+        cfg_b.punctuation_commit_mode = "B".to_string();
+        sess.apply_config(cfg_b);
+
+        let b1 = type_chars(&mut sess, "cxrxj,");
+        assert_eq!(b1.composed, "輸入，");
+        assert_eq!(b1.committed_chunk, "");
+        assert!(b1.has_buffer);
+
+        let b2 = type_chars(&mut sess, "cxrxj.");
+        assert_eq!(b2.committed_chunk, "輸入，輸入。");
+        assert!(!b2.has_buffer);
+
+        // 3. Mode "A"：任何標點皆立即送出
+        let mut cfg_a = AndroidConfig::default();
+        cfg_a.punctuation_commit_mode = "A".to_string();
+        sess.apply_config(cfg_a);
+
+        let a1 = type_chars(&mut sess, "cxrxj,");
+        assert_eq!(a1.committed_chunk, "輸入，");
+        assert!(!a1.has_buffer);
     }
 
     #[test]
@@ -638,9 +969,10 @@ mod tests {
         let _guard = lock_test_runtime();
         let mut sess = make_session();
         let q1 = sess.process_key_str("~");
-        // tilde_toggle_mode 預設為 "punct" 輸出全形波浪號；但雙波浪進入數字快打需確認行為
-        // 若 tilde_toggle_mode 為 "punct"，~ 會輸出「～」，這是使用者預設；切換為 "longkan" 才支援 ~~
-        assert_eq!(q1.committed_chunk, "～");
+        // tilde_toggle_mode 預設為 "punct" 輸出全形波浪號；Mode C 預設留置輸入座至送出
+        assert_eq!(q1.composed, "～");
+        assert_eq!(q1.committed_chunk, "");
+        assert_eq!(sess.commit_all().committed_chunk, "～");
 
         let mut cfg = AndroidConfig::default();
         cfg.tilde_toggle_mode = "longkan".to_string();
@@ -663,6 +995,7 @@ mod tests {
         assert_eq!(cfg.variant_preset, "general");
         assert_eq!(cfg.classical_mode, "auto");
         assert_eq!(cfg.initial_keyboard_mode, "hsu");
+        assert_eq!(cfg.punctuation_commit_mode, "C");
 
         let partial: AndroidConfig = serde_json::from_str(
             r#"{"variant_memory_enabled":false,"variant_preset":"official_tw","classical_mode":"explicit"}"#,

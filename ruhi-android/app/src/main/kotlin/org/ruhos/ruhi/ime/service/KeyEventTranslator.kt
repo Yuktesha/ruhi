@@ -198,7 +198,12 @@ object KeyEventTranslator {
         } else {
           TranslatedKeyAction.PassThrough
         }
-      KeyEvent.KEYCODE_FORWARD_DEL -> return TranslatedKeyAction.PassThrough
+      KeyEvent.KEYCODE_FORWARD_DEL ->
+        return if (state.hasBuffer) {
+          TranslatedKeyAction.SendKeyStr("Delete")
+        } else {
+          TranslatedKeyAction.PassThrough
+        }
       KeyEvent.KEYCODE_TAB ->
         return if (state.hasBuffer) {
           TranslatedKeyAction.SendKeyStr(if (input.isShiftPressed) "Shift+Tab" else "Tab")

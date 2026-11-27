@@ -309,7 +309,7 @@ private fun RuhiSettingsScreen() {
 
         Text("即時預覽", style = MaterialTheme.typography.labelLarge)
         val previewAlpha = (settings.deskOpacityPercent / 100f).coerceIn(0.6f, 1f)
-        val previewBadgeSp = (settings.candidateFontSizeSp - 5).coerceIn(12, 16)
+        val previewBadgeSp = 11.5f
         Surface(
           modifier = Modifier.fillMaxWidth(),
           shape = RoundedCornerShape(14.dp),
@@ -318,75 +318,13 @@ private fun RuhiSettingsScreen() {
           tonalElevation = 4.dp,
         ) {
           Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-              if (settings.isFloatingDesk) {
-                Text(
-                  text = "⋮⋮",
-                  fontSize = previewBadgeSp.sp,
-                  fontWeight = FontWeight.Bold,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              }
-              Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.primary,
-              ) {
-                Text(
-                  text = "許",
-                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                  fontSize = previewBadgeSp.sp,
-                  fontWeight = FontWeight.Bold,
-                  color = MaterialTheme.colorScheme.onPrimary,
-                )
-              }
-              Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer,
-              ) {
-                Text(
-                  text = "半",
-                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                  fontSize = previewBadgeSp.sp,
-                  color = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
-              }
-              Spacer(modifier = Modifier.weight(1f))
-              Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer,
-              ) {
-                Text(
-                  text = "送",
-                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                  fontSize = previewBadgeSp.sp,
-                  fontWeight = FontWeight.Bold,
-                  color = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
-              }
-              Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer,
-              ) {
-                Text(
-                  text = "✕",
-                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                  fontSize = previewBadgeSp.sp,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              }
-            }
-            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
             Text(
               text = "正在使用如喜輸入座，多行組字清晰好讀。",
               fontSize = settings.deskFontSizeSp.sp,
-              lineHeight = (settings.deskFontSizeSp * 1.3f).roundToInt().sp,
+              lineHeight = (settings.deskFontSizeSp * 1.25f).roundToInt().sp,
               color = MaterialTheme.colorScheme.onSurface,
             )
             HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
@@ -415,6 +353,68 @@ private fun RuhiSettingsScreen() {
                   modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                   fontSize = settings.candidateFontSizeSp.sp,
                   color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+              }
+            }
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+              if (settings.isFloatingDesk) {
+                Text(
+                  text = "⋮⋮",
+                  fontSize = previewBadgeSp.sp,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              Surface(
+                shape = RoundedCornerShape(5.dp),
+                color = MaterialTheme.colorScheme.primary,
+              ) {
+                Text(
+                  text = "許",
+                  modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                  fontSize = previewBadgeSp.sp,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.onPrimary,
+                )
+              }
+              Surface(
+                shape = RoundedCornerShape(5.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+              ) {
+                Text(
+                  text = "半",
+                  modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                  fontSize = previewBadgeSp.sp,
+                  color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+              }
+              Spacer(modifier = Modifier.weight(1f))
+              Surface(
+                shape = RoundedCornerShape(5.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+              ) {
+                Text(
+                  text = "送",
+                  modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                  fontSize = previewBadgeSp.sp,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+              }
+              Surface(
+                shape = RoundedCornerShape(5.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+              ) {
+                Text(
+                  text = "✕",
+                  modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                  fontSize = previewBadgeSp.sp,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
               }
             }
@@ -629,6 +629,25 @@ private fun RuhiSettingsScreen() {
               FilterChip(
                 selected = settings.halfwidthPunctMode == id,
                 onClick = { updateSettings { it.copy(halfwidthPunctMode = id) } },
+                label = { Text(label) },
+              )
+            }
+        }
+
+        Text("標點結算模式", style = MaterialTheme.typography.labelLarge)
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          listOf(
+              "C" to "全手動長句〔預設，按 Enter 送出〕",
+              "B" to "智慧句末送出〔逗號保留，句末送出〕",
+              "A" to "經典即時送出",
+            )
+            .forEach { (id, label) ->
+              FilterChip(
+                selected = settings.punctuationCommitMode == id,
+                onClick = { updateSettings { it.copy(punctuationCommitMode = id) } },
                 label = { Text(label) },
               )
             }
