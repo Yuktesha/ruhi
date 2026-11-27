@@ -309,6 +309,7 @@ private fun RuhiSettingsScreen() {
 
         Text("即時預覽", style = MaterialTheme.typography.labelLarge)
         val previewAlpha = (settings.deskOpacityPercent / 100f).coerceIn(0.6f, 1f)
+        val previewBadgeSp = (settings.candidateFontSizeSp - 5).coerceIn(12, 16)
         Surface(
           modifier = Modifier.fillMaxWidth(),
           shape = RoundedCornerShape(14.dp),
@@ -320,12 +321,75 @@ private fun RuhiSettingsScreen() {
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
           ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              if (settings.isFloatingDesk) {
+                Text(
+                  text = "⋮⋮",
+                  fontSize = previewBadgeSp.sp,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.primary,
+              ) {
+                Text(
+                  text = "許",
+                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                  fontSize = previewBadgeSp.sp,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.onPrimary,
+                )
+              }
+              Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+              ) {
+                Text(
+                  text = "半",
+                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                  fontSize = previewBadgeSp.sp,
+                  color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+              }
+              Spacer(modifier = Modifier.weight(1f))
+              Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+              ) {
+                Text(
+                  text = "送",
+                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                  fontSize = previewBadgeSp.sp,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+              }
+              Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+              ) {
+                Text(
+                  text = "✕",
+                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                  fontSize = previewBadgeSp.sp,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
             Text(
-              text = "正在使用如喜輸入座",
+              text = "正在使用如喜輸入座，多行組字清晰好讀。",
               fontSize = settings.deskFontSizeSp.sp,
-              lineHeight = (settings.deskFontSizeSp + 6).sp,
+              lineHeight = (settings.deskFontSizeSp * 1.3f).roundToInt().sp,
               color = MaterialTheme.colorScheme.onSurface,
             )
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
             FlowRow(
               horizontalArrangement = Arrangement.spacedBy(6.dp),
               verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -336,10 +400,21 @@ private fun RuhiSettingsScreen() {
               ) {
                 Text(
                   text = "1 許氏",
-                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                   fontSize = settings.candidateFontSizeSp.sp,
                   fontWeight = FontWeight.Bold,
                   color = MaterialTheme.colorScheme.onPrimary,
+                )
+              }
+              Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+              ) {
+                Text(
+                  text = "2 序事",
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                  fontSize = settings.candidateFontSizeSp.sp,
+                  color = MaterialTheme.colorScheme.onSecondaryContainer,
                 )
               }
             }
