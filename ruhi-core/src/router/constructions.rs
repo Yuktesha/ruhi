@@ -13791,20 +13791,35 @@ impl TransitionEngine {
                 ctx.backward.right_has_any(end_idx, mask)
             };
 
-            let right_is_shi = right_nodes.iter().any(|m| m.word == "是");
-            let fem_copula_mask = BIT_FEMALE_CUE.bitor(BIT_FEMALE_PRED);
-            let fem_copula = right_is_shi && {
-                let end_p = (end_idx + 10).min(n_syl);
-                ((end_idx + 1)..end_p).any(|p| {
-                    ont.has_any_class(ctx.backward.best_right_word_at(p), fem_copula_mask)
+            let range_has_mask = |start_p: usize, end_p: usize, mask: super::morpheme_ontology::MorphemeMask256| -> bool {
+                (start_p..end_p).any(|p| {
+                    ont.has_any_class(ctx.backward.best_right_word_at(p), mask)
                         || ctx.dag.get(&p).is_some_and(|nodes| {
-                            nodes.iter().any(|m| ont.has_any_class(&m.word, fem_copula_mask))
+                            nodes.iter().any(|m| ont.has_any_class(&m.word, mask))
                         })
                 })
             };
+            let right_is_copula = right_nodes
+                .iter()
+                .any(|m| matches!(m.word.as_str(), "是" | "只是" | "為" | "成為" | "並非"));
+            let fem_copula_mask = BIT_FEMALE_CUE.bitor(BIT_FEMALE_PRED);
+            let fem_copula = right_nodes
+                .iter()
+                .any(|m| matches!(m.word.as_str(), "是" | "只是"))
+                && range_has_mask(end_idx + 1, (end_idx + 14).min(n_syl), fem_copula_mask);
+            let non_inanim_mask = BIT_FEMALE_CUE
+                .bitor(BIT_FEMALE_PRED)
+                .bitor(BIT_ANIMAL)
+                .bitor(BIT_HUMAN_EXP);
+            let inanim_copula = right_is_copula && {
+                let end_p = (end_idx + 12).min(n_syl);
+                range_has_mask(end_idx + 1, end_p, BIT_INANIM_TOPIC)
+                    && !range_has_mask(end_idx + 1, end_p, non_inanim_mask)
+            };
             let has_female = left_any(BIT_FEMALE_CUE) || fem_copula;
             let has_animal = left_any(BIT_ANIMAL) || right_any(BIT_ANIMAL);
-            let has_inanim = left_any(BIT_INANIM_TOPIC) || right_any(BIT_INANIM_PRED);
+            let has_inanim =
+                left_any(BIT_INANIM_TOPIC) || right_any(BIT_INANIM_PRED) || inanim_copula;
             let has_human = left_any(BIT_HUMAN_EXP) || right_any(BIT_HUMAN_EXP);
 
             if has_female && !has_animal {

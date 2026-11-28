@@ -167,7 +167,8 @@ const INANIMATE_ANTECEDENTS: &[&str] = &[
     "偈子", "版本", "物體", "行星", "星球", "行動", "反作用力", "軟體", "系統", "程式",
     "工具", "方法", "方案", "問題", "現象", "電腦", "手機", "檔案", "裝置", "機器", "食物",
     "玩具", "文章", "書籍", "宇宙", "本體", "理念", "行為", "知識", "神經纖維", "神經細胞",
-    "香蕉皮", "音根", "子音", "客體", "物質",
+    "香蕉皮", "音根", "子音", "客體", "物質", "衣服", "法門", "形式", "模型", "架構", "模組",
+    "演算法", "資料庫", "伺服器", "快取", "引擎", "視窗", "介面",
 ];
 
 /// 跨句前文補充無生／技術載體先行詞，供跨句「它」指代消歧使用（僅限具體器物／軟體／媒體載體，排除廣泛抽象名詞以免誤傷下句）
@@ -467,15 +468,25 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
             .is_some_and(|n| COPULA_WORDS.contains(&n.word.as_str()))
             || (pred_idx + 1 < nodes.len()
                 && COPULA_WORDS.contains(&format!("{}{}", nodes[pred_idx].word, nodes[pred_idx + 1].word).as_str()));
+        let copula_window: String = if starts_copula {
+            nodes
+                .iter()
+                .skip(pred_idx)
+                .take(10)
+                .map(|n| n.word.as_str())
+                .collect()
+        } else {
+            String::new()
+        };
 
-        let copula_human_np = starts_copula && contains_any_substr(&pred_window, HUMAN_ROLE_CUES);
+        let copula_human_np = starts_copula && contains_any_substr(&copula_window, HUMAN_ROLE_CUES);
         let copula_inanimate_np = starts_copula
             && !copula_human_np
-            && contains_any_substr(&pred_window, INANIMATE_COMPLEMENT_NOUNS);
+            && contains_any_substr(&copula_window, INANIMATE_COMPLEMENT_NOUNS);
 
         // 配偶名詞不對稱防護：僅當配偶名詞位於 p_idx 左側或為 p_idx 直接繫詞表語時才計入陰性指代
         let has_spouse_female_for_p = spouse_female_indices.iter().any(|&s_idx| s_idx < p_idx)
-            || (starts_copula && contains_any_substr(&pred_window, FEMALE_SPOUSE_CUES));
+            || (starts_copula && contains_any_substr(&copula_window, FEMALE_SPOUSE_CUES));
         let has_female = has_general_female || has_spouse_female_for_p;
 
         // 檢視緊鄰代詞左側之及物／處置／稱謂動詞
@@ -498,8 +509,8 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
         // (A) 動物指代：僅當動物先行詞位於代詞左側或為直接繫詞／動物量詞補語時觸發（防止「他馬騎得很好」主賓混淆）
         let has_animal_for_p = animal_cue_indices.iter().any(|&a_idx| a_idx < p_idx)
             || (starts_copula
-                && (contains_any_substr(&pred_window, ANIMAL_SUBSTR_CUES)
-                    || ANIMAL_EXACT_TOKENS.iter().any(|&tok| pred_window.contains(tok))));
+                && (contains_any_substr(&copula_window, ANIMAL_SUBSTR_CUES)
+                    || ANIMAL_EXACT_TOKENS.iter().any(|&tok| copula_window.contains(tok))));
         if has_animal_for_p && !copula_human_np {
             match p_kind {
                 PronounKind::Animal => total_score += 2.2,
@@ -885,5 +896,53 @@ mod tests {
                 "possessive 他的反應很快 must NOT be flipped by prefix {pref}"
             );
         }
+    }
+
+    #[test]
+    fn test_long_copula_spouse_and_inanimate_complements() {
+        // 1. 長定語陰性繫詞表語：「她們是既無宗教亦無社會權利的妻子」勝過「他們是…」
+        let she_copula = mk(&["她們", "是", "既", "無", "宗教", "亦", "無", "社會", "權利", "的", "妻子"]);
+        let he_copula = mk(&["他們", "是", "既", "無", "宗教", "亦", "無", "社會", "權利", "的", "妻子"]);
+        assert!(
+            score_discourse_sentence(&she_copula) > score_discourse_sentence(&he_copula),
+            "long copula spouse 妻子 must favor 她們 over 他們"
+        );
+
+        // 2. 無生繫詞／左側名詞句
+        let it_shadow = mk(&["它們", "只", "是", "知識", "的", "影子", "而已"]);
+        let he_shadow = mk(&["他們", "只", "是", "知識", "的", "影子", "而已"]);
+        assert!(
+            score_discourse_sentence(&it_shadow) > score_discourse_sentence(&he_shadow),
+            "inanimate copula 影子 must favor 它們 over 他們"
+        );
+
+        let it_clothes = mk(&["衣服", "認為", "它們", "正", "往上", "升起"]);
+        let he_clothes = mk(&["衣服", "認為", "他們", "正", "往上", "升起"]);
+        assert!(
+            score_discourse_sentence(&it_clothes) > score_discourse_sentence(&he_clothes),
+            "left inanimate antecedent 衣服 must favor 它們 over 他們"
+        );
+
+        let it_dharma = mk(&["虔誠", "法門", "完全", "立足", "在", "它", "之上"]);
+        let he_dharma = mk(&["虔誠", "法門", "完全", "立足", "在", "他", "之上"]);
+        assert!(
+            score_discourse_sentence(&it_dharma) > score_discourse_sentence(&he_dharma),
+            "left inanimate antecedent 法門 must favor 它 over 他"
+        );
+
+        // 3. 人類領屬防護不被誤翻
+        let he_react = mk(&["他", "的", "反應", "很快"]);
+        let it_react = mk(&["它", "的", "反應", "很快"]);
+        assert!(
+            score_discourse_sentence(&he_react) >= score_discourse_sentence(&it_react),
+            "human possessive 他的反應很快 must NOT be flipped to 它"
+        );
+
+        let neuro_he = mk(&["他們", "都", "仍", "能", "適切", "地", "控制著", "他們", "的", "神經細胞"]);
+        let neuro_it = mk(&["它們", "都", "仍", "能", "適切", "地", "控制著", "它們", "的", "神經細胞"]);
+        assert!(
+            score_discourse_sentence(&neuro_he) >= score_discourse_sentence(&neuro_it),
+            "human plural possessive 他們的神經細胞 must NOT be flipped to 它們"
+        );
     }
 }
