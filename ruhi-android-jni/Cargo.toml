@@ -11,6 +11,7 @@ name = "ruhi_android_jni"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+ruhi-session = { path = "../ruhi-session" }
 ruhi-core = { path = "../ruhi-core" }
 jni = { version = "0.21", default-features = false }
 serde = { version = "1.0", features = ["derive"] }

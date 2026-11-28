@@ -64,6 +64,22 @@ pub fn resolve_sibling_r2l_model_path(l2r_path: &std::path::Path) -> Option<std:
     p.is_file().then_some(p)
 }
 
+/// 解析 Unix Domain Socket 路徑（以 `/` 開頭供測試隔離使用；否則優先取非空且存在之 `XDG_RUNTIME_DIR`，回退至 `std::env::temp_dir()`）
+pub fn resolve_unix_socket_path(pipe_name: &str) -> std::path::PathBuf {
+    if pipe_name.starts_with('/') {
+        return std::path::PathBuf::from(pipe_name);
+    }
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+        if !dir.is_empty() {
+            let p = std::path::PathBuf::from(dir);
+            if p.is_dir() {
+                return p.join("ruhi_neural_reranker_v1.sock");
+            }
+        }
+    }
+    std::env::temp_dir().join("ruhi_neural_reranker_v1.sock")
+}
+
 /// 雙向（L2R + R2L）前綴／後綴 Trie 級聯評分與前文自適應混合（Top-8 / 120-Node R2L 級聯）
 pub fn score_candidates_bidirectional(
     l2r: &RlnmModel,
@@ -970,7 +986,53 @@ mod win_pipe_client {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(unix, not(target_os = "android")))]
+mod win_pipe_client {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    pub fn query_named_pipe(pipe_name: &str, req_framed: &[u8], timeout_ms: u16) -> Option<Vec<u8>> {
+        let sock_path = super::resolve_unix_socket_path(pipe_name);
+        let mut stream = UnixStream::connect(&sock_path).ok()?;
+        let timeout = Duration::from_millis(timeout_ms.max(1) as u64);
+        stream.set_write_timeout(Some(timeout)).ok()?;
+        stream.set_read_timeout(Some(timeout)).ok()?;
+
+        stream.write_all(req_framed).ok()?;
+        let _ = stream.flush();
+
+        let mut len_buf = [0u8; 4];
+        stream.read_exact(&mut len_buf).ok()?;
+        let resp_len = u32::from_le_bytes(len_buf) as usize;
+        if resp_len == 0 || resp_len > super::MAX_IPC_FRAME_BYTES {
+            return None;
+        }
+        let mut resp_payload = vec![0u8; resp_len];
+        stream.read_exact(&mut resp_payload).ok()?;
+        Some(resp_payload)
+    }
+
+    pub fn is_singleton_mutex_present() -> bool {
+        let sock_path = super::resolve_unix_socket_path(super::DEFAULT_PIPE_NAME);
+        UnixStream::connect(&sock_path).is_ok()
+    }
+
+    pub fn spawn_windowless_sidecar(exe: &Path, model: &Path) -> bool {
+        Command::new(exe)
+            .arg("--model")
+            .arg(model)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+    }
+}
+
+#[cfg(all(not(target_os = "windows"), any(not(unix), target_os = "android")))]
 mod win_pipe_client {
     use std::path::Path;
 
@@ -2094,5 +2156,19 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_resolve_unix_socket_path_conventions() {
+        let custom = "/tmp/ruhi_test_isolated_12345.sock";
+        assert_eq!(
+            resolve_unix_socket_path(custom),
+            std::path::PathBuf::from(custom)
+        );
+        let default_sock = resolve_unix_socket_path(DEFAULT_PIPE_NAME);
+        assert_eq!(
+            default_sock.file_name().and_then(|s| s.to_str()),
+            Some("ruhi_neural_reranker_v1.sock")
+        );
     }
 }

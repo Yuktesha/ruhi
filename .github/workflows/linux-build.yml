@@ -1,0 +1,78 @@
+name: Ruhi Linux Build & Test
+
+on:
+  push:
+    branches: [ "main", "master" ]
+    paths:
+      - "ruhi-core/**"
+      - "ruhi-session/**"
+      - "ruhi-linux/**"
+      - "scripts/package_linux.sh"
+      - ".github/workflows/linux-build.yml"
+  pull_request:
+    branches: [ "main", "master" ]
+    paths:
+      - "ruhi-core/**"
+      - "ruhi-session/**"
+      - "ruhi-linux/**"
+      - "scripts/package_linux.sh"
+      - ".github/workflows/linux-build.yml"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux-build-and-test:
+    name: Linux Fcitx5 + Rust Session Build & Test
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Fcitx5 & CMake dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libfcitx5core-dev \
+            fcitx5-modules-dev \
+            nlohmann-json3-dev \
+            cmake \
+            extra-cmake-modules \
+            pkg-config
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            ruhi-session
+            ruhi-core
+
+      - name: Build & test ruhi-session (libruhi_session.so)
+        run: |
+          cargo build --release --manifest-path ruhi-session/Cargo.toml
+          cargo test --release --manifest-path ruhi-session/Cargo.toml
+
+      - name: Test neural_reranker & build ruhi_reranker
+        run: |
+          cargo test --release --manifest-path ruhi-core/Cargo.toml --lib neural_reranker
+          cargo build --release --manifest-path ruhi-core/Cargo.toml --bin ruhi_reranker
+
+      - name: Configure & build ruhi-linux (Fcitx5 module)
+        run: |
+          cmake -B build-linux -S ruhi-linux \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DRUHI_SESSION_LIB_DIR="${{ github.workspace }}/ruhi-session/target/release"
+          cmake --build build-linux --parallel
+
+      - name: Run ruhi-linux CTest C-ABI integration tests
+        env:
+          RUHI_TEST_DATA_DIR: ${{ github.workspace }}/ruhi_lexicon/data
+        run: ctest --test-dir build-linux --output-on-failure
+
+      - name: Verify Fcitx5 addon factory symbol export
+        run: |
+          nm -D build-linux/ruhi.so | grep -F "fcitx_addon_factory_instance"

@@ -597,6 +597,116 @@ mod win_server {
     }
 }
 
+#[cfg(all(unix, not(target_os = "android")))]
+mod unix_server {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::time::Duration;
+
+    struct SocketGuard(PathBuf);
+    impl Drop for SocketGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    pub fn serve_unix_socket(
+        pipe_name: &str,
+        model: &RlnmModel,
+        r2l_model: Option<&RlnmModel>,
+        pool: &RlnmThreadPool,
+        once: bool,
+    ) -> Result<(), String> {
+        let sock_path = ruhi::router::neural_reranker::resolve_unix_socket_path(pipe_name);
+        if !once && UnixStream::connect(&sock_path).is_ok() {
+            println!("[ruhi_reranker] 已有實例正在運行，安全結束。");
+            return Ok(());
+        }
+
+        if let Some(parent) = sock_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
+        if sock_path.exists() {
+            let _ = std::fs::remove_file(&sock_path);
+        }
+
+        let listener = UnixListener::bind(&sock_path)
+            .map_err(|e| format!("UnixListener::bind({}) failed: {}", sock_path.display(), e))?;
+        let _sock_guard = SocketGuard(sock_path.clone());
+
+        std::fs::set_permissions(&sock_path, PermissionsExt::from_mode(0o600))
+            .map_err(|e| format!("set_permissions({}) failed: {}", sock_path.display(), e))?;
+
+        let mut cache = model.alloc_kv_cache();
+        let mut r2l_cache = r2l_model.map(|m| m.alloc_kv_cache());
+        // 預熱 BatchWorkSpace 與 mmap 權重分頁，避免首次按鍵推論觸發冷頁延遲
+        let _ = score_candidates_bidirectional_fast(
+            model,
+            r2l_model,
+            "",
+            &["已取消南下行程", "以取消南下行程"],
+            &mut cache,
+            r2l_cache.as_mut(),
+            Some(pool),
+        );
+
+        let total_workers = pool.num_workers();
+        let mode_str = if r2l_model.is_some() {
+            "bidirectional"
+        } else {
+            "l2r-only"
+        };
+        println!(
+            "[ruhi_reranker] 已就緒: socket={}, mode={}, workers={}, vocab={}",
+            sock_path.display(),
+            mode_str,
+            total_workers,
+            model.cfg.vocab_size
+        );
+
+        for conn in listener.incoming() {
+            let Ok(mut stream) = conn else {
+                continue;
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(1000)));
+            let _ = stream.set_write_timeout(Some(Duration::from_millis(1000)));
+
+            let mut len_buf = [0u8; 4];
+            if stream.read_exact(&mut len_buf).is_ok() {
+                let plen = u32::from_le_bytes(len_buf) as usize;
+                if plen > 0 && plen <= MAX_IPC_FRAME_BYTES {
+                    let mut payload = vec![0u8; plen];
+                    if stream.read_exact(&mut payload).is_ok() {
+                        if let Some((req_id, _tmo, prefix, cands)) = decode_request(&payload) {
+                            let cand_refs: Vec<&str> = cands.iter().map(|s| s.as_str()).collect();
+                            let scores = score_candidates_bidirectional_fast(
+                                model,
+                                r2l_model,
+                                &prefix,
+                                &cand_refs,
+                                &mut cache,
+                                r2l_cache.as_mut(),
+                                Some(pool),
+                            );
+                            let resp = encode_response(req_id, 0, &scores);
+                            let _ = stream.write_all(&resp);
+                            let _ = stream.flush();
+                        }
+                    }
+                }
+            }
+            if once {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut model_path: Option<PathBuf> = None;
@@ -709,9 +819,21 @@ fn main() {
         std::process::exit(1);
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(all(unix, not(target_os = "android")))]
+    if let Err(e) = unix_server::serve_unix_socket(
+        &pipe_name,
+        &model,
+        r2l_model.as_ref(),
+        &pool,
+        do_once,
+    ) {
+        eprintln!("[錯誤] Unix Socket 服務失敗: {}", e);
+        std::process::exit(1);
+    }
+
+    #[cfg(all(not(target_os = "windows"), any(not(unix), target_os = "android")))]
     {
         let _ = (pipe_name, do_once);
-        eprintln!("[提示] 目前 Named Pipe 守護服務僅支援 Windows；可使用 --bench 執行本機推論測試。");
+        eprintln!("[提示] 目前 IPC 守護服務僅支援 Windows / Linux / macOS；可使用 --bench 執行本機推論測試。");
     }
 }

@@ -1,0 +1,50 @@
+# Maintainer: RuhOS Community <dev@ruhos.org>
+pkgname=fcitx5-ruhi
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="如喜（RuhI）跨平台智慧輸入法 Fcitx5 引擎（Pure Rust 核心與雙向神經重排）"
+arch=('x86_64' 'aarch64')
+url="https://github.com/RuhOS/ruhi"
+license=('Apache-2.0')
+depends=('fcitx5' 'gcc-libs' 'glibc')
+makedepends=('cmake' 'cargo' 'rust' 'nlohmann-json')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cd "${srcdir}/ruhi-${pkgver}"
+
+    cargo build --release --manifest-path ruhi-session/Cargo.toml
+
+    cmake -B build -S ruhi-linux \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DRUHI_SESSION_LIB_DIR="${PWD}/ruhi-session/target/release"
+    cmake --build build --parallel
+}
+
+check() {
+    cd "${srcdir}/ruhi-${pkgver}"
+    if [[ -f "ruhi_lexicon/data/lexicon_core.tsv" ]]; then
+        RUHI_TEST_DATA_DIR="${PWD}/ruhi_lexicon/data" \
+            ctest --test-dir build --output-on-failure
+    fi
+}
+
+package() {
+    cd "${srcdir}/ruhi-${pkgver}"
+
+    DESTDIR="${pkgdir}" cmake --install build
+
+    install -Dm755 "ruhi-session/target/release/libruhi_session.so" \
+        "${pkgdir}/usr/lib/libruhi_session.so"
+
+    if [[ -d "ruhi_lexicon/data" ]]; then
+        install -dm755 "${pkgdir}/usr/share/ruhi/data"
+        cp -a ruhi_lexicon/data/. "${pkgdir}/usr/share/ruhi/data/"
+    fi
+
+    if [[ -f "LICENSE" ]]; then
+        install -Dm644 "LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+    fi
+}

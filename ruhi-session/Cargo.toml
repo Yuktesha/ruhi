@@ -1,0 +1,22 @@
+[package]
+name = "ruhi-session"
+version = "1.0.0"
+edition = "2021"
+authors = ["RuhOS Community", "大十"]
+description = "RuhI (如喜) Cross-Platform Input Session Core & Unified C-ABI (Android / Linux / macOS / iOS)"
+license = "Apache-2.0"
+
+[lib]
+name = "ruhi_session"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+ruhi-core = { path = "../ruhi-core" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
