@@ -258,6 +258,7 @@ def main():
         "RUHI_FOUR_CORNER_NUMPAD_SPEC.md",
         "RUHI_V1_NEURAL_RERANKER_SPEC.md",
         "RUHI_V1_BENCHMARK_REPORT.md",
+        "USER_MANUAL.md",
         "ruhi_interactive_workbench.html",
     ]:
         src_doc = root / "docs" / doc_name

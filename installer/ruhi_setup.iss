@@ -3,7 +3,7 @@
 
 #define MyAppName "RuhI 如喜通用智慧型輸入法"
 #ifndef MyAppVersion
-#define MyAppVersion "0.9.6.11.26"
+#define MyAppVersion "1.0.0"
 #endif
 #define MyAppPublisher "RuhOS Community"
 #define MyAppURL "https://github.com/Yuktesha/ruhi"
@@ -13,7 +13,7 @@
 AppId={{E0B7F8C1-1823-42D8-99B1-5E8A719D3F10}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
-VersionInfoVersion=0.9.6.1126
+VersionInfoVersion=1.0.0.0
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
@@ -84,6 +84,7 @@ Source: "{#StageDir}\docs\ruhi_interactive_workbench.html"; DestDir: "{app}\docs
 Source: "{#StageDir}\docs\TSF_WIN32_COMPATIBILITY_AND_INSTALLER_SPEC.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "{#StageDir}\docs\RUHI_V1_NEURAL_RERANKER_SPEC.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "{#StageDir}\docs\RUHI_V1_BENCHMARK_REPORT.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "{#StageDir}\docs\USER_MANUAL.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\如喜輸入法偏好設定"; Filename: "{app}\ruhi-settings.exe"; WorkingDir: "{app}"

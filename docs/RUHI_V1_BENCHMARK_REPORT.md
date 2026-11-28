@@ -1,8 +1,8 @@
-# 如喜（RuhI）v0.9.6 基準評測報告
+# 如喜（RuhI）v1.0.0 基準評測報告
 
-> **評測版本**：`RuhI v0.9.6`（完成 Stage D1–D4 與實境六句構式修復；為後續正式 `v1.0.0` 預留重大演進空間）  
-> **架構總覽**：`Forward-Viterbi + Backward-A*` 多樣化繞道重組（`K=16`／自適應 `K=32`＋不相交多島重組）＋ 詞三元統計底盤（`RLNG0002`，`50.34 MB`）＋ 選配離線純 Rust INT8 因果字元 Transformer（`RLNM0001`，`21.79 MB`，`22.59M` 參數）＋ 跨句前文 KV 快取（上限 `48` 字元）與七特徵融合器  
-> **推論設定**：`8` 執行緒樹狀批次 GEMM（AVX-512F / AVX2+FMA ＋無鎖自旋執行緒池）、Named Pipe 本地單例常駐（`25 ms` 硬逾時安全回退）、定案預設參數 `lambda = 6.0`、`score_margin = 25.0`、`max_trie_nodes = 200`（`ruhi-settings` 滑桿範圍 `0.10–10.00`）。
+> **評測版本**：`RuhI v1.0.0` 正式版（2026-12-03；涵蓋雙向神經重排、`tech_doc` 詞彙與本體論擴增、繫詞與跨子句指代消歧及四鏡像同步凍結）  
+> **架構總覽**：`Forward-Viterbi + Backward-A*` 多樣化繞道重組（`K=16`／自適應 `K=32`＋不相交多島重組）＋ 詞三元統計底盤（`RLNG0002`，`52,783,272` 位元組）＋ 雙向離線純 Rust INT8 因果字元 Transformer（`C6-L2R-32k + C6-R2L-32k`，單向 `22,847,208` 位元組、`22.59M` 參數）＋ 跨句前文 KV 快取（上限 `48` 字元）與七特徵融合器  
+> **推論設定**：`8` 執行緒樹狀批次 GEMM（AVX-512F / AVX2+FMA ＋無鎖自旋執行緒池）、Named Pipe 本地單例常駐（`35 ms` 硬逾時安全回退）、定案預設參數 `lambda = 4.5`、`score_margin = 25.0`、`max_trie_nodes = 200`（`ruhi-settings` 滑桿範圍 `0.10–10.00`）。
 
 ---
 
@@ -123,3 +123,55 @@ cargo build --release --manifest-path ruhi-core\Cargo.toml --lib --bin ruhi_rera
 | **`typing_tw.tsv`** (`4,256` 句／`48,911` 字) | **雙向神經 (`λ=4.5`)** | **`6.10%`** | **`2,983`** | **`58.04%` (`2,470`)** | **`wikilivres 6.81%` / `wikipedia 4.28%` / `wikisource 8.74%`** |
 
 - **`test.tsv` 相對離線降錯 `40.15%`**（`-332` 字錯，較 `v0.9.6` 再減 `-90` 字錯、整句命中 `+52` 句）；**`typing_tw.tsv` 相對離線降錯 `32.30%`**（`-1,423` 字錯，其中首大差異項為維基文庫正體慣用「臺」與通用「台」之書寫習慣差異 `195` 字，直接印證 `variant_prefs.json` 雙寫切換開關之工程必要性）。
+
+---
+
+## 七、v1.0.0 正式版凍結基準與單次盲測終檢（2026-12-03）
+
+### 1. 詞庫與語言學規則演進摘要
+- **核心精度提升來源**：在保持雙向 `C6-L2R-32k + C6-R2L-32k` 神經模型與 `RLNG0002` 統計底盤凍結不變之前提下，於 `v1.0.0` 正式版透過擴增 `tech_doc` 技術領域詞彙與構式、強化 [`morpheme_ontology.json`](../ruhi_lexicon/data/morpheme_ontology.json) 第 78／79 類詞素本體論分類，以及完善繫詞判斷與跨子句第三人稱代詞指代消歧（`他／它／她／牠`），達成離線基準與雙向神經管線同步提升。
+- **四處資料鏡像一致凍結**：以下核心檔案已完整同步至 [`ruhi_lexicon/data/`](../ruhi_lexicon/data/)、[`data/`](../data/)、[`scripts/data/`](../scripts/data/) 與 [`dist/data/`](../dist/data/) 四處鏡像目錄：
+
+| 檔案名稱 | 位元組大小 | SHA-256 雜湊校驗碼 | 備註 |
+|---|---:|---|---|
+| `lexicon_core.tsv` | `8,192,020` | `361fdda16613685a6b2010f63d38917babb1fe3d749e4e23f5690c5a837b3670` | 單一真實來源核心詞庫 |
+| `morpheme_ontology.json` | `65,647` | `6db6da44d45d7dc0b9c901f27f4a54f7468117fdf3cc553f66c54d4de190d15d` | 含 78／79 類本體論擴充 |
+| `rlnm_zh_tw.bin` | `22,847,208` | `e95b54d166e89e5853eea3949ebc0f3b4966416579a3c79f59bf8b7eef250eb6` | `C6-L2R-32k` (`payload_fnv64 = 0x6901f0ff1187b536`) |
+| `rlnm_zh_tw_r2l.bin` | `22,847,208` | `a53fb9ecff2258b4e06e939b0fe7e3f59ca078c0a1c21d8459e2c0eff3c6b6da` | `C6-R2L-32k` (`payload_fnv64 = 0xae811525a1c68037`) |
+| `ngram_zh_tw.bin` | `52,783,272` | `da032b2087c024f6b0b5dfddc583c6e6d1c838a0b9169dcf1fb345e2842905ca` | `RLNG0002` 詞三元統計底盤 |
+
+### 2. 開發集 `dev.tsv` 實測成績（`3,640` 句／`44,855` 字）
+- **離線基準（`--gate PASS`）**：
+  - CER **`3.30%`**（`1,478` 字錯）、整句完全命中率 **`75.08%`**（`2,733 / 3,640`）、`unreachable = 0 (0.00%)`
+  - 延遲分佈：`p50 = 7.544 ms` / `p95 = 20.320 ms` / `p99 = 34.570 ms`
+  - 五大文體：`civic_public = 2.25% (228)`、`daily_dialogue = 2.71% (247)`、`literary_narrative = 3.53% (287)`、`moe_idiom_context = 2.23% (220)`、`tech_doc = 6.49% (496)`
+- **雙向神經重排（`C6-L2R-32k + C6-R2L-32k`, `λ = 4.5`）**：
+  - CER **`2.02%`**（`907` 字錯；較離線基準淨減 **`-571`** 字錯／相對降幅 **`38.63%`**，較 `v0.9.6.11.26` 再減 **`-42`** 字錯）
+  - 整句完全命中率 **`83.79%`**（`3,050 / 3,640`）
+  - 端到端評測延遲：`p50 = 82.206 ms` / `p95 = 186.660 ms` / `p99 = 245.572 ms`
+  - 五大文體：`civic_public = 1.43% (145)`、`daily_dialogue = 1.64% (149)`、`literary_narrative = 2.05% (167)`、`moe_idiom_context = 1.24% (122)`、`tech_doc = 4.24% (324)`
+
+### 3. 凍結後單次盲測終檢（`test.tsv` 與 `typing_tw.tsv`）
+
+| 評估集與規模 | 系統組態 | CER | 總字錯數 | 整句完全命中率 | 分類表現摘要 |
+|---|---|---:|---:|---:|---|
+| **`test.tsv`** (`1,560` 句／`19,058` 字) | 離線基準 | `4.30%` | `819` | `68.53%` (`1,069 / 1,560`) | `civic_public 2.73% (115)` / `daily_dialogue 3.40% (137)` / `literary_narrative 6.01% (208)` / `moe_idiom_context 3.26% (134)` / `tech_doc 6.91% (225)` |
+| **`test.tsv`** (`1,560` 句／`19,058` 字) | **雙向神經 (`λ=4.5`)** | **`2.58%`** | **`492`** | **`79.42%` (`1,239 / 1,560`)** | **`civic_public 1.26% (53)` / `daily_dialogue 1.86% (75)` / `literary_narrative 3.30% (114)` / `moe_idiom_context 1.95% (80)` / `tech_doc 5.22% (170)`** |
+| **`typing_tw.tsv`** (`4,256` 句／`48,911` 字) | 離線基準 | `9.01%` | `4,406` | `45.47%` (`1,935 / 4,256`) | `wikilivres 9.52% (1,074)` / `wikipedia 7.33% (1,763)` / `wikisource 11.57% (1,569)` |
+| **`typing_tw.tsv`** (`4,256` 句／`48,911` 字) | **雙向神經 (`λ=4.5`)** | **`6.10%`** | **`2,982`** | **`58.06%` (`2,471 / 4,256`)** | **`wikilivres 6.81% (768)` / `wikipedia 4.28% (1,029)` / `wikisource 8.74% (1,185)`** |
+
+- **`test.tsv` 淨效益與延遲**：雙向神經較離線基準淨減 **`-327`** 字錯（相對 CER 降幅 **`39.93%`**）、較 `v0.9.6.11.26` 再減 **`-3`** 字錯；離線延遲 `p50 = 7.298 ms / p95 = 18.859 ms / p99 = 36.045 ms`，雙向神經端到端延遲 `p50 = 75.057 ms / p95 = 169.243 ms / p99 = 202.982 ms`。
+- **`typing_tw.tsv` 淨效益**：雙向神經較離線基準淨減 **`-1,424`** 字錯（相對 CER 降幅 **`32.32%`**）。
+
+### 4. 側車延遲與全倉自動化測試／規範檢核
+- **側車延遲基準（`ruhi_reranker --bench --threads 8`）**：
+  - 組態：`mode = bidirectional | max_trie_nodes = 200 | workers = 8 | n = 14`
+  - 延遲實測：**`p50 = 12.55 ms`｜`p95 = 31.27 ms`｜`max = 31.27 ms`**（穩定低於 `35 ms` 硬逾時安全回退上限）。
+  - `#8 prefix-kv-cache`（`prefix_chars = 27`）：`cold_miss = 14.09 ms` ➔ `warm_hit = 11.20 ms`（`speedup = 1.26x`、`max_drift = 0.00e0`、`它(-25.596) vs 他(-27.329)`）。
+- **自動化測試與評分規範檢核全數通過**：
+  - `lint_scoring_rules.py --full`：**`0` 違規**（掃描 `70,109` 行）
+  - `ruhi-core --release --lib`：**`317 passed; 0 failed; 9 ignored`**
+  - `ruhi-tsf --lib`：**`33 passed; 0 failed`**
+  - `ruhi-android-jni`：**`16 passed; 0 failed`**
+  - `ruhi-settings`：**`10 + 2 passed; 0 failed`**
+  - `atg_lib`：**`26 passed; 0 failed`**

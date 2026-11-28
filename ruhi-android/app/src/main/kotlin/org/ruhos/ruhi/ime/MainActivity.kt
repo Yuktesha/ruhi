@@ -151,7 +151,7 @@ private fun RuhiSettingsScreen() {
       )
     }
     Text(
-      text = "Android 全功能版 (v0.9.6.11.28-p2.4) · 自適應軟硬鍵盤 × 即時頭碼展開",
+      text = "Android 正式版 (v1.0.0) · 自適應軟硬鍵盤 × 即時頭碼展開",
       style = MaterialTheme.typography.bodyMedium,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
     )

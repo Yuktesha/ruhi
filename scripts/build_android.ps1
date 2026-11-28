@@ -51,6 +51,7 @@ $curatedFiles = @(
     "transitions_user.tsv",
     "patterns_user.jsonl",
     "feature_weights.tsv",
+    "morpheme_ontology.json",
     "ngram_zh_tw.bin",
     "symbols.tsv",
     "symbol_tree.tsv",

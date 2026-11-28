@@ -1,5 +1,35 @@
 # 如喜（RuhI）通用智慧型輸入法 — 改版說明 (Changelog)
 
+## v1.0.0 (2026-12-03) — 全平台正式版釋出：語意精度突破、近期二字以上頭碼、Android 全功能鍵盤與 P2-4 擴充執行期掛載
+
+### 🎯 語意精度與 `tech_doc`／跨詞指代全面提升（開發集 CER **`2.02%`** / 整句完全命中 **`83.79%`**）
+- **詞彙、詞素本體論與跨子句指代精進**：
+  - 擴充 [`morpheme_ontology.json`](ruhi_lexicon/data/morpheme_ontology.json) 第 78／79 類詞素分類並強化 `tech_doc` 專業術語詞彙與構式，同時優化繫詞判斷與跨子句第三人稱代詞（`他／它／她／牠`）指代消歧。
+  - 四處資料鏡像（[`ruhi_lexicon/data/`](ruhi_lexicon/data/)、[`data/`](data/)、[`scripts/data/`](scripts/data/)、[`dist/data/`](dist/data/)）位元組完全同步凍結（`lexicon_core.tsv` `8,192,020` 位元組、`morpheme_ontology.json` `65,647` 位元組、`rlnm_zh_tw.bin` / `rlnm_zh_tw_r2l.bin` `22,847,208` 位元組、`ngram_zh_tw.bin` `52,783,272` 位元組）。
+- **完整開發集與凍結單次盲測終檢成績（詳見 [`RUHI_V1_BENCHMARK_REPORT.md`](docs/RUHI_V1_BENCHMARK_REPORT.md)）**：
+  - **`dev.tsv`**（3,640 句／44,855 字）：離線基準 `--gate PASS` 降至 **`3.30%` CER**（`1,478` 字錯、整句命中 **`75.08%`** = `2,733 / 3,640`、`unreachable = 0`、`p50 = 7.544 ms / p95 = 20.320 ms / p99 = 34.570 ms`）；雙向神經（`C6-L2R-32k + C6-R2L-32k`, `λ = 4.5`）降至 **`2.02%` CER**（`907` 字錯，較離線淨減 **`-571`** 字錯／相對降幅 **`38.63%`**、較 `v0.9.6.11.26` 再減 **`-42`** 字錯），整句完全命中 **`83.79%`**（`3,050 / 3,640`；五大文體：`civic_public 1.43% [145]`、`daily_dialogue 1.64% [149]`、`literary_narrative 2.05% [167]`、`moe_idiom_context 1.24% [122]`、`tech_doc 4.24% [324]`）。
+  - **內部盲測 `test.tsv`**（1,560 句／19,058 字）：離線 `4.30%`（`819` 字錯、`68.53%` = `1,069 / 1,560`）➔ 雙向神經 **`2.58%` CER**（`492` 字錯、整句命中 **`79.42%`** = `1,239 / 1,560`，較離線淨減 **`-327`** 字錯／相對降幅 **`39.93%`**、較 `v0.9.6.11.26` 再減 **`-3`** 字錯；五大文體：`civic_public 1.26% [53]`、`daily_dialogue 1.86% [75]`、`literary_narrative 3.30% [114]`、`moe_idiom_context 1.95% [80]`、`tech_doc 5.22% [170]`）。
+  - **外部盲測 `typing_tw.tsv`**（4,256 句／48,911 字）：離線 `9.01%`（`4,406` 字錯、`45.47%` = `1,935 / 4,256`）➔ 雙向神經 **`6.10%` CER**（`2,982` 字錯、整句命中 **`58.06%`** = `2,471 / 4,256`，較離線淨減 **`-1,424`** 字錯／相對降幅 **`32.32%`**；分項：`wikilivres 6.81% [768]`、`wikipedia 4.28% [1,029]`、`wikisource 8.74% [1,185]`）。
+  - **側車延遲與全倉測試**：`ruhi_reranker --bench --threads 8`（`mode = bidirectional | max_trie_nodes = 200 | workers = 8 | n = 14`）實測 `p50 = 12.55 ms / p95 = 31.27 ms / max = 31.27 ms`（`#8 prefix-kv-cache` `1.26x` 加速、`max_drift = 0.00e0`）；全倉檢核 `lint_scoring_rules.py --full` **`0` 違規**（`70,109` 行）、`ruhi-core --release --lib` **`317 passed; 0 failed; 9 ignored`**、`ruhi-tsf --lib` **`33 passed; 0 failed`**、`ruhi-android-jni` **`16 passed; 0 failed`**、`ruhi-settings` **`10 + 2 passed; 0 failed`**、`atg_lib` **`26 passed; 0 failed`**。
+
+### 🧠 即時近期記憶＋二字詞以上頭碼展開與歐文偏好學習
+- **近期片語即時頭碼記憶**：自動記錄近期送出之二字詞以上詞組並生成注音聲母頭碼映射，搭配 `[↑頭碼]` 捷徑即時展開常用片語。
+- **Android 手機鍵盤輸入修正**：修復手機端輸入 `xcm` 與單獨聲母／韻母時之狀態機鎖死問題，確保注音與雙拼序列流暢解碼。
+- **歐文偏好自動記憶（`user_western_prefs.json`）**：新增歐文變音／重音正字首選記憶，重複選用後自動提升排名（例如 `nmsk` ➔ `Namaskára`）。
+
+### 📱 Android 全功能正式版（[`ruhi-android/`](ruhi-android/) ＋ [`ruhi-android-jni/`](ruhi-android-jni/)）
+- **軟硬雙組態與摺疊機自適應**：外接實體鍵盤與螢幕虛擬鍵盤支援各自獨立設定組態，並針對摺疊螢幕機型（如 Galaxy Z Flip 5）提供展開／摺疊幾何佈局自適應。
+- **完整輔助工具面板與品牌識別**：內建九宮格數字鍵盤、方向游標編輯盤、隱私剪貼簿歷史面板、原生 Emoji／顏文字面板、`[↑頭碼]` 捷徑與 `RI` 如喜品牌標誌。
+
+### 🧩 P2-4 四層宣告式擴充執行期掛載（[`extensions.rs`](ruhi-core/src/extensions.rs)）
+- **執行期熱掛載與切換**：完成零 COM ABI 變動之擴充套件載入、驗證與執行期切換管線，並隨附 `vi-telex`（越南語 Telex）、`fr-azerty`（法語 AZERTY）與 `shape-demo`（字形碼示範）三類正式範例套件（詳見 [`ruhi_lexicon/data/extensions/README.md`](ruhi_lexicon/data/extensions/README.md)）。
+
+### 📖 跨平台《完整使用者手冊》、桌機字型修正與雙平台速查入口
+- **官方手冊與雙平台速查**：正式收錄《[完整使用者手冊](docs/USER_MANUAL.md)》，彙整 Windows 與 Android 雙平台安裝、全輸入方案速查與快捷鍵說明。
+- **桌機梵巴與天城體字型修補**：修正 Windows 桌機候選窗／狀態欄之 IAST 梵巴轉寫變音符號與天城體（Devanagari）字型顯示回退問題。
+
+---
+
 ## v0.9.6.11.26 (2026-11-26) — 61 歲生日特別版：雙向神經重排極致校準、異體雙寫記憶與 P2-4 擴充基礎架構
 
 ### 🎂 開發集 CER 降至 **`2.12%`**（`949` 錯字 / `83.10%` 全對）、盲測 `test.tsv` 相對降錯 **`40.15%`**（`2.60%` / `495` 錯字）
