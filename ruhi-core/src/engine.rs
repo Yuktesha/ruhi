@@ -582,6 +582,7 @@ impl RuhiEngine {
         self.korean.reset();
         self.western.reset();
         crate::symbol_tree::clear_active_session(self.symbol_tree_key());
+        crate::extensions::reset_active_sessions(self.symbol_tree_key());
         self.mode = EngineMode::Normal;
         self.q_press_count = 0;
         self.backtick_press_count = 0;
@@ -3627,6 +3628,93 @@ impl RuhiEngine {
             .unwrap_or("許")
     }
 
+    pub fn mount_extension_bundle(
+        &mut self,
+        bundle: &crate::extensions::LoadedExtensionBundle,
+    ) -> Result<crate::extensions::ExtensionModeInfo, crate::extensions::ExtensionError> {
+        crate::extensions::mount_bundle(self.symbol_tree_key(), bundle)
+    }
+
+    pub fn mount_extensions_from_roots(
+        &mut self,
+        search_roots: &[&std::path::Path],
+    ) -> Vec<
+        Result<
+            crate::extensions::ExtensionModeInfo,
+            (std::path::PathBuf, crate::extensions::ExtensionError),
+        >,
+    > {
+        crate::extensions::mount_from_roots(self.symbol_tree_key(), search_roots)
+    }
+
+    pub fn unmount_extension(&mut self, mode_id: &str) -> bool {
+        let _ = self.list_mounted_extensions();
+        let norm_id = Self::normalize_keyboard_mode(mode_id);
+        let removed = crate::extensions::unmount(self.symbol_tree_key(), &norm_id);
+        if removed {
+            self.enabled_keyboard_modes
+                .retain(|m| Self::normalize_keyboard_mode(m) != norm_id);
+            if Self::normalize_keyboard_mode(&self.keyboard_mode) == norm_id {
+                let fallback = self
+                    .enabled_keyboard_modes
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "hsu".to_string());
+                self.keyboard_mode = fallback;
+                self.reset_buffer();
+            }
+            if Self::normalize_keyboard_mode(&self.last_keyboard_mode) == norm_id {
+                let cur_norm = Self::normalize_keyboard_mode(&self.keyboard_mode);
+                self.last_keyboard_mode = self
+                    .enabled_keyboard_modes
+                    .iter()
+                    .find(|m| Self::normalize_keyboard_mode(m) != cur_norm)
+                    .cloned()
+                    .unwrap_or_else(|| self.keyboard_mode.clone());
+            }
+        }
+        removed
+    }
+
+    pub fn list_mounted_extensions(&self) -> Vec<crate::extensions::ExtensionModeInfo> {
+        crate::extensions::list_mounted(self.symbol_tree_key(), self.data_dir.as_deref())
+    }
+
+    pub fn is_mounted_extension_mode(&self, mode: &str) -> bool {
+        crate::extensions::is_mounted(self.symbol_tree_key(), self.data_dir.as_deref(), mode)
+    }
+
+    pub fn get_effective_keyboard_mode_badge(&self) -> String {
+        if let Some(badge) = crate::extensions::get_badge(
+            self.symbol_tree_key(),
+            self.data_dir.as_deref(),
+            &self.keyboard_mode,
+        ) {
+            return badge;
+        }
+        self.get_keyboard_mode_badge().to_string()
+    }
+
+    fn sync_from_extension_response(&mut self, resp: &EngineResponse) {
+        self.composed_sentence = resp.composed.clone();
+        self.sentence_chars = self
+            .composed_sentence
+            .chars()
+            .map(|c| c.to_string())
+            .collect();
+        self.current_candidates = resp.candidates.clone();
+        self.candidate_cycle_idx = resp.candidate_idx;
+        self.cursor_pos = resp.cursor_pos;
+        if resp.mode == "candidates" {
+            self.mode = EngineMode::CandidatePopup;
+        } else {
+            self.mode = EngineMode::Normal;
+        }
+        if !resp.committed_chunk.is_empty() {
+            self.record_committed(&resp.committed_chunk);
+        }
+    }
+
     /// 取得目前實際生效之跨輸入法反查目標識別碼（整合 `reverse_coach_target` 與舊版 `enable_array30_coach`）
     pub fn effective_reverse_coach_target(&self) -> String {
         let trimmed = self.reverse_coach_target.trim().to_ascii_lowercase();
@@ -5506,6 +5594,21 @@ impl RuhiEngine {
                 self.longkan.candidate_idx = digit_idx;
                 return Some(chosen);
             }
+            if self.is_mounted_extension_mode(&self.keyboard_mode) {
+                if let Some(chosen) = crate::extensions::select_candidate(
+                    self.symbol_tree_key(),
+                    self.data_dir.as_deref(),
+                    &self.keyboard_mode,
+                    digit_idx,
+                ) {
+                    self.composed_sentence = chosen.clone();
+                    self.sentence_chars = chosen.chars().map(|c| c.to_string()).collect();
+                    self.cursor_pos = self.sentence_chars.len();
+                    self.candidate_cycle_idx = digit_idx;
+                    self.mode = EngineMode::Normal;
+                    return Some(chosen);
+                }
+            }
         }
         if digit_idx >= self.current_candidates.len() || self.sentence_chars.is_empty() {
             return None;
@@ -6082,7 +6185,10 @@ impl RuhiEngine {
         }
 
         // 0D-2. 候選視窗開啟時，上下左右方向鍵、PageUp/PageDown 與 Tab / Shift+Tab 均可於候選字詞間循環移動或翻頁（提升選字 UX 體驗）
-        if self.mode == EngineMode::CandidatePopup && !self.current_candidates.is_empty() {
+        if self.mode == EngineMode::CandidatePopup
+            && !self.current_candidates.is_empty()
+            && !self.is_mounted_extension_mode(&self.keyboard_mode)
+        {
             if matches!(key_str, "Down" | "down" | "Right" | "right" | "Tab" | "tab") {
                 self.nav_candidate_next();
                 return self.build_response("show_candidate_popup", "");
@@ -6235,6 +6341,48 @@ impl RuhiEngine {
             if !resp.committed_chunk.is_empty() {
                 self.record_committed(&resp.committed_chunk);
             }
+            return resp;
+        }
+        if self.is_mounted_extension_mode(&self.keyboard_mode)
+            && !matches!(
+                key_str,
+                "Ctrl+Return" | "Ctrl+Enter" | "Ctrl+enter" | "ctrl+enter" | "ctrl+return"
+            )
+        {
+            if self.is_backslash_escape_pending() || key_str == "\\" {
+                if let Some(ch) = key_str
+                    .chars()
+                    .next()
+                    .filter(|_| key_str.chars().count() == 1)
+                {
+                    return self.process_key(ch);
+                }
+            }
+            if key_str == "Escape" || key_str == "escape" {
+                return self.process_key('\x1b');
+            }
+            if key_str == "BackSpace" || key_str == "backspace" || key_str == "\x08" {
+                return self.process_key('\x08');
+            }
+            if key_str == "Space" || key_str == "space" {
+                return self.process_key(' ');
+            }
+            if key_str == "Return" || key_str == "Enter" || key_str == "enter" {
+                return self.process_key('\n');
+            }
+            if key_str == "Tab" || key_str == "tab" {
+                return self.process_key('\t');
+            }
+            if key_str.chars().count() == 1 {
+                return self.process_key(key_str.chars().next().unwrap());
+            }
+            let resp = crate::extensions::process_key_str(
+                self.symbol_tree_key(),
+                self.data_dir.as_deref(),
+                &self.keyboard_mode,
+                key_str,
+            );
+            self.sync_from_extension_response(&resp);
             return resp;
         }
         if key_str == "Down" || key_str == "down" {
@@ -7869,6 +8017,16 @@ impl RuhiEngine {
             if !resp.committed_chunk.is_empty() {
                 self.record_committed(&resp.committed_chunk);
             }
+            return resp;
+        }
+        if self.is_mounted_extension_mode(&self.keyboard_mode) {
+            let resp = crate::extensions::process_key(
+                self.symbol_tree_key(),
+                self.data_dir.as_deref(),
+                &self.keyboard_mode,
+                key,
+            );
+            self.sync_from_extension_response(&resp);
             return resp;
         }
 
@@ -26171,5 +26329,216 @@ mod tests {
                 up.candidates
             );
         }
+    }
+
+    #[test]
+    fn test_p2_4_runtime_extension_mounting_and_three_archetypes_e2e() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        struct TempExtDataGuard {
+            path: std::path::PathBuf,
+        }
+        impl Drop for TempExtDataGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.path);
+            }
+        }
+
+        let repo_candidates = [
+            std::path::PathBuf::from("../ruhi_lexicon/data"),
+            std::path::PathBuf::from("../../ruhi_lexicon/data"),
+            std::path::PathBuf::from("ruhi_lexicon/data"),
+        ];
+        let mut temp_guard: Option<TempExtDataGuard> = None;
+        let data_dir_path = repo_candidates
+            .iter()
+            .find(|p| {
+                let ext = p.join("extensions");
+                ext.join("vi-telex").join("manifest.toml").is_file()
+                    && ext.join("fr-azerty").join("manifest.toml").is_file()
+                    && ext.join("shape-demo").join("manifest.toml").is_file()
+            })
+            .cloned()
+            .unwrap_or_else(|| {
+                let nanos = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .expect("system time")
+                    .as_nanos();
+                let dir = std::env::temp_dir().join(format!(
+                    "ruhi_e2e_ext_{}_{}",
+                    std::process::id(),
+                    nanos
+                ));
+                let ext_root = dir.join("extensions");
+                let write_f = |p: &std::path::Path, content: &str| {
+                    if let Some(parent) = p.parent() {
+                        std::fs::create_dir_all(parent).expect("mkdir");
+                    }
+                    std::fs::write(p, content).expect("write");
+                };
+
+                write_f(
+                    &ext_root.join("vi-telex").join("manifest.toml"),
+                    "id = \"vi-telex\"\nname = \"Tiếng Việt Telex\"\nversion = \"0.1.0\"\nlanguage_code = \"vi-VN\"\narchetype = \"syllabic_combinator\"\nkeymap = \"keymap.toml\"\nlexicon = \"lexicon.tsv\"\npatterns = \"patterns.jsonl\"\n[ui]\nindicator = \"VI\"\ndisplay_name = \"越南語 Telex\"\n[fsm]\nmax_buffer_len = 32\ntab_prefix_completion = true\n",
+                );
+                write_f(
+                    &ext_root.join("vi-telex").join("keymap.toml"),
+                    "[sequences]\ndd = \"đ\"\naa = \"â\"\nee = \"ê\"\noo = \"ô\"\naw = \"ă\"\now = \"ơ\"\nuw = \"ư\"\nuow = \"ươ\"\n[tones]\ns = \"acute\"\nf = \"grave\"\nr = \"hook\"\nx = \"tilde\"\nj = \"dot\"\n",
+                );
+                write_f(
+                    &ext_root.join("vi-telex").join("lexicon.tsv"),
+                    "việt\t3000\t95.0\nviệt nam\t2000\t90.0\nđi\t2500\t88.0\n",
+                );
+                write_f(
+                    &ext_root.join("vi-telex").join("patterns.jsonl"),
+                    "{\"from\": \"viet\", \"to\": \"việt\", \"score\": 18.0}\n",
+                );
+
+                write_f(
+                    &ext_root.join("fr-azerty").join("manifest.toml"),
+                    "id = \"fr-azerty\"\nname = \"Français AZERTY\"\nversion = \"0.1.0\"\nlanguage_code = \"fr-FR\"\narchetype = \"tokenizing_lexeme\"\nkeymap = \"keymap.toml\"\nlexicon = \"lexicon.tsv\"\npatterns = \"patterns.jsonl\"\n[ui]\nindicator = \"FR\"\ndisplay_name = \"法語 AZERTY\"\n[fsm]\nmax_buffer_len = 64\ntab_prefix_completion = true\npassthrough_identifiers = true\n",
+                );
+                write_f(
+                    &ext_root.join("fr-azerty").join("keymap.toml"),
+                    "[keys]\nq = \"a\"\na = \"q\"\nw = \"z\"\nz = \"w\"\n",
+                );
+                write_f(
+                    &ext_root.join("fr-azerty").join("lexicon.tsv"),
+                    "café\t4000\t94.0\nbeaucoup\t5000\t96.0\n",
+                );
+                write_f(
+                    &ext_root.join("fr-azerty").join("patterns.jsonl"),
+                    "{\"from\": \"boku\", \"to\": \"beaucoup\", \"score\": 24.0}\n",
+                );
+
+                write_f(
+                    &ext_root.join("shape-demo").join("manifest.toml"),
+                    "id = \"shape-demo\"\nname = \"示範形碼\"\nversion = \"0.1.0\"\nlanguage_code = \"zh-Hant\"\narchetype = \"code_table_shape\"\nkeymap = \"keymap.toml\"\nlexicon = \"lexicon.tsv\"\n[ui]\nindicator = \"形\"\ndisplay_name = \"示範形碼\"\n[fsm]\nmax_buffer_len = 16\ntab_prefix_completion = true\n",
+                );
+                write_f(&ext_root.join("shape-demo").join("keymap.toml"), "[table]\nalt = [\"替代字\"]\n");
+                write_f(
+                    &ext_root.join("shape-demo").join("lexicon.tsv"),
+                    "CODE\tCHAR\tWEIGHT\nru\t如\t80.0\nru\t入\t70.0\nruhi\t如喜\t98.0\n",
+                );
+
+                temp_guard = Some(TempExtDataGuard { path: dir.clone() });
+                dir
+            });
+
+        let mut engine = RuhiEngine::new_with_data_dir(&data_dir_path.to_string_lossy());
+        let mounted = engine.list_mounted_extensions();
+        let mounted_ids: Vec<&str> = mounted.iter().map(|m| m.id.as_str()).collect();
+        assert!(mounted_ids.contains(&"vi-telex"), "mounted: {:?}", mounted_ids);
+        assert!(mounted_ids.contains(&"fr-azerty"), "mounted: {:?}", mounted_ids);
+        assert!(mounted_ids.contains(&"shape-demo"), "mounted: {:?}", mounted_ids);
+
+        // Single-mode decoupling: mounting only ["vi-telex"] keeps cycle list at ["vi-telex"]
+        engine.set_enabled_keyboard_modes(vec!["vi-telex".to_string()]);
+        assert_eq!(engine.get_full_cycle_modes(), vec!["vi-telex".to_string()]);
+        assert_eq!(engine.keyboard_mode, "vi-telex");
+        assert_eq!(engine.get_effective_keyboard_mode_badge(), "VI");
+
+        // Multi-mode hot cycling & CapsLock toggle
+        engine.set_enabled_keyboard_modes(vec![
+            "hsu".to_string(),
+            "vi-telex".to_string(),
+            "fr-azerty".to_string(),
+            "shape-demo".to_string(),
+        ]);
+        assert_eq!(
+            engine.get_full_cycle_modes(),
+            vec![
+                "hsu".to_string(),
+                "vi-telex".to_string(),
+                "fr-azerty".to_string(),
+                "shape-demo".to_string(),
+                "english".to_string(),
+            ]
+        );
+        engine.set_keyboard_mode("hsu");
+        assert_eq!(engine.cycle_keyboard_mode_step(true), "vi-telex");
+        assert_eq!(engine.get_effective_keyboard_mode_badge(), "VI");
+        assert_eq!(engine.cycle_keyboard_mode_step(true), "fr-azerty");
+        assert_eq!(engine.get_effective_keyboard_mode_badge(), "FR");
+        assert_eq!(engine.cycle_keyboard_mode_step(true), "shape-demo");
+        assert_eq!(engine.get_effective_keyboard_mode_badge(), "形");
+        assert_eq!(engine.toggle_last_two_keyboard_modes(), "fr-azerty");
+        assert_eq!(engine.toggle_last_two_keyboard_modes(), "shape-demo");
+
+        // 1. vi-telex E2E via RuhiEngine
+        engine.set_keyboard_mode("vi-telex");
+        for ch in "vieejt".chars() {
+            engine.process_key(ch);
+        }
+        assert_eq!(engine.composed_sentence, "việt");
+        let r_vi_tab = engine.process_key_str("Tab");
+        assert_eq!(r_vi_tab.mode, "candidates");
+        assert!(r_vi_tab.candidates.contains(&"việt".to_string()));
+        let chosen_vi = engine.select_candidate(0);
+        assert_eq!(chosen_vi.as_deref(), Some("việt"));
+        let r_vi_sp = engine.process_key(' ');
+        assert_eq!(r_vi_sp.committed_chunk, "việt ");
+
+        // Backslash literal escape `\`` inside extension mode
+        engine.process_key('\\');
+        let r_esc_bt = engine.process_key('`');
+        assert_eq!(r_esc_bt.action, "commit_escape_literal");
+        assert_eq!(r_esc_bt.committed_chunk, "`");
+
+        // 2. fr-azerty E2E via RuhiEngine
+        engine.set_keyboard_mode("fr-azerty");
+        for ch in "cqf".chars() {
+            engine.process_key(ch);
+        }
+        let r_fr_down = engine.process_key_str("Down");
+        assert_eq!(r_fr_down.mode, "candidates");
+        assert!(r_fr_down.candidates.contains(&"café".to_string()));
+        assert_eq!(engine.select_candidate(0).as_deref(), Some("café"));
+        let r_fr_sp = engine.process_key_str("Space");
+        assert_eq!(r_fr_sp.committed_chunk, "café ");
+
+        for ch in "boku".chars() {
+            engine.process_key(ch);
+        }
+        let r_fr_up = engine.process_key_str("Up");
+        assert_eq!(r_fr_up.candidates.first().map(String::as_str), Some("beaucoup"));
+        engine.process_key('\x1b');
+        engine.process_key('\x1b');
+
+        for ch in "snqke_cqse".chars() {
+            engine.process_key(ch);
+        }
+        let r_snake = engine.process_key_str("Return");
+        assert_eq!(r_snake.committed_chunk, "snake_case");
+
+        // 3. shape-demo E2E via RuhiEngine
+        engine.set_keyboard_mode("shape-demo");
+        for ch in "ruhi".chars() {
+            engine.process_key(ch);
+        }
+        assert_eq!(engine.composed_sentence, "如喜");
+        let r_shape_commit = engine.process_key(' ');
+        assert_eq!(r_shape_commit.committed_chunk, "如喜");
+
+        for ch in "ru".chars() {
+            engine.process_key(ch);
+        }
+        let r_shape_down = engine.process_key_str("Down");
+        assert_eq!(r_shape_down.mode, "candidates");
+        assert_eq!(r_shape_down.candidate_idx, 1);
+        let r_shape_tab = engine.process_key('\t');
+        assert!(r_shape_tab.candidates.contains(&"如喜".to_string()));
+        let r_shape_esc = engine.process_key('\x1b');
+        assert_eq!(r_shape_esc.composed, "");
+
+        // 4. Hot-unmount fallback
+        engine.set_keyboard_mode("vi-telex");
+        assert!(engine.unmount_extension("vi-telex"));
+        assert!(!engine.is_mounted_extension_mode("vi-telex"));
+        assert_ne!(engine.keyboard_mode, "vi-telex");
+        assert_ne!(engine.get_effective_keyboard_mode_badge(), "VI");
+
+        crate::extensions::clear_engine_runtime(engine.symbol_tree_key());
+        drop(temp_guard);
     }
 }

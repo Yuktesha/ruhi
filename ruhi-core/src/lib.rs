@@ -63,6 +63,7 @@ pub extern "C" fn ruhi_engine_create_with_dir(path_cstr: *const c_char) -> *mut 
 pub extern "C" fn ruhi_engine_destroy(engine: *mut RuhiEngine) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if !engine.is_null() {
+            crate::extensions::clear_engine_runtime(engine as usize);
             unsafe {
                 drop(Box::from_raw(engine));
             }

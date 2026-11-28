@@ -143,3 +143,28 @@ display_name = "五筆 98"
 [fsm]
 tab_prefix_completion = true
 ```
+
+---
+
+## 四、內建示範套件與執行期熱掛載 API
+
+### 內建示範擴充套件清單
+
+本目錄隨附三套標準示範擴充套件，完整涵蓋三種有限狀態機（FSM）原型，供引擎驗證與開發參考：
+
+| 套件識別碼 | 目錄路徑 | 語系代碼 | FSM 原型 | 介面徽章 | 涵蓋資料層 |
+|:---|:---|:---|:---|:---:|:---|
+| `vi-telex` | `vi-telex/` | `vi-VN` | `syllabic_combinator`（音節拼合型） | `VI` | `keymap.toml`、`lexicon.tsv`、`patterns.jsonl` |
+| `fr-azerty` | `fr-azerty/` | `fr-FR` | `tokenizing_lexeme`（詞元分詞型） | `FR` | `keymap.toml`、`lexicon.tsv`、`patterns.jsonl` |
+| `shape-demo` | `shape-demo/` | `zh-Hant` | `code_table_shape`（字根碼表型） | `形` | `keymap.toml`、`lexicon.tsv` |
+
+### `RuhiEngine` 執行期熱掛載 API
+
+核心引擎 `RuhiEngine` 提供下列執行期擴充套件管理與狀態查詢介面，支援於無須重啟程序之前提下動態載入、切換與卸載語言擴充套件：
+
+- `mount_extension_bundle`：從指定套件目錄載入並驗證 `manifest.toml` 與各宣告資料層，將該擴充套件掛載至目前引擎實例。
+- `mount_extensions_from_roots`：掃描一組擴充套件根目錄（例如系統預設路徑與使用者自訂擴充目錄），批次探索並掛載合法套件。
+- `unmount_extension`：依據套件識別碼（`id`）卸載已掛載之擴充套件，並釋放對應狀態機與詞庫索引資源。
+- `list_mounted_extensions`：列舉目前已掛載於引擎中之擴充套件清單與其中繼資料狀態。
+- `get_effective_keyboard_mode_badge`：依目前啟用中之擴充套件與輸入模式，取得供前景狀態列顯示之有效鍵盤模式徽章（對應 `[ui].indicator`）。
+

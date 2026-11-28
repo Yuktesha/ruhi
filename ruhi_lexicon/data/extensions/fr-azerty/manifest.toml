@@ -1,0 +1,25 @@
+id = "fr-azerty"
+name = "Français AZERTY"
+version = "0.1.0"
+language_code = "fr-FR"
+archetype = "tokenizing_lexeme"
+author = "RuhOS Community"
+description = "French AZERTY layout and diacritic lexicon bundle"
+license = "Apache-2.0"
+min_core_version = "0.9.6"
+tags = ["french", "azerty", "latin"]
+
+[layers]
+keymap = "keymap.toml"
+lexicon = "lexicon.tsv"
+patterns = "patterns.jsonl"
+
+[ui]
+indicator = "FR"
+display_name = "法語 AZERTY"
+capslock_switch = "none"
+
+[fsm]
+max_buffer_len = 64
+tab_prefix_completion = true
+passthrough_identifiers = true

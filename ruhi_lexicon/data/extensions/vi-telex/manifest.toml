@@ -1,0 +1,24 @@
+id = "vi-telex"
+name = "Tiếng Việt Telex"
+version = "0.1.0"
+language_code = "vi-VN"
+archetype = "syllabic_combinator"
+author = "RuhOS Community"
+description = "Vietnamese Telex syllabic input bundle"
+license = "Apache-2.0"
+min_core_version = "0.9.6"
+tags = ["vietnamese", "telex", "syllabic"]
+
+[layers]
+keymap = "keymap.toml"
+lexicon = "lexicon.tsv"
+patterns = "patterns.jsonl"
+
+[ui]
+indicator = "VI"
+display_name = "越南語 Telex"
+
+[fsm]
+max_buffer_len = 32
+tab_prefix_completion = true
+passthrough_identifiers = false

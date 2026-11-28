@@ -1,0 +1,15 @@
+[sequences]
+aa = "â"
+aw = "ă"
+ee = "ê"
+oo = "ô"
+ow = "ơ"
+uw = "ư"
+dd = "đ"
+
+[tones]
+s = "acute"
+f = "grave"
+r = "hook"
+x = "tilde"
+j = "dot"

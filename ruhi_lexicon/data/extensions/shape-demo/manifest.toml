@@ -1,0 +1,22 @@
+id = "shape-demo"
+name = "形碼擴充示範"
+version = "0.1.0"
+language_code = "zh-Hant"
+archetype = "code_table_shape"
+author = "RuhOS Community"
+description = "Declarative code-table shape FSM demonstration bundle"
+license = "Apache-2.0"
+min_core_version = "0.9.6"
+tags = ["shape", "demo", "code-table"]
+
+[layers]
+keymap = "keymap.toml"
+lexicon = "lexicon.tsv"
+
+[ui]
+indicator = "形"
+display_name = "形碼示範"
+
+[fsm]
+max_buffer_len = 8
+tab_prefix_completion = true
