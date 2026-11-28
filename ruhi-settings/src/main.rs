@@ -457,6 +457,7 @@ pub struct RuhiStudioApp {
     pub cli_lang_override: Option<String>,
     pub studio_logo_dark_tex: Option<egui::TextureHandle>,
     pub studio_logo_light_tex: Option<egui::TextureHandle>,
+    pub ruhi_icon_tex: Option<egui::TextureHandle>,
 }
 
 impl RuhiStudioApp {
@@ -580,6 +581,7 @@ impl RuhiStudioApp {
             cli_lang_override,
             studio_logo_dark_tex: None,
             studio_logo_light_tex: None,
+            ruhi_icon_tex: None,
         }
     }
 
@@ -3535,28 +3537,27 @@ impl RuhiStudioApp {
         });
     }
 
-    fn decode_studio_logo_premul_rgba(is_dark: bool) -> Option<(usize, usize, Vec<u8>)> {
-        const RLE3: &[u8] = include_bytes!("../../assets/studio_logo_640x100.rle3");
-        if RLE3.len() < 10 || &RLE3[0..4] != b"RLGO" {
+    fn decode_rlgo_layers(blob: &[u8], expected_layers: usize) -> Option<(usize, usize, Vec<Vec<u8>>)> {
+        if blob.len() < 10 || &blob[0..4] != b"RLGO" {
             return None;
         }
-        let w = u16::from_le_bytes([RLE3[4], RLE3[5]]) as usize;
-        let h = u16::from_le_bytes([RLE3[6], RLE3[7]]) as usize;
-        let layers_cnt = RLE3[8] as usize;
-        if w == 0 || h == 0 || layers_cnt != 3 {
+        let w = u16::from_le_bytes([blob[4], blob[5]]) as usize;
+        let h = u16::from_le_bytes([blob[6], blob[7]]) as usize;
+        let layers_cnt = blob[8] as usize;
+        if w == 0 || h == 0 || layers_cnt != expected_layers {
             return None;
         }
         let total = w.checked_mul(h)?;
         let mut cursor = 10usize;
-        let mut layers = Vec::with_capacity(3);
-        for _ in 0..3 {
+        let mut layers = Vec::with_capacity(expected_layers);
+        for _ in 0..expected_layers {
             let mut alphas = Vec::with_capacity(total);
             while alphas.len() < total {
-                if cursor + 1 >= RLE3.len() {
+                if cursor + 1 >= blob.len() {
                     return None;
                 }
-                let run = RLE3[cursor] as usize;
-                let a = RLE3[cursor + 1];
+                let run = blob[cursor] as usize;
+                let a = blob[cursor + 1];
                 cursor += 2;
                 if run == 0 || alphas.len() + run > total {
                     return None;
@@ -3565,6 +3566,13 @@ impl RuhiStudioApp {
             }
             layers.push(alphas);
         }
+        Some((w, h, layers))
+    }
+
+    fn decode_studio_logo_premul_rgba(is_dark: bool) -> Option<(usize, usize, Vec<u8>)> {
+        const RLE3: &[u8] = include_bytes!("../../assets/studio_logo_640x100.rle3");
+        let (w, h, layers) = Self::decode_rlgo_layers(RLE3, 3)?;
+        let total = w.checked_mul(h)?;
 
         let ink = if is_dark {
             [0xE8u32, 0xEE, 0xF8]
@@ -3592,6 +3600,46 @@ impl RuhiStudioApp {
             }
         }
         Some((w, h, out))
+    }
+
+    fn decode_ruhi_icon_rgba(premultiplied: bool) -> Option<(usize, usize, Vec<u8>)> {
+        const RLE1: &[u8] = include_bytes!("../../assets/ruhi_icon_128x128.rle1");
+        let (w, h, layers) = Self::decode_rlgo_layers(RLE1, 1)?;
+        let total = w.checked_mul(h)?;
+        let alphas = &layers[0];
+        let brand = [0xEAu32, 0x5B, 0x24];
+        let mut out = vec![0u8; total * 4];
+        for (i, &sa_u8) in alphas.iter().enumerate() {
+            if sa_u8 == 0 {
+                continue;
+            }
+            let off = i * 4;
+            if premultiplied {
+                let sa = sa_u8 as u32;
+                out[off] = ((brand[0] * sa + 127) / 255) as u8;
+                out[off + 1] = ((brand[1] * sa + 127) / 255) as u8;
+                out[off + 2] = ((brand[2] * sa + 127) / 255) as u8;
+                out[off + 3] = sa_u8;
+            } else {
+                out[off] = brand[0] as u8;
+                out[off + 1] = brand[1] as u8;
+                out[off + 2] = brand[2] as u8;
+                out[off + 3] = sa_u8;
+            }
+        }
+        Some((w, h, out))
+    }
+
+    fn ensure_ruhi_icon_texture(&mut self, ctx: &egui::Context) -> Option<egui::TextureId> {
+        if let Some(ref tex) = self.ruhi_icon_tex {
+            return Some(tex.id());
+        }
+        let (w, h, rgba) = Self::decode_ruhi_icon_rgba(true)?;
+        let img = egui::ColorImage::from_rgba_premultiplied([w, h], &rgba);
+        let handle = ctx.load_texture("ruhi_brand_icon", img, egui::TextureOptions::LINEAR);
+        let id = handle.id();
+        self.ruhi_icon_tex = Some(handle);
+        Some(id)
     }
 
     fn ensure_studio_logo_texture(
@@ -3623,8 +3671,28 @@ impl RuhiStudioApp {
     fn render_about_page(&mut self, ui: &mut egui::Ui) {
         let palette = self.shell.palette;
         let studio_tex_id = self.ensure_studio_logo_texture(ui.ctx(), palette.is_dark);
+        let ruhi_icon_tex_id = self.ensure_ruhi_icon_texture(ui.ctx());
 
         ui.group(|ui| {
+            ui.horizontal(|ui| {
+                if let Some(tex_id) = ruhi_icon_tex_id {
+                    let sz = 44.0 * self.shell.ui_scale;
+                    ui.add(egui::Image::from_texture((tex_id, egui::vec2(sz, sz))))
+                        .on_hover_text("如喜（RuhI）通用智慧型輸入法");
+                    ui.add_space(6.0 * self.shell.ui_scale);
+                }
+                ui.vertical(|ui| {
+                    ui.heading("如喜（RuhI）通用智慧型輸入法");
+                    ui.label(
+                        egui::RichText::new("如雲行水流自在歡喜")
+                            .size(13.0 * self.shell.ui_scale)
+                            .color(palette.fg_muted.to_egui()),
+                    );
+                });
+            });
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(6.0);
             ui.heading("品牌理念與精神哲學");
             ui.add_space(6.0);
             ui.label(
@@ -3675,6 +3743,29 @@ impl RuhiStudioApp {
         ui.add_space(10.0);
 
         ui.group(|ui| {
+            egui::CollapsingHeader::new(
+                egui::RichText::new("📖 常用快捷鍵與功能速查")
+                    .size(14.0 * self.shell.ui_scale)
+                    .strong(),
+            )
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.add_space(4.0);
+                ui.label("• Caps Lock：中／歐切換（Ctrl + Caps Lock 往後／Shift + Caps Lock 往前切換語系模式）");
+                ui.label("• ↑（上方向鍵）：頭碼展開（二字以上高頻詞與剛送出之近期記憶詞彙／歐文縮寫拼寫救援）");
+                ui.label("• ↓（下方向鍵）：開啟選字候選或進行歐文原位變音符號切換");
+                ui.label("• Shift + ↓：跨輸入法查詢（反查同字於不同輸入法之編碼）");
+                ui.label("• Tab：智慧聯想／台灣地址 3+3 郵遞區號補全");
+                ui.label("• Shift + Tab：斷詞切換");
+                ui.label("• `（反引號）：自訂詞縮寫與 `` 文字範本觸發");
+                ui.label("• ~／~~：輔助輸入法與數字快打");
+                ui.label("• \\（反斜線）：轉義直出後續符號或字元");
+            });
+        });
+
+        ui.add_space(10.0);
+
+        ui.group(|ui| {
             ui.heading("系統狀態與全 Rust 原生架構資訊");
             ui.add_space(6.0);
             ui.label(
@@ -3691,7 +3782,7 @@ impl RuhiStudioApp {
             );
 
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("📁 開啟詞庫資料夾").clicked() && self.data_dir.is_dir() {
                     #[cfg(target_os = "windows")]
                     let _ = Command::new("explorer.exe").arg(&self.data_dir).spawn();
@@ -3703,6 +3794,25 @@ impl RuhiStudioApp {
                     let _ = Command::new("explorer.exe").arg(&self.root_dir).spawn();
                     #[cfg(not(target_os = "windows"))]
                     let _ = Command::new("xdg-open").arg(&self.root_dir).spawn();
+                }
+                if ui.button("📖 開啟完整使用者手冊").clicked() {
+                    let candidates = [
+                        Some(self.root_dir.join("docs").join("USER_MANUAL.md")),
+                        self.root_dir
+                            .parent()
+                            .map(|p| p.join("docs").join("USER_MANUAL.md")),
+                    ];
+                    if let Some(manual_path) =
+                        candidates.into_iter().flatten().find(|p| p.is_file())
+                    {
+                        let _ = ruhi_settings::http_client::open_url_or_path(
+                            &manual_path.to_string_lossy(),
+                        );
+                    } else {
+                        self.shell
+                            .toasts
+                            .info("找不到 docs/USER_MANUAL.md，請確認文件目錄是否完整");
+                    }
                 }
             });
         });
@@ -4049,6 +4159,22 @@ impl eframe::App for RuhiStudioApp {
             .show(ctx, |ui| {
                 ui.add_space(8.0);
                 let scale = self.shell.ui_scale;
+                let ruhi_icon_tex_id = self.ensure_ruhi_icon_texture(ui.ctx());
+                ui.horizontal(|ui| {
+                    if let Some(tex_id) = ruhi_icon_tex_id {
+                        let sz = 24.0 * scale;
+                        ui.add(egui::Image::from_texture((tex_id, egui::vec2(sz, sz))))
+                            .on_hover_text("如喜（RuhI）通用智慧型輸入法");
+                    }
+                    ui.label(
+                        egui::RichText::new("RuhI 如喜")
+                            .size(16.0 * scale)
+                            .strong(),
+                    );
+                });
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add_space(4.0);
                 for &cat in StudioCategory::ROOT_CATEGORIES {
 
                     if cat == StudioCategory::Appearance {
@@ -4470,11 +4596,20 @@ fn main() {
     let lang_opt = if lang_arg.is_empty() { None } else { Some(lang_arg) };
     let app = RuhiStudioApp::new_with_lang(initial_cat, lang_opt);
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("RuhI（如喜）輸入法 — 現代化偏好設定中心")
+        .with_inner_size([980.0, 680.0])
+        .with_min_inner_size([720.0, 520.0]);
+    if let Some((w, h, rgba)) = RuhiStudioApp::decode_ruhi_icon_rgba(false) {
+        viewport = viewport.with_icon(std::sync::Arc::new(egui::IconData {
+            rgba,
+            width: w as u32,
+            height: h as u32,
+        }));
+    }
+
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("RuhI（如喜）輸入法 — 現代化偏好設定中心")
-            .with_inner_size([980.0, 680.0])
-            .with_min_inner_size([720.0, 520.0]),
+        viewport,
         ..Default::default()
     };
 
@@ -4520,5 +4655,28 @@ mod studio_logo_tests {
         assert_eq!(has_color(&light, [0xE8, 0xEE, 0xF8]), 0);
         assert!(has_color(&dark, [0xE8, 0xEE, 0xF8]) > 1500);
         assert_eq!(has_color(&dark, [0x2F, 0x31, 0x8B]), 0);
+    }
+
+    #[test]
+    fn test_settings_ruhi_icon_rle1_decodes_brand_orange() {
+        let (sw, sh, straight) =
+            RuhiStudioApp::decode_ruhi_icon_rgba(false).expect("straight ruhi icon");
+        let (pw, ph, premul) =
+            RuhiStudioApp::decode_ruhi_icon_rgba(true).expect("premultiplied ruhi icon");
+        assert_eq!((sw, sh), (128, 128));
+        assert_eq!((pw, ph), (128, 128));
+        assert_eq!(straight.len(), 128 * 128 * 4);
+        assert_eq!(premul.len(), 128 * 128 * 4);
+
+        assert!(has_color(&premul, [0xEA, 0x5B, 0x24]) > 100);
+        let straight_orange_count = straight
+            .chunks_exact(4)
+            .filter(|px| px[3] >= 200 && px[0] == 0xEA && px[1] == 0x5B && px[2] == 0x24)
+            .count();
+        assert!(straight_orange_count > 100);
+        assert!(straight
+            .chunks_exact(4)
+            .filter(|px| px[3] == 0)
+            .all(|px| px == [0, 0, 0, 0]));
     }
 }

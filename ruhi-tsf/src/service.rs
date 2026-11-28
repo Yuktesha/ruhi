@@ -8896,9 +8896,29 @@ impl RuhiTextService_Impl {
                     kb_mode.to_lowercase().as_str(),
                     "english" | "en" | "latin" | "western" | "euro" | "sanskrit"
                 );
+            let is_shape_code_mode = matches!(
+                kb_mode.as_str(),
+                "cangjie" | "array30" | "ar30" | "longkan" | "lk"
+            );
+            let is_std_bpm_mode = matches!(kb_mode.as_str(), "standard" | "daikien");
+            let word_len = word.chars().count();
             let high_conf_en = is_western_mode || engine.western.has_high_confidence_rescue(&word);
+            let allow_headcode_primary = if is_shape_code_mode {
+                word_len >= 3 && !high_conf_en
+            } else if is_western_mode {
+                false
+            } else if is_std_bpm_mode {
+                word_len >= 2
+                    && ruhi::lexicon::LexiconEntry::convert_keys_to_bpm_headcode(&word, &kb_mode).is_some()
+            } else if word_len >= 3 {
+                !engine.western.has_high_confidence_rescue(&word)
+            } else if word_len == 2 {
+                !engine.western.has_explicit_up_arrow_rescue(&word)
+            } else {
+                false
+            };
             let mut cands = Vec::new();
-            if word.chars().count() >= 3 && !high_conf_en {
+            if allow_headcode_primary {
                 if kb_mode == "cangjie" {
                     cands.extend(engine.cangjie.table.lookup_phrase_headcode(&word, &engine.lexicon));
                 } else if matches!(kb_mode.as_str(), "array30" | "ar30") {
@@ -8932,7 +8952,12 @@ impl RuhiTextService_Impl {
                         cands.push(w);
                     }
                 }
-                if word.chars().count() >= 3 {
+                let allow_extra_hc = if is_shape_code_mode {
+                    word_len >= 3
+                } else {
+                    !is_western_mode && word_len >= 2
+                };
+                if allow_extra_hc {
                     let extra_hc = if kb_mode == "cangjie" {
                         engine.cangjie.table.lookup_phrase_headcode(&word, &engine.lexicon)
                     } else if matches!(kb_mode.as_str(), "array30" | "ar30") {
@@ -8974,7 +8999,32 @@ impl RuhiTextService_Impl {
                 } else {
                     None
                 };
-                if clean_ascii.chars().count() >= 3 && !engine.western.has_high_confidence_rescue(&clean_ascii) {
+                let clean_len = clean_ascii.chars().count();
+                let is_shape_code_mode = matches!(
+                    kb_mode.as_str(),
+                    "cangjie" | "array30" | "ar30" | "longkan" | "lk"
+                );
+                let is_std_bpm_mode = matches!(kb_mode.as_str(), "standard" | "daikien");
+                let is_western_mode = engine.is_latin_mode
+                    || matches!(
+                        kb_mode.to_lowercase().as_str(),
+                        "english" | "en" | "latin" | "western" | "euro" | "sanskrit"
+                    );
+                let can_try_hc = if is_shape_code_mode {
+                    clean_len >= 3 && !engine.western.has_high_confidence_rescue(&clean_ascii)
+                } else if is_western_mode {
+                    false
+                } else if is_std_bpm_mode {
+                    clean_len >= 2
+                        && ruhi::lexicon::LexiconEntry::convert_keys_to_bpm_headcode(&clean_ascii, &kb_mode).is_some()
+                } else if clean_len >= 3 {
+                    !engine.western.has_high_confidence_rescue(&clean_ascii)
+                } else if clean_len == 2 {
+                    !engine.western.has_explicit_up_arrow_rescue(&clean_ascii)
+                } else {
+                    false
+                };
+                if can_try_hc {
                     let mut hc_cands = if kb_mode == "cangjie" {
                         engine.cangjie.table.lookup_phrase_headcode(&clean_ascii, &engine.lexicon)
                     } else if matches!(kb_mode.as_str(), "array30" | "ar30") {
@@ -11837,5 +11887,71 @@ mod tests {
 
         drop(svc2);
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_two_char_headcode_and_recent_memory_in_tsf_up_arrow() {
+        use ruhi::lexicon::LexiconEntry;
+
+        // 1. 許氏模式 2 碼頭碼展開（nh -> 你好, tb -> 台北）與歐文縮寫 ok 保護
+        let svc_hsu = make_p1_t4_test_svc("hsu");
+        {
+            let mut eng = svc_hsu.engine.lock().unwrap();
+            eng.lexicon.add_entry(LexiconEntry::new("你好", "ㄋㄧˇ ㄏㄠˇ", 900, "core", ""));
+            eng.lexicon.add_entry(LexiconEntry::new("台北", "ㄊㄞˊ ㄅㄟˇ", 900, "core", ""));
+        }
+        let (_ti_tb, tr_tb, cands_tb) = svc_hsu.detect_up_arrow_target_and_cands("tb", 2);
+        assert_eq!(tr_tb, (0, 2));
+        assert!(
+            cands_tb.contains(&"台北".to_string()),
+            "TSF 許氏 `tb` 按 ↑ 應包含「台北」，實際：{:?}",
+            cands_tb
+        );
+
+        let (_ti_nh, tr_nh, cands_nh) = svc_hsu.detect_up_arrow_target_and_cands("nh", 2);
+        assert_eq!(tr_nh, (0, 2));
+        assert!(
+            cands_nh.contains(&"你好".to_string()),
+            "TSF 許氏 `nh` 按 ↑ 應包含「你好」，實際：{:?}",
+            cands_nh
+        );
+
+        let (_ti_ok, _tr_ok, cands_ok) = svc_hsu.detect_up_arrow_target_and_cands("ok", 2);
+        assert!(
+            cands_ok.contains(&"好的".to_string()) || cands_ok.iter().any(|c| c.eq_ignore_ascii_case("ok")),
+            "TSF 許氏 `ok` 按 ↑ 應走歐文救援，實際：{:?}",
+            cands_ok
+        );
+
+        // 2. 標準大千模式（經由 last_raw_ascii 跨軌查詢 w1 -> 台北）與近期記憶置頂
+        let svc_std = make_p1_t4_test_svc("standard");
+        {
+            let mut eng = svc_std.engine.lock().unwrap();
+            eng.lexicon.add_entry(LexiconEntry::new("台北", "ㄊㄞˊ ㄅㄟˇ", 900, "core", ""));
+            eng.lexicon.add_entry(LexiconEntry::new("太棒", "ㄊㄞˋ ㄅㄤˋ", 1200, "core", ""));
+            eng.record_committed("台北");
+        }
+        *svc_std.last_raw_ascii.lock().unwrap() = Some((0, 1, "w1".to_string()));
+        let (_ti_std, tr_std, cands_std) = svc_std.detect_up_arrow_target_and_cands("ㄊ", 1);
+        assert_eq!(tr_std, (0, 1));
+        assert_eq!(
+            cands_std.first().map(String::as_str),
+            Some("台北"),
+            "TSF 標準大千剛送出「台北」後 w1 按 ↑ 應置頂「台北」，實際：{:?}",
+            cands_std
+        );
+
+        // 3. 倉頡形碼維持 >= 3 碼不展開 2 碼
+        let svc_cj = make_p1_t4_test_svc("cangjie");
+        {
+            let mut eng = svc_cj.engine.lock().unwrap();
+            eng.lexicon.add_entry(LexiconEntry::new("台北", "ㄊㄞˊ ㄅㄟˇ", 900, "core", ""));
+        }
+        let (_ti_cj, _tr_cj, cands_cj) = svc_cj.detect_up_arrow_target_and_cands("tb", 2);
+        assert!(
+            !cands_cj.contains(&"台北".to_string()),
+            "TSF 倉頡形碼 2 碼不得展開注音頭碼詞，實際：{:?}",
+            cands_cj
+        );
     }
 }

@@ -6,6 +6,7 @@ enum class SoftPanelMode {
   NUMPAD,
   EDIT,
   CLIPBOARD,
+  EMOJI,
 }
 
 enum class SoftKeyActionKind {
@@ -17,6 +18,7 @@ enum class SoftKeyActionKind {
   SWITCH_TO_NUMPAD,
   SWITCH_TO_EDIT,
   SWITCH_TO_CLIPBOARD,
+  SWITCH_TO_EMOJI,
   SHIFT,
   BACKSPACE,
   ENTER,
@@ -146,7 +148,7 @@ object SoftKeyboardMetricsCalculator {
         daikienFontSp = 21f,
         normalKeyFontSp = 18.5f,
         largeKeyFontSp = 23f,
-        utilityFontSp = 12f,
+        utilityFontSp = 11.5f,
         showKeyPreviewPopup = showKeyPreviewPopup,
         totalEstimatedHeightDp = totalEstimatedHeightDp,
       )
@@ -196,7 +198,7 @@ object SoftKeyboardMetricsCalculator {
       daikienFontSp = 15f,
       normalKeyFontSp = 14.5f,
       largeKeyFontSp = 17f,
-      utilityFontSp = 11f,
+      utilityFontSp = 10.5f,
       showKeyPreviewPopup = showKeyPreviewPopup,
       totalEstimatedHeightDp = totalEstimatedHeightDp,
     )
@@ -225,6 +227,12 @@ object SoftKeyboardLayouts {
         action = SoftKeyActionKind.SWITCH_TO_CLIPBOARD,
         weight = 1f,
         isAccent = activePanel == SoftPanelMode.CLIPBOARD,
+        isFunction = true,
+      ),
+      SoftKeySpec(
+        label = "↑頭碼",
+        action = SoftKeyActionKind.UP,
+        weight = 1f,
         isFunction = true,
       ),
       SoftKeySpec(
@@ -260,37 +268,43 @@ object SoftKeyboardLayouts {
       SoftKeySpec(
         label = "123",
         action = SoftKeyActionKind.SWITCH_TO_SYMBOLS,
-        weight = 1.3f,
+        weight = 1.2f,
+        isFunction = true,
+      ),
+      SoftKeySpec(
+        label = "😊",
+        action = SoftKeyActionKind.SWITCH_TO_EMOJI,
+        weight = 1.0f,
         isFunction = true,
       ),
       SoftKeySpec(
         label = "歐",
         action = SoftKeyActionKind.TOGGLE_MODE,
-        weight = 1.2f,
+        weight = 1.1f,
         isFunction = true,
       ),
       SoftKeySpec(
         label = "，",
         payload = "，",
         action = SoftKeyActionKind.DIRECT_TEXT,
-        weight = 1.0f,
+        weight = 0.95f,
       ),
       SoftKeySpec(
         label = "空白 / 一聲",
         payload = " ",
         action = SoftKeyActionKind.ENGINE_KEY,
-        weight = 3.2f,
+        weight = 2.6f,
       ),
       SoftKeySpec(
         label = "。",
         payload = "。",
         action = SoftKeyActionKind.DIRECT_TEXT,
-        weight = 1.0f,
+        weight = 0.95f,
       ),
       SoftKeySpec(
         label = "↵",
         action = SoftKeyActionKind.ENTER,
-        weight = 1.6f,
+        weight = 1.5f,
         isAccent = true,
         isFunction = true,
       ),
@@ -364,44 +378,50 @@ object SoftKeyboardLayouts {
         SoftKeySpec(
           label = "123",
           action = SoftKeyActionKind.SWITCH_TO_SYMBOLS,
-          weight = 1.3f,
+          weight = 1.15f,
+          isFunction = true,
+        ),
+        SoftKeySpec(
+          label = "😊",
+          action = SoftKeyActionKind.SWITCH_TO_EMOJI,
+          weight = 1.0f,
           isFunction = true,
         ),
         SoftKeySpec(
           label = "歐",
           action = SoftKeyActionKind.TOGGLE_MODE,
-          weight = 1.2f,
+          weight = 1.1f,
           isFunction = true,
         ),
         SoftKeySpec(
           label = "，",
           payload = "，",
           action = SoftKeyActionKind.DIRECT_TEXT,
-          weight = 1.0f,
+          weight = 0.95f,
         ),
         SoftKeySpec(
           label = "空白 / 一聲",
           payload = " ",
           action = SoftKeyActionKind.ENGINE_KEY,
-          weight = 3.2f,
+          weight = 2.5f,
         ),
         SoftKeySpec(
           label = "。",
           payload = "。",
           action = SoftKeyActionKind.DIRECT_TEXT,
-          weight = 1.0f,
+          weight = 0.95f,
         ),
         SoftKeySpec(
           label = "⌫",
           action = SoftKeyActionKind.BACKSPACE,
-          weight = 1.3f,
+          weight = 1.25f,
           isFunction = true,
           isRepeatable = true,
         ),
         SoftKeySpec(
           label = "↵",
           action = SoftKeyActionKind.ENTER,
-          weight = 1.5f,
+          weight = 1.4f,
           isAccent = true,
           isFunction = true,
         ),
@@ -597,9 +617,9 @@ object SoftKeyboardLayouts {
           weight = 0.9f,
         ),
         SoftKeySpec(
-          label = "↓",
-          action = SoftKeyActionKind.DOWN,
-          weight = 0.9f,
+          label = "😊",
+          action = SoftKeyActionKind.SWITCH_TO_EMOJI,
+          weight = 1.0f,
           isFunction = true,
         ),
         SoftKeySpec(
@@ -655,32 +675,38 @@ object SoftKeyboardLayouts {
           label = if (page2) "123" else "更多",
           payload = if (page2) "1" else "2",
           action = SoftKeyActionKind.SWITCH_TO_SYMBOLS,
-          weight = 1.3f,
+          weight = 1.25f,
           isFunction = true,
         ),
         SoftKeySpec(
           label = "返回",
           action = SoftKeyActionKind.SWITCH_TO_ALPHA,
-          weight = 1.3f,
+          weight = 1.25f,
+          isFunction = true,
+        ),
+        SoftKeySpec(
+          label = "😊",
+          action = SoftKeyActionKind.SWITCH_TO_EMOJI,
+          weight = 1.0f,
           isFunction = true,
         ),
         SoftKeySpec(
           label = ",",
           payload = ",",
           action = SoftKeyActionKind.DIRECT_TEXT,
-          weight = 1.0f,
+          weight = 0.95f,
         ),
         SoftKeySpec(
           label = "空白",
           payload = " ",
           action = SoftKeyActionKind.ENGINE_KEY,
-          weight = 2.8f,
+          weight = 2.2f,
         ),
         SoftKeySpec(
           label = ".",
           payload = ".",
           action = SoftKeyActionKind.DIRECT_TEXT,
-          weight = 1.0f,
+          weight = 0.95f,
         ),
         SoftKeySpec(
           label = "↵",
@@ -923,6 +949,7 @@ object SoftKeyboardLayouts {
       SoftPanelMode.NUMPAD -> buildNumpadGrid()
       SoftPanelMode.EDIT -> buildEditGrid(selectionActive)
       SoftPanelMode.SYMBOLS -> buildSymbolsGrid(symbolPage, SoftPanelMode.SYMBOLS)
+      SoftPanelMode.EMOJI,
       SoftPanelMode.CLIPBOARD,
       SoftPanelMode.ALPHA ->
         when (layoutId) {

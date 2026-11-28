@@ -484,6 +484,8 @@ pub struct LexiconManager {
 }
 
 impl LexiconManager {
+    pub const MIN_TWO_CHAR_HEADCODE_WEIGHT: u32 = 350;
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -736,7 +738,7 @@ impl LexiconManager {
         }
 
         // 同步登記至 headcode_index，供 ↑/lookup_multi_char_headcode 擴展
-        if char_count >= 3 {
+        if char_count >= 2 {
             if !bpm_hc.is_empty() {
                 let list = self.headcode_index.entry(bpm_hc).or_default();
                 if !list.contains(&idx) {
@@ -1491,6 +1493,17 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
                     }
                 }
                 self.register_user_entry_indices(existing_idx);
+            } else if char_count == 2
+                && self.entries[existing_idx].weight >= Self::MIN_TWO_CHAR_HEADCODE_WEIGHT
+                && self.entries[existing_idx].category != "moe_unattested2"
+            {
+                let bpm_hc = LexiconEntry::extract_bpm_headcode(&self.entries[existing_idx].bopomofo);
+                if bpm_hc.chars().count() == char_count {
+                    let list = self.headcode_index.entry(bpm_hc).or_default();
+                    if !list.contains(&existing_idx) {
+                        list.push(existing_idx);
+                    }
+                }
             }
             bump_lexicon_mutation_epoch();
             return;
@@ -1543,12 +1556,21 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
         }
         self.notone_index.entry(notone).or_default().push(idx);
         if !headcode.is_empty() {
-            self.headcode_index.entry(headcode).or_default().push(idx);
+            let list = self.headcode_index.entry(headcode).or_default();
+            if !list.contains(&idx) {
+                list.push(idx);
+            }
         }
-        if char_count >= 3 {
+        if char_count >= 3
+            || (char_count == 2
+                && (entry.weight >= Self::MIN_TWO_CHAR_HEADCODE_WEIGHT || entry.category == "user"))
+        {
             let bpm_hc = LexiconEntry::extract_bpm_headcode(&entry.bopomofo);
-            if bpm_hc.chars().count() >= 3 {
-                self.headcode_index.entry(bpm_hc).or_default().push(idx);
+            if bpm_hc.chars().count() == char_count {
+                let list = self.headcode_index.entry(bpm_hc).or_default();
+                if !list.contains(&idx) {
+                    list.push(idx);
+                }
             }
         }
 
@@ -1639,8 +1661,67 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
         Vec::new()
     }
 
-    /// 3 字詞以上（`>= 3`）多模式注音頭碼智慧查詢（支援許氏雙拼、標準大千、倚天 26 鍵及直接注音符號序列）
-    /// 嚴格過濾 2 字以下詞彙，防止頭碼碰撞污染日常雙字／單字輸入，並結合前驅詞轉移權重排序
+    /// 擷取詞彙之注音首碼與許氏首碼 `(bpm_hc, hsu_hc)`；若詞庫無該詞且為 2..=6 字純漢字，逐字取最高權重讀音串接
+    pub fn extract_word_headcodes(&self, word: &str) -> Option<(String, String)> {
+        let trimmed = word.trim();
+        let char_count = trimmed.chars().count();
+        if char_count == 0 {
+            return None;
+        }
+        if let Some(indices) = self.word_index.get(trimmed) {
+            if let Some(best) = indices
+                .iter()
+                .filter_map(|&idx| self.entries.get(idx))
+                .filter(|e| e.note != "ephemeral_given_name")
+                .max_by_key(|e| e.weight)
+                .or_else(|| indices.iter().filter_map(|&idx| self.entries.get(idx)).max_by_key(|e| e.weight))
+            {
+                let bpm_hc = LexiconEntry::extract_bpm_headcode(&best.bopomofo);
+                let hsu_hc = LexiconEntry::extract_headcode(&best.bopomofo);
+                if !bpm_hc.is_empty() || !hsu_hc.is_empty() {
+                    return Some((bpm_hc, hsu_hc));
+                }
+            }
+        }
+        let is_pure_cjk = (2..=6).contains(&char_count)
+            && trimmed.chars().all(|c| {
+                matches!(
+                    c,
+                    '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}'
+                )
+            });
+        if !is_pure_cjk {
+            return None;
+        }
+        let mut bpm_hc = String::new();
+        let mut hsu_hc = String::new();
+        for ch in trimmed.chars() {
+            let mut key_buf = [0u8; 4];
+            let ch_str = ch.encode_utf8(&mut key_buf);
+            let indices = self.word_index.get(ch_str)?;
+            let best = indices
+                .iter()
+                .filter_map(|&idx| self.entries.get(idx))
+                .max_by_key(|e| e.weight)?;
+            let b = LexiconEntry::extract_bpm_headcode(&best.bopomofo);
+            let h = LexiconEntry::extract_headcode(&best.bopomofo);
+            let Some(bc) = b.chars().next() else {
+                return None;
+            };
+            bpm_hc.push(bc);
+            if let Some(hc) = h.chars().next() {
+                hsu_hc.push(hc);
+            }
+        }
+        if bpm_hc.chars().count() == char_count && (!bpm_hc.is_empty() || !hsu_hc.is_empty()) {
+            Some((bpm_hc, hsu_hc))
+        } else {
+            None
+        }
+    }
+
+    /// 2 字詞以上（`>= 2`）多模式注音頭碼智慧查詢（支援許氏雙拼、標準大千、倚天 26 鍵及直接注音符號序列）
+    /// 結合即時近期記憶 (`recent_words`)、靜態／個人詞庫權重（2 字詞需 >= MIN_TWO_CHAR_HEADCODE_WEIGHT 或 user）、前驅詞轉移權重與異體偏好排序
     pub fn lookup_multi_char_headcode(
         &self,
         query: &str,
@@ -1650,14 +1731,14 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
     ) -> Vec<String> {
         let trimmed: String = query.chars().filter(|c| !c.is_whitespace()).collect();
         let query_len = trimmed.chars().count();
-        if query_len < 3 {
+        if query_len < 2 {
             return Vec::new();
         }
 
         // 建立候選查詢鍵集合：
         // 1. 若輸入本身為注音符號序列（如「ㄓㄒㄉㄌ」、「ㄊㄅㄔㄓ」、「ㄉㄖㄓ」），直接查詢注音首碼與對應許氏首碼
-        // 2. 若為標準大千／倚天 26 鍵之按鍵序列（如 "5v2x"、"w1t5"、"jxdl"），優先轉為注音首碼查詢，再輔以許氏首碼
-        // 3. 若為許氏雙拼按鍵序列（如 "jcdl"、"tbcj"、"llxf"、"ecln"、"drj"），直接查詢許氏首碼
+        // 2. 若為標準大千／倚天 26 鍵之按鍵序列，轉為注音首碼查詢，且不將原始大千/倚天 ASCII 混入許氏鍵（避免碰撞雜訊）
+        // 3. 若為許氏雙拼按鍵序列（或未能轉為大千/倚天注音首碼時），直接查詢許氏首碼
         let mut search_keys: Vec<String> = Vec::new();
         if trimmed.chars().all(|c| ('\u{3105}'..='\u{3129}').contains(&c)) {
             search_keys.push(trimmed.clone());
@@ -1667,12 +1748,15 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
                 search_keys.push(hsu_hc);
             }
         } else {
+            let is_bpm_layout = matches!(keyboard_mode, "standard" | "daikien" | "et26" | "eten26");
+            let mut converted_bpm = false;
             if let Some(bpm_hc) = LexiconEntry::convert_keys_to_bpm_headcode(&trimmed, keyboard_mode) {
                 if bpm_hc.chars().count() == query_len {
                     search_keys.push(bpm_hc);
+                    converted_bpm = true;
                 }
             }
-            if trimmed.chars().all(|c| c.is_ascii_alphabetic()) {
+            if (!is_bpm_layout || !converted_bpm) && trimmed.chars().all(|c| c.is_ascii_alphabetic()) {
                 let lower = trimmed.to_ascii_lowercase();
                 if !search_keys.contains(&lower) {
                     search_keys.push(lower);
@@ -1688,13 +1772,44 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
         let mut scored: Vec<(String, f64)> = Vec::new();
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
 
+        // 第一層：近期動態記憶置頂
+        if let Some(ref trans) = transitions {
+            let now_secs = crate::router::cache_lm::current_unix_secs();
+            let recent_hits = crate::router::cache_lm::lookup_recent_headcodes_for_key(
+                trans.cache_lm_key(),
+                &search_keys,
+                query_len,
+                now_secs,
+            );
+            for (w, score) in recent_hits {
+                if seen.insert(w.clone()) {
+                    scored.push((w, score));
+                }
+            }
+        }
+
+        let variant_snap = transitions
+            .as_ref()
+            .and_then(|t| crate::router::variant_prefs::snapshot_if_active(t.cache_lm_key()));
+
+        // 第二層：靜態與自訂詞庫
         for key in &search_keys {
             if let Some(indices) = self.headcode_index.get(key) {
                 for &idx in indices {
                     let entry = &self.entries[idx];
                     let w_len = entry.word.chars().count();
-                    if w_len < 3 || w_len != query_len {
+                    if w_len < 2 || w_len != query_len {
                         continue;
+                    }
+                    if w_len == 2 {
+                        if entry.category == "moe_unattested2" {
+                            continue;
+                        }
+                        if entry.weight < Self::MIN_TWO_CHAR_HEADCODE_WEIGHT
+                            && entry.category != "user"
+                        {
+                            continue;
+                        }
                     }
                     if seen.insert(entry.word.clone()) {
                         let mut score = entry.weight as f64;
@@ -1703,13 +1818,16 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
                                 score += trans.calculate_transition_bonus(prev_w, "", &entry.word, "") * 15.0;
                             }
                         }
+                        if let Some(ref vsnap) = variant_snap {
+                            score += vsnap.score_word(&entry.word) * 20.0;
+                        }
                         scored.push((entry.word.clone(), score));
                     }
                 }
             }
         }
 
-        // 若精確字數（例如 3 碼查 3 字詞）結果較少，允許補充 4~5 字專有名詞之前綴匹配
+        // 第三層：若精確字數（例如 3 碼查 3 字詞）結果較少，允許補充 4~5 字專有名詞之前綴匹配
         if scored.len() < 5 && query_len >= 3 {
             for (hc_key, indices) in &self.headcode_index {
                 let hc_len = hc_key.chars().count();

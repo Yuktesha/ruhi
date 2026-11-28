@@ -2486,6 +2486,45 @@ impl WesternEngine {
         self.lexicon.contains(&t_lower)
     }
 
+    /// 判斷原始 ASCII 按鍵序列在明確按 `↑`（特別是 2 碼頭碼展開時）是否具備顯式歐文跨軌救援價值
+    /// （排除一般英文詞庫查詢，避免 `we`/`in`/`to` 等雙字母常見字阻斷注音二字詞頭碼展開）
+    pub fn has_explicit_up_arrow_rescue(&self, raw_ascii: &str) -> bool {
+        let t_lower = raw_ascii.trim().to_lowercase();
+        if t_lower.len() < 2 {
+            return false;
+        }
+        if Self::ABBREV_EXPANSIONS.iter().any(|&(k, _)| k == t_lower) {
+            return true;
+        }
+        if Self::MULTILINGUAL_EU_GREETINGS.iter().any(|&(k, _)| k == t_lower) {
+            return true;
+        }
+        if Self::CHINESE_SEMANTIC_BRIDGE.iter().any(|&(k, _)| k == t_lower) {
+            return true;
+        }
+        if Self::CONTRACTION_RESCUE.iter().any(|&(k, _)| k == t_lower) {
+            return true;
+        }
+        if Self::COMMON_MISSPELLINGS.iter().any(|&(k, _)| k == t_lower) {
+            return true;
+        }
+        if Self::LOANWORD_DIACRITICS.iter().any(|&(k, _)| k == t_lower) {
+            return true;
+        }
+        if self.is_language_enabled("sa_am") {
+            if sanskrit_am::AM_ABBREV_AND_HEADCODES.binary_search_by_key(&t_lower.as_str(), |&(k, _)| k).is_ok() {
+                return true;
+            }
+            if sanskrit_am::AM_PHRASE_EXPANSIONS.binary_search_by_key(&t_lower.as_str(), |&(k, _)| k).is_ok() {
+                return true;
+            }
+            if sanskrit_am::AM_SANSKRIT_LEXICON.binary_search_by_key(&t_lower.as_str(), |&(k, _)| k).is_ok() {
+                return true;
+            }
+        }
+        false
+    }
+
     /// 歐語多語系（英／法／西／德）語法同音異形詞與單音節重音變音詞之雙向語境消歧排序
     /// 同時保留原始輸入的大小寫形態（LowerCase / TitleCase / UPPERCASE）
     pub fn lookup_contextual_confusables(

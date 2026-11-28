@@ -34,6 +34,8 @@ const BIGRAM_NEG_CAP: f64 = -6.0;
 const EDGE_TOTAL_CLAMP: f64 = 18.0;
 const SENTENCE_TOTAL_CLAMP: f64 = 32.0;
 const MAX_ENTRIES_PER_TABLE: usize = 2048;
+const MAX_RECENT_WORDS: usize = 256;
+const RECENT_WORD_HALF_LIFE_SECS: f64 = 7.0 * 86_400.0;
 const PRUNE_MIN_ABS_STRENGTH: f64 = 0.25;
 const RELOAD_THROTTLE_SECS: u64 = 2;
 const COMPETITIVE_RIGHT_MIN_WEIGHT: u32 = 100;
@@ -45,12 +47,21 @@ pub struct CacheEntry {
     pub hits: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentWordEntry {
+    pub bpm_hc: String,
+    pub hsu_hc: String,
+    pub last_ts: u64,
+    pub hits: u32,
+}
+
 #[derive(Debug, Clone, Default)]
 struct CacheLmTables {
     trigrams: HashMap<(String, String, String), CacheEntry>,
     left_bigrams: HashMap<(String, String), CacheEntry>,
     right_bigrams: HashMap<(String, String), CacheEntry>,
     known_words: HashSet<String>,
+    recent_words: HashMap<String, RecentWordEntry>,
 }
 
 #[derive(Debug, Clone)]
@@ -119,6 +130,21 @@ pub fn is_valid_cjk_word(s: &str) -> bool {
         }
     }
     cnt >= 1
+}
+
+#[inline]
+pub fn is_valid_recent_cjk_word(s: &str) -> bool {
+    let mut cnt = 0usize;
+    for c in s.chars() {
+        if !is_cjk_char(c) {
+            return false;
+        }
+        cnt += 1;
+        if cnt > 6 {
+            return false;
+        }
+    }
+    cnt >= 2
 }
 
 /// 計算帶時間指數衰減之目前強化／懲罰分值
@@ -196,6 +222,30 @@ impl ContextualCacheLm {
         }
         for (w, _) in self.tables.right_bigrams.keys() {
             self.tables.known_words.insert(w.clone());
+        }
+        if self.tables.recent_words.len() > MAX_RECENT_WORDS {
+            let mut ranked: Vec<(String, f64, u64)> = self
+                .tables
+                .recent_words
+                .iter()
+                .map(|(w, e)| {
+                    let dt = now_secs.saturating_sub(e.last_ts) as f64;
+                    let score = (1.0 + (e.hits.min(20) as f64) * 0.05)
+                        * 0.5_f64.powf(dt / RECENT_WORD_HALF_LIFE_SECS);
+                    (w.clone(), score, e.last_ts)
+                })
+                .collect();
+            ranked.sort_by(|a, b| {
+                b.1.partial_cmp(&a.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| b.2.cmp(&a.2))
+            });
+            ranked.truncate(MAX_RECENT_WORDS);
+            let keep: HashMap<String, RecentWordEntry> = ranked
+                .into_iter()
+                .filter_map(|(w, _, _)| self.tables.recent_words.get(&w).cloned().map(|e| (w, e)))
+                .collect();
+            self.tables.recent_words = keep;
         }
         self.snapshot = Arc::new(self.tables.clone());
     }
@@ -400,6 +450,28 @@ impl ContextualCacheLm {
             let left = parts[1];
             let word = parts[2];
             let right = parts[3];
+            if kind == "W" {
+                let bpm_hc = left;
+                let hsu_hc = right;
+                let Ok(last_ts) = parts[5].parse::<u64>() else {
+                    continue;
+                };
+                let Ok(hits) = parts[6].parse::<u32>() else {
+                    continue;
+                };
+                if is_valid_recent_cjk_word(word) && (!bpm_hc.is_empty() || !hsu_hc.is_empty()) {
+                    self.tables.recent_words.insert(
+                        word.to_string(),
+                        RecentWordEntry {
+                            bpm_hc: bpm_hc.to_string(),
+                            hsu_hc: hsu_hc.to_string(),
+                            last_ts,
+                            hits,
+                        },
+                    );
+                }
+                continue;
+            }
             let Ok(strength) = parts[4].parse::<f32>() else {
                 continue;
             };
@@ -488,6 +560,15 @@ impl ContextualCacheLm {
             buf.push_str(&format!(
                 "R\t\t{}\t{}\t{:.4}\t{}\t{}\n",
                 w, r, e.strength, e.last_ts, e.hits
+            ));
+        }
+
+        let mut w_rows: Vec<_> = self.tables.recent_words.iter().collect();
+        w_rows.sort_by(|a, b| a.0.cmp(b.0));
+        for (w, e) in w_rows {
+            buf.push_str(&format!(
+                "W\t{}\t{}\t{}\t1.0000\t{}\t{}\n",
+                e.bpm_hc, w, e.hsu_hc, e.last_ts, e.hits
             ));
         }
 
@@ -765,6 +846,124 @@ pub fn snapshot_if_non_empty(key: usize) -> Option<CacheLmSnapshot> {
     None
 }
 
+pub fn record_recent_words_for_key(
+    key: usize,
+    items: &[(String, String, String)],
+    now_secs: u64,
+) {
+    if items.is_empty() {
+        return;
+    }
+    if let Ok(mut map) = store().write() {
+        let lm = map.entry(key).or_default();
+        let mut mutated = false;
+        for (word, bpm_hc, hsu_hc) in items {
+            if !is_valid_recent_cjk_word(word) || (bpm_hc.is_empty() && hsu_hc.is_empty()) {
+                continue;
+            }
+            if let Some(old) = lm.tables.recent_words.get_mut(word) {
+                old.last_ts = now_secs.max(old.last_ts);
+                old.hits = old.hits.saturating_add(1);
+                if old.bpm_hc.is_empty() && !bpm_hc.is_empty() {
+                    old.bpm_hc = bpm_hc.clone();
+                }
+                if old.hsu_hc.is_empty() && !hsu_hc.is_empty() {
+                    old.hsu_hc = hsu_hc.clone();
+                }
+            } else {
+                lm.tables.recent_words.insert(
+                    word.clone(),
+                    RecentWordEntry {
+                        bpm_hc: bpm_hc.clone(),
+                        hsu_hc: hsu_hc.clone(),
+                        last_ts: now_secs,
+                        hits: 1,
+                    },
+                );
+            }
+            mutated = true;
+        }
+        if mutated {
+            lm.dirty = true;
+            lm.rebuild_known_words_and_snapshot(now_secs);
+        }
+    }
+}
+
+fn collect_recent_headcode_matches(
+    recent_words: &HashMap<String, RecentWordEntry>,
+    search_keys: &[String],
+    query_len: usize,
+    now_secs: u64,
+) -> Vec<(String, f64)> {
+    let mut hits: Vec<(String, f64, u64)> = Vec::new();
+    for (w, e) in recent_words {
+        if w.chars().count() != query_len {
+            continue;
+        }
+        if !search_keys
+            .iter()
+            .any(|k| k == &e.bpm_hc || k == &e.hsu_hc)
+        {
+            continue;
+        }
+        let dt = now_secs.saturating_sub(e.last_ts) as f64;
+        let decay = 0.5_f64.powf(dt / RECENT_WORD_HALF_LIFE_SECS);
+        let fresh_boost = if dt <= 600.0 { 2_000.0 } else { 0.0 };
+        let score = (10_000.0 + fresh_boost + (e.hits.min(20) as f64) * 50.0) * decay;
+        hits.push((w.clone(), score, e.last_ts));
+    }
+    hits.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    hits.into_iter().map(|(w, s, _)| (w, s)).collect()
+}
+
+pub fn lookup_recent_headcodes_for_key(
+    key: usize,
+    search_keys: &[String],
+    query_len: usize,
+    now_secs: u64,
+) -> Vec<(String, f64)> {
+    if search_keys.is_empty() || query_len < 2 {
+        return Vec::new();
+    }
+    let needs_reload = {
+        let Ok(map) = store().read() else {
+            return Vec::new();
+        };
+        let Some(entry) = map.get(&key) else {
+            return Vec::new();
+        };
+        if !entry.needs_reload_check() {
+            return collect_recent_headcode_matches(
+                &entry.tables.recent_words,
+                search_keys,
+                query_len,
+                now_secs,
+            );
+        }
+        true
+    };
+    if needs_reload {
+        if let Ok(mut map) = store().write() {
+            if let Some(entry) = map.get_mut(&key) {
+                entry.maybe_reload_if_newer();
+                return collect_recent_headcode_matches(
+                    &entry.tables.recent_words,
+                    search_keys,
+                    query_len,
+                    now_secs,
+                );
+            }
+        }
+    }
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -934,5 +1133,87 @@ mod tests {
         assert!(s_rej < -5.0, "rejected score should be negative, got {s_rej}");
         assert_eq!(s_unrel, 0.0, "unrelated context must stay 0.0");
         remove_key(key);
+    }
+
+    #[test]
+    fn test_recent_words_persistence_eviction_and_viterbi_isolation() {
+        let key_w = 0xDEAD_BEEF_0010usize;
+        let key_r = 0xDEAD_BEEF_0011usize;
+        remove_key(key_w);
+        remove_key(key_r);
+
+        let tmp = std::env::temp_dir().join(format!(
+            "ruhi_cache_lm_recent_words_{}.tsv",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&tmp);
+
+        let now = current_unix_secs().max(1_700_000_000);
+        bind_path_for_key(key_w, &tmp);
+
+        // 1. 寫入 260 筆近期詞，應淘汰至 MAX_RECENT_WORDS (256) 筆，且保留最新與高頻項目
+        let mut batch = Vec::new();
+        for idx in 0..260u64 {
+            let c1 = char::from_u32(0x4E00 + (idx % 30) as u32).unwrap();
+            let c2 = char::from_u32(0x4E30 + (idx / 30) as u32).unwrap();
+            let w = format!("{}{}", c1, c2);
+            batch.push((w, "ㄊㄅ".to_string(), "tb".to_string()));
+        }
+        for (i, item) in batch.into_iter().enumerate() {
+            record_recent_words_for_key(key_w, &[item], now + i as u64);
+        }
+        record_recent_words_for_key(
+            key_w,
+            &[("量子電腦".to_string(), "ㄌㄗㄉㄋ".to_string(), "lzdn".to_string())],
+            now + 500,
+        );
+        record_recent_words_for_key(
+            key_w,
+            &[("量子電腦".to_string(), "ㄌㄗㄉㄋ".to_string(), "lzdn".to_string())],
+            now + 510,
+        );
+
+        // 2. 絕不可進入 known_words（snapshot_if_non_empty 仍為 None 且不影響 score_sentence）
+        assert!(
+            snapshot_if_non_empty(key_w).is_none(),
+            "recent_words alone must not populate known_words or activate Viterbi CacheLmSnapshot"
+        );
+        {
+            let map = store().read().unwrap();
+            let lm = map.get(&key_w).unwrap();
+            assert_eq!(lm.tables.recent_words.len(), MAX_RECENT_WORDS);
+            assert!(!lm.tables.known_words.contains("量子電腦"));
+            let snap = CacheLmSnapshot {
+                tables: Arc::clone(&lm.snapshot),
+                now_secs: now + 510,
+            };
+            let nodes = vec![LatticeNode::new(0, 4, "量子電腦", 500, "ㄌㄧㄤˋ ㄗˇ ㄉㄧㄢˋ ㄋㄠˇ")];
+            assert_eq!(snap.score_sentence(&nodes, None), 0.0);
+        }
+
+        // 3. 持久化往返測試
+        flush_if_dirty_for_key(key_w);
+        assert!(tmp.exists());
+
+        bind_path_for_key(key_r, &tmp);
+        assert!(snapshot_if_non_empty(key_r).is_none());
+        let hits_bpm = lookup_recent_headcodes_for_key(
+            key_r,
+            &["ㄌㄗㄉㄋ".to_string()],
+            4,
+            now + 520,
+        );
+        assert_eq!(hits_bpm.first().map(|(w, _)| w.as_str()), Some("量子電腦"));
+        let hits_hsu = lookup_recent_headcodes_for_key(
+            key_r,
+            &["lzdn".to_string()],
+            4,
+            now + 520,
+        );
+        assert_eq!(hits_hsu.first().map(|(w, _)| w.as_str()), Some("量子電腦"));
+
+        remove_key(key_w);
+        remove_key(key_r);
+        let _ = fs::remove_file(&tmp);
     }
 }

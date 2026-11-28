@@ -1432,4 +1432,164 @@ mod tests {
         assert_eq!(bs.composed, "入，測試");
         assert_eq!(bs.cursor_pos, 0);
     }
+
+    #[test]
+    fn test_two_char_headcode_and_recent_memory_via_up_arrow() {
+        let _guard = lock_test_runtime();
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "ruhi_android_recent_hc_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        let mut sess = make_session();
+        isolate_session_user_dir(&mut sess, &tmp_dir);
+        let sw_std = sess.set_keyboard_mode("standard");
+        assert_eq!(sw_std.keyboard_mode, "standard");
+
+        // 1. 大千二字高頻詞頭碼：`s` `c`（ㄋㄏ）+ "Up" -> 「你好」
+        let _ = type_chars(&mut sess, "sc");
+        let up_nh = sess.process_key_str("Up");
+        assert!(up_nh.show_candidates);
+        assert!(
+            up_nh.candidates.contains(&"你好".to_string()),
+            "Android 大千 `sc` + Up 應包含「你好」，實際：{:?}",
+            up_nh.candidates
+        );
+        let nh_idx = up_nh.candidates.iter().position(|w| w == "你好").unwrap();
+        let sel_nh = sess.select_candidate(nh_idx);
+        assert_eq!(sel_nh.composed, "你好");
+        let _ = sess.reset();
+
+        // 2. 近期詞記憶：在 Mode C 輸入含「量子」（靜態權重 399 < 來自 612）與「人工智慧」（4 字詞）的句子後，
+        //    下一句用大千 2 碼 `xy`（ㄌㄗ）與 4 碼 `br5c`（ㄖㄍㄓㄏ）+ Up 應立刻置頂剛打過的詞
+        //    今(rup ) 天(wu0 ) 測(hk4) 試(g4) 量(xu;4) 子(y3) 人(bp6) 工(ej/ ) 智(54) 慧(cjo4)
+        let _ = type_chars(&mut sess, "rup wu0 hk4g4xu;4y3bp6ej/ 54cjo4");
+        let comma_snap = sess.insert_direct_text("，");
+        assert_eq!(comma_snap.action, "keep_punctuation_in_desk");
+        assert!(
+            comma_snap.composed.ends_with("量子人工智慧，"),
+            "先行輸入句應包含「量子人工智慧，」，實際：`{}`",
+            comma_snap.composed
+        );
+        // 2a. 近期 2 字詞：大千 `xy`（ㄌㄗ）+ "Up" -> 「量子」置頂（擊敗靜態高權重「來自」612）
+        let _ = type_chars(&mut sess, "xy");
+        let up_lz = sess.process_key_str("Up");
+        assert_eq!(
+            up_lz.candidates.first().map(String::as_str),
+            Some("量子"),
+            "剛輸入「量子」後下一句大千頭碼 `xy` + Up 應置頂「量子」，實際：{:?}",
+            up_lz.candidates
+        );
+        let sel_lz = sess.select_candidate(0);
+        assert!(
+            sel_lz.composed.ends_with("，量子"),
+            "選取後應保留前段「...，」並接續「量子」，實際：`{}`",
+            sel_lz.composed
+        );
+        let _ = sess.insert_direct_text("、");
+        // 2b. 近期 4 字詞：大千 `be5c`（ㄖㄍㄓㄏ）+ "Up" -> 「人工智慧」置頂
+        let _ = type_chars(&mut sess, "be5c");
+        let up_ai = sess.process_key_str("Up");
+        assert_eq!(
+            up_ai.candidates.first().map(String::as_str),
+            Some("人工智慧"),
+            "剛輸入「人工智慧」後大千頭碼 `be5c` + Up 應置頂「人工智慧」，實際：{:?}",
+            up_ai.candidates
+        );
+        let sel_ai = sess.select_candidate(0);
+        assert!(
+            sel_ai.composed.ends_with("，量子、人工智慧"),
+            "選取後應完整保留「...，量子、人工智慧」，實際：`{}`",
+            sel_ai.composed
+        );
+        let _ = sess.reset();
+
+        // 3. 句中頭碼不覆蓋前文：大千輸入「我明天去」後接 `w1`（ㄊㄅ）+ "Up" 選「台北」
+        let _ = type_chars(&mut sess, "ji3au/6wu0 fm4");
+        let _ = type_chars(&mut sess, "w1");
+        let up_tb = sess.process_key_str("Up");
+        assert!(
+            up_tb.candidates.contains(&"台北".to_string()),
+            "Android 句中接 `w1` + Up 應包含「台北」，實際：{:?}",
+            up_tb.candidates
+        );
+        let tb_idx = up_tb.candidates.iter().position(|w| w == "台北").unwrap();
+        let sel_tb = sess.select_candidate(tb_idx);
+        assert_eq!(sel_tb.composed, "我明天去台北");
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_android_hsu_xcm_after_weishenme_and_standard_medial_headcode() {
+        let _guard = lock_test_runtime();
+        let tmp_dir = new_temp_user_dir("hsu_xcm_std_medial");
+        let dir = repo_data_dir().expect("repo ruhi_lexicon/data directory must exist for tests");
+
+        // (A) 模擬外接鍵盤（hsu, enable_mixed_english = false）
+        let mut cfg = AndroidConfig::default();
+        cfg.enable_mixed_english = false;
+        cfg.initial_keyboard_mode = "hsu".to_string();
+        cfg.chinese_keyboard_mode = "hsu".to_string();
+        let mut sess = AndroidEngineSession::new(&dir, cfg);
+        isolate_session_user_dir(&mut sess, &tmp_dir);
+        sess.engine.enable_mixed_english = false;
+
+        let s_wsm = type_chars(&mut sess, "xajcndms");
+        assert_eq!(s_wsm.composed, "為什麼");
+
+        // 直接同句輸入 `xcm` 再送 "Up"
+        let s_xcm = type_chars(&mut sess, "xcm");
+        assert_eq!(sess.engine.raw_ascii_buffer, "xajcndmsxcm");
+        assert!(s_xcm.has_buffer);
+        let up_inline = sess.process_key_str("Up");
+        assert!(up_inline.show_candidates);
+        assert_eq!(
+            up_inline.candidates.first().map(String::as_str),
+            Some("為什麼"),
+            "外接許氏同句接 `xcm` + Up 首位應為「為什麼」，實際：{:?}",
+            up_inline.candidates
+        );
+        let picked_inline = sess.select_candidate(0);
+        assert_eq!(picked_inline.composed, "為什麼為什麼");
+
+        // 按 Enter 送出後，再輸入 `xcm` + "Up" 首位亦為「為什麼」
+        let committed = sess.process_key_str("Enter");
+        assert_eq!(committed.committed_chunk, "為什麼為什麼");
+        let _ = type_chars(&mut sess, "xcm");
+        let up_after_enter = sess.process_key_str("Up");
+        assert_eq!(
+            up_after_enter.candidates.first().map(String::as_str),
+            Some("為什麼"),
+            "按 Enter 送出後再打 `xcm` + Up 首位應為「為什麼」，實際：{:?}",
+            up_after_enter.candidates
+        );
+        let _ = sess.reset();
+
+        // (B) 模擬螢幕鍵盤（standard, enable_mixed_english = false）
+        let sw_std = sess.set_keyboard_mode("standard");
+        assert_eq!(sw_std.keyboard_mode, "standard");
+        sess.engine.enable_mixed_english = false;
+
+        let s_std_wsm = type_chars(&mut sess, "jo4gp6ak7");
+        assert_eq!(s_std_wsm.composed, "為什麼");
+        let comma_snap = sess.insert_direct_text("，");
+        assert_eq!(comma_snap.composed, "為什麼，");
+
+        let _ = type_chars(&mut sess, "jga");
+        assert_eq!(sess.engine.raw_ascii_buffer, "jga");
+        let up_std = sess.process_key_str("Up");
+        assert!(up_std.show_candidates);
+        assert_eq!(
+            up_std.candidates.first().map(String::as_str),
+            Some("為什麼"),
+            "標準大千接逗號後按 `jga` + Up 應展開「為什麼」，實際：{:?}",
+            up_std.candidates
+        );
+
+        drop(sess);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
 }

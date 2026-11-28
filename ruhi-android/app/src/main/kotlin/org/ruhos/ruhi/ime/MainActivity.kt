@@ -10,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -45,7 +47,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -124,13 +129,29 @@ private fun RuhiSettingsScreen() {
         .padding(horizontal = 16.dp, vertical = 12.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = Color(0xFFFAF7F2),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+      ) {
+        Image(
+          painter = painterResource(id = R.drawable.ic_ruhi_logo),
+          contentDescription = "RuhI Logo",
+          modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)),
+        )
+      }
+      Text(
+        text = "如喜（RuhI）通用智慧型輸入法",
+        style = MaterialTheme.typography.headlineSmall,
+        fontWeight = FontWeight.Bold,
+      )
+    }
     Text(
-      text = "如喜（RuhI）通用智慧型輸入法",
-      style = MaterialTheme.typography.headlineSmall,
-      fontWeight = FontWeight.Bold,
-    )
-    Text(
-      text = "Android 全功能版階段二 (v0.9.6.11.27-p2.2) · 窄螢幕優化 × 橫直自適應 × 輸入座點擊移游標",
+      text = "Android 全功能版 (v0.9.6.11.28-p2.4) · 自適應軟硬鍵盤 × 即時頭碼展開",
       style = MaterialTheme.typography.bodyMedium,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -190,16 +211,20 @@ private fun RuhiSettingsScreen() {
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         Text(
-          text = "步驟二：外接鍵盤操作速查與實打測試",
+          text = "步驟二：操作速查與實打測試",
           style = MaterialTheme.typography.titleMedium,
           fontWeight = FontWeight.SemiBold,
         )
         Text(
           text =
-            "• 中／歐切換：單按 Caps Lock（或備用 Alt + Space／點選底部 [許][歐]）\n" +
-              "• 全／半形切換：點選底部 [半]／[全] 徽章（Shift + Space 預設禮讓系統）\n" +
-              "• 許氏選字：按 ↓ 開啟候選列後，用 asdfghjkl 或 1–9 快選，Esc 僅關候選列\n" +
-              "• 歐文智慧：空白鍵自動勘誤（按一次退格還原）、Tab 語境補全、↑ 音韻救援、↓ 變音／梵語",
+            "• 雙組態自動切換：外接鍵盤預設許氏＋浮動座；螢幕軟鍵盤預設大千 41 鍵＋底部連續座（皆可於下方自訂）\n" +
+              "• 頂部 7 鍵工具列：[九宮] [編輯] [剪貼] [↑頭碼] [↓選字] [Tab] [換行]\n" +
+              "• [↑頭碼] 智慧展開：支援二字以上高頻詞（如 ㄋㄏ➔你好、ㄊㄅ➔台北）、剛打過之近期詞置頂與歐文拼寫救援\n" +
+              "• [↓選字] 與快選：展開同音字／歐文變音選單，外接鍵盤可用 asdfghjkl 或 1–9 快選（Esc 僅關選單）\n" +
+              "• 輔助面板與游標：數值欄自動切九宮格；編輯盤支援選取／全選／剪貼；點擊組字座文字可直接移動游標\n" +
+              "• Emoji 與顏文字：輕觸底排 [😊] 開啟 8 大分類表情與經典顏文字（XD / QAQ / Orz），支援最近使用與連續點選\n" +
+              "• 中／歐與全半形：單按 Caps Lock（或 Alt + Space／點選底部徽章）切換；Shift + Space 預設禮讓系統\n" +
+              "• 歐文與梵語 IAST：空白鍵自動勘誤（按一次退格還原）、Tab 語境聯想、預設啟用梵語縮寫（如 nmsk➔Namaskára）",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

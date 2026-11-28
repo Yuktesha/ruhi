@@ -39,6 +39,14 @@ impl HsuSyllable {
         !self.initial.is_empty() && self.medial.is_empty() && self.final_part.is_empty() && self.tone == '1'
     }
 
+    /// 判斷是否為單一注音符號一聲頭碼部件（純聲母、純介音或純韻母），供標準大千／倚天頭碼串接判定
+    pub fn is_single_headcode_symbol(&self) -> bool {
+        let parts = usize::from(!self.initial.is_empty())
+            + usize::from(!self.medial.is_empty())
+            + usize::from(!self.final_part.is_empty());
+        parts == 1 && self.tone == '1'
+    }
+
     /// 檢驗該音節是否為符合現代漢語規範之合法基礎音節（嚴格抵禦如「ㄊㄛ」、「ㄅㄡ」等非漢語音節劫掠）
     pub fn is_mandarin_valid(&self) -> bool {
         let base = format!("{}{}{}", self.initial, self.medial, self.final_part);
@@ -208,15 +216,32 @@ impl HsuFSM {
     }
 
     pub fn parse_key_with_layout(&mut self, key: char, layout: &str) -> bool {
+        self.parse_key_with_layout_options(key, layout, false)
+    }
+
+    pub fn parse_key_with_layout_options(
+        &mut self,
+        key: char,
+        layout: &str,
+        allow_single_sym_headcode_chain: bool,
+    ) -> bool {
         self.is_standard_layout = matches!(layout, "standard" | "daikien");
         match layout {
-            "standard" | "daikien" => self.parse_standard_key(key),
-            "et26" | "eten26" => self.parse_et26_key(key),
+            "standard" | "daikien" => self.parse_standard_key_with_options(key, allow_single_sym_headcode_chain),
+            "et26" | "eten26" => self.parse_et26_key_with_options(key, allow_single_sym_headcode_chain),
             _ => self.parse_hsu_key(key),
         }
     }
 
     pub fn parse_standard_key(&mut self, key: char) -> bool {
+        self.parse_standard_key_with_options(key, false)
+    }
+
+    pub fn parse_standard_key_with_options(
+        &mut self,
+        key: char,
+        allow_single_sym_headcode_chain: bool,
+    ) -> bool {
         self.is_standard_layout = true;
         let k = key.to_ascii_lowercase();
         let tone = match k {
@@ -255,9 +280,18 @@ impl HsuFSM {
             '-' => Some("ㄦ"),
             _ => None,
         };
+        let is_single_pending_sym = self.cur_tone == '1'
+            && (usize::from(!self.cur_initial.is_empty())
+                + usize::from(!self.cur_medial.is_empty())
+                + usize::from(!self.cur_final.is_empty()))
+                == 1;
         if let Some(iv) = init {
             if !self.cur_medial.is_empty() || !self.cur_final.is_empty() {
-                return false;
+                if allow_single_sym_headcode_chain && is_single_pending_sym {
+                    self.commit_current('1');
+                } else {
+                    return false;
+                }
             }
             if !self.cur_initial.is_empty() {
                 self.commit_current('1');
@@ -268,7 +302,11 @@ impl HsuFSM {
         }
         if let Some(mv) = med {
             if !self.cur_medial.is_empty() || !self.cur_final.is_empty() {
-                return false;
+                if allow_single_sym_headcode_chain && is_single_pending_sym {
+                    self.commit_current('1');
+                } else {
+                    return false;
+                }
             }
             self.cur_medial = mv.to_string();
             self.raw_keys.push(k);
@@ -276,7 +314,11 @@ impl HsuFSM {
         }
         if let Some(fv) = fin {
             if !self.cur_final.is_empty() || (fv == "ㄦ" && (!self.cur_initial.is_empty() || !self.cur_medial.is_empty())) {
-                return false;
+                if allow_single_sym_headcode_chain && is_single_pending_sym {
+                    self.commit_current('1');
+                } else {
+                    return false;
+                }
             }
             self.cur_final = fv.to_string();
             self.raw_keys.push(k);
@@ -285,7 +327,27 @@ impl HsuFSM {
         false
     }
 
+    fn find_et26_init(k: char) -> Option<&'static str> {
+        match k {
+            'b' => Some("ㄅ"), 'p' => Some("ㄆ"), 'm' => Some("ㄇ"), 'f' => Some("ㄈ"),
+            'd' => Some("ㄉ"), 't' => Some("ㄊ"), 'n' => Some("ㄋ"), 'l' => Some("ㄌ"),
+            'v' => Some("ㄍ"), 'k' => Some("ㄎ"), 'h' => Some("ㄏ"),
+            'g' => Some("ㄐ"), 'c' => Some("ㄑ"), 'x' => Some("ㄒ"),
+            'j' => Some("ㄓ"), 'q' => Some("ㄔ"), 'w' => Some("ㄕ"), 'r' => Some("ㄖ"),
+            'z' => Some("ㄗ"), 'a' => Some("ㄘ"), 's' => Some("ㄙ"),
+            _ => None,
+        }
+    }
+
     pub fn parse_et26_key(&mut self, key: char) -> bool {
+        self.parse_et26_key_with_options(key, false)
+    }
+
+    pub fn parse_et26_key_with_options(
+        &mut self,
+        key: char,
+        allow_single_sym_headcode_chain: bool,
+    ) -> bool {
         let k = key.to_ascii_lowercase();
         if self.has_pending() {
             let tone = match k {
@@ -303,16 +365,7 @@ impl HsuFSM {
             }
         }
         if !self.has_pending() {
-            let init = match k {
-                'b' => Some("ㄅ"), 'p' => Some("ㄆ"), 'm' => Some("ㄇ"), 'f' => Some("ㄈ"),
-                'd' => Some("ㄉ"), 't' => Some("ㄊ"), 'n' => Some("ㄋ"), 'l' => Some("ㄌ"),
-                'v' => Some("ㄍ"), 'k' => Some("ㄎ"), 'h' => Some("ㄏ"),
-                'g' => Some("ㄐ"), 'c' => Some("ㄑ"), 'x' => Some("ㄒ"),
-                'j' => Some("ㄓ"), 'q' => Some("ㄔ"), 'w' => Some("ㄕ"), 'r' => Some("ㄖ"),
-                'z' => Some("ㄗ"), 'a' => Some("ㄘ"), 's' => Some("ㄙ"),
-                _ => None,
-            };
-            if let Some(iv) = init {
+            if let Some(iv) = Self::find_et26_init(k) {
                 self.cur_initial = iv.to_string();
                 self.raw_keys.push(k);
                 return true;
@@ -340,6 +393,26 @@ impl HsuFSM {
             self.cur_final = fv.to_string();
             self.raw_keys.push(k);
             return true;
+        }
+        if allow_single_sym_headcode_chain && self.has_pending() {
+            if let Some(iv) = Self::find_et26_init(k) {
+                self.commit_current('1');
+                self.cur_initial = iv.to_string();
+                self.raw_keys.push(k);
+                return true;
+            }
+            let med_after_pending = match k {
+                'e' => Some("ㄧ"),
+                'u' => Some("ㄨ"),
+                'i' => Some("ㄩ"),
+                _ => None,
+            };
+            if let Some(mv) = med_after_pending {
+                self.commit_current('1');
+                self.cur_medial = mv.to_string();
+                self.raw_keys.push(k);
+                return true;
+            }
         }
         false
     }

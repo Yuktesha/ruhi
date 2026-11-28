@@ -36,6 +36,7 @@ import org.ruhos.ruhi.ime.MainActivity
 import org.ruhos.ruhi.ime.config.RuhiImeSettings
 import org.ruhos.ruhi.ime.config.RuhiPrefs
 import org.ruhos.ruhi.ime.data.ClipboardHistoryStore
+import org.ruhos.ruhi.ime.data.EmojiHistoryStore
 import org.ruhos.ruhi.ime.data.RuhiAssetManager
 import org.ruhos.ruhi.ime.nativebridge.EngineSnapshot
 import org.ruhos.ruhi.ime.nativebridge.RuhiNativeBridge
@@ -87,6 +88,7 @@ class RuhiInputMethodService : InputMethodService() {
   private var autoOpenedNumpad: Boolean = false
 
   private lateinit var clipboardStore: ClipboardHistoryStore
+  private lateinit var emojiStore: EmojiHistoryStore
   private var clipboardManager: ClipboardManager? = null
   private val primaryClipListener =
     ClipboardManager.OnPrimaryClipChangedListener { captureCurrentPrimaryClip() }
@@ -120,6 +122,7 @@ class RuhiInputMethodService : InputMethodService() {
     latestKeyboardMode = initMode
 
     clipboardStore = ClipboardHistoryStore(applicationContext)
+    emojiStore = EmojiHistoryStore(applicationContext)
     clipboardManager = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
     clipboardManager?.addPrimaryClipChangedListener(primaryClipListener)
 
@@ -196,7 +199,9 @@ class RuhiInputMethodService : InputMethodService() {
           captureCurrentPrimaryClip()
           setClipboardData(clipboardStore.loadEntries(), currentSettings.clipboardHistoryEnabled)
         }
+        onEmojiPick = { emoji -> handleEmojiPick(emoji) }
         setClipboardData(clipboardStore.loadEntries(), currentSettings.clipboardHistoryEnabled)
+        setRecentEmojis(emojiStore.loadRecent())
       }
 
     val card =
@@ -556,6 +561,17 @@ class RuhiInputMethodService : InputMethodService() {
     }
   }
 
+  private fun handleEmojiPick(emoji: String) {
+    if (emoji.isEmpty()) return
+    if (isPasswordField || !engineReady || engineHandle == 0L) {
+      currentInputConnection?.commitText(emoji, 1)
+    } else {
+      val updated = emojiStore.record(emoji)
+      softKeyboardView?.setRecentEmojis(updated)
+      dispatchEngineOp { RuhiNativeBridge.nativeInsertDirectText(it, emoji) }
+    }
+  }
+
   private fun sendNavKey(keyCode: Int, withShift: Boolean, withCtrl: Boolean = false) {
     val ic = currentInputConnection ?: return
     var meta = 0
@@ -604,6 +620,7 @@ class RuhiInputMethodService : InputMethodService() {
         SoftKeyActionKind.SWITCH_TO_NUMPAD,
         SoftKeyActionKind.SWITCH_TO_EDIT,
         SoftKeyActionKind.SWITCH_TO_CLIPBOARD,
+        SoftKeyActionKind.SWITCH_TO_EMOJI,
         SoftKeyActionKind.TOGGLE_SELECT,
         SoftKeyActionKind.SHIFT -> {}
       }
@@ -804,6 +821,7 @@ class RuhiInputMethodService : InputMethodService() {
       SoftKeyActionKind.SWITCH_TO_NUMPAD,
       SoftKeyActionKind.SWITCH_TO_EDIT,
       SoftKeyActionKind.SWITCH_TO_CLIPBOARD,
+      SoftKeyActionKind.SWITCH_TO_EMOJI,
       SoftKeyActionKind.TOGGLE_SELECT,
       SoftKeyActionKind.SHIFT -> {}
     }

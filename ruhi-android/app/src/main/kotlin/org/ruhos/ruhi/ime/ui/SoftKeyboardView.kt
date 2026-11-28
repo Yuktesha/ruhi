@@ -25,6 +25,7 @@ import androidx.core.view.WindowInsetsCompat
 import kotlin.math.abs
 import org.ruhos.ruhi.ime.config.RuhiImeSettings
 import org.ruhos.ruhi.ime.data.ClipboardEntry
+import org.ruhos.ruhi.ime.data.EmojiCatalog
 
 class SoftKeyboardView(
   context: Context,
@@ -37,6 +38,7 @@ class SoftKeyboardView(
   var onClipboardClearUnpinned: () -> Unit = {}
   var onClipboardToggleEnabled: () -> Unit = {}
   var onClipboardPanelOpened: () -> Unit = {}
+  var onEmojiPick: (String) -> Unit = {}
 
   private data class ThemePalette(
     val boardBg: Int,
@@ -74,6 +76,10 @@ class SoftKeyboardView(
   private var clipboardEntries: List<ClipboardEntry> = emptyList()
   private var clipboardEnabled: Boolean = true
   private var clipboardDataRevision: Long = 0L
+
+  private var recentEmojis: List<String> = emptyList()
+  private var selectedEmojiCategoryId: String? = null
+  private var emojiDataRevision: Long = 0L
 
   private var lastKeyboardMode: String = "hsu"
   private var lastActiveChineseMode: String = "hsu"
@@ -177,6 +183,18 @@ class SoftKeyboardView(
     }
   }
 
+  fun setRecentEmojis(items: List<String>) {
+    recentEmojis = items
+    emojiDataRevision += 1L
+    if (activePanel == SoftPanelMode.EMOJI && effectiveEmojiCategoryId() == EmojiCatalog.CATEGORY_RECENT) {
+      rebuildGridIfNeeded()
+    }
+  }
+
+  private fun effectiveEmojiCategoryId(): String =
+    selectedEmojiCategoryId
+      ?: if (recentEmojis.isNotEmpty()) EmojiCatalog.CATEGORY_RECENT else EmojiCatalog.CATEGORY_SMILEYS
+
   fun renderState(
     keyboardMode: String,
     activeChineseMode: String,
@@ -222,7 +240,8 @@ class SoftKeyboardView(
     val cfg = resources.configuration
     val scale = lastSettings.softKeyboardHeightScale
     val isFourAlpha =
-      if (activePanel == SoftPanelMode.CLIPBOARD) false else isCurrentGridFourAlphaRows()
+      if (activePanel == SoftPanelMode.CLIPBOARD || activePanel == SoftPanelMode.EMOJI) false
+      else isCurrentGridFourAlphaRows()
     val metrics = computeCurrentMetrics(isFourAlphaRows = isFourAlpha)
     currentShowKeyPreviewPopup = metrics.showKeyPreviewPopup
     applyBoardPadding(metrics)
@@ -230,10 +249,16 @@ class SoftKeyboardView(
     val sizeTag = "${cfg.screenWidthDp}x${cfg.screenHeightDp}"
     val clipFlag = !lastSettings.clipboardHistoryEnabled
     val sig =
-      if (activePanel == SoftPanelMode.CLIPBOARD) {
-        "CLIPBOARD|$scale|${metrics.isCompactLandscape}|$sizeTag|$clipFlag|$clipboardEnabled|$clipboardDataRevision"
-      } else {
-        "$activePanel|$lastKeyboardMode|$lastActiveChineseMode|$shiftState|$symbolPage|$selectionActive|$scale|${metrics.isCompactLandscape}|$sizeTag|$clipFlag"
+      when (activePanel) {
+        SoftPanelMode.CLIPBOARD ->
+          "CLIPBOARD|$scale|${metrics.isCompactLandscape}|$sizeTag|$clipFlag|$clipboardEnabled|$clipboardDataRevision"
+        SoftPanelMode.EMOJI -> {
+          val catId = effectiveEmojiCategoryId()
+          val rev = if (catId == EmojiCatalog.CATEGORY_RECENT) emojiDataRevision else 0L
+          "EMOJI|$scale|${metrics.isCompactLandscape}|$sizeTag|$catId|$rev"
+        }
+        else ->
+          "$activePanel|$lastKeyboardMode|$lastActiveChineseMode|$shiftState|$symbolPage|$selectionActive|$scale|${metrics.isCompactLandscape}|$sizeTag|$clipFlag"
       }
     if (sig == renderedSignature && childCount > 0) {
       return
@@ -257,6 +282,21 @@ class SoftKeyboardView(
       val bodyHeightPx = dp(4 * metrics.mainRowHeightDp + 3 * metrics.rowVerticalGapDp)
       addView(
         buildClipboardPanelView(),
+        LayoutParams(LayoutParams.MATCH_PARENT, bodyHeightPx),
+      )
+      return
+    }
+    if (activePanel == SoftPanelMode.EMOJI) {
+      val utilSpec = SoftKeyboardLayouts.utilityRow(SoftPanelMode.EMOJI)
+      addView(
+        buildRowView(utilSpec, utilHeightPx, isUtilityRow = true, metrics = metrics),
+        LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+          bottomMargin = rowGapPx
+        },
+      )
+      val bodyHeightPx = dp(4 * metrics.mainRowHeightDp + 3 * metrics.rowVerticalGapDp)
+      addView(
+        buildEmojiPanelView(metrics),
         LayoutParams(LayoutParams.MATCH_PARENT, bodyHeightPx),
       )
       return
@@ -409,6 +449,195 @@ class SoftKeyboardView(
     }
 
     panel.addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+    return panel
+  }
+
+  private fun buildEmojiPanelView(metrics: SoftKeyboardMetrics): View {
+    val panel =
+      LinearLayout(context).apply {
+        orientation = VERTICAL
+      }
+
+    val categories = EmojiCatalog.categories(recentEmojis)
+    val activeCatId = effectiveEmojiCategoryId()
+    val activeCategory = categories.firstOrNull { it.id == activeCatId } ?: categories.first()
+
+    val tabBarHeightPx = dp(if (metrics.isCompactLandscape) 26 else 32)
+    val tabBar =
+      LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+      }
+    categories.forEachIndexed { idx, cat ->
+      val isSelected = cat.id == activeCategory.id
+      val tabView =
+        TextView(context).apply {
+          text = cat.tabLabel
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, if (metrics.isCompactLandscape) 12f else 14f)
+          setTextColor(if (isSelected) palette.textOnAccent else palette.textPrimary)
+          typeface = if (cat.isKaomoji || isSelected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+          gravity = Gravity.CENTER
+          maxLines = 1
+          setSingleLine(true)
+          includeFontPadding = false
+          background =
+            keyBackground(
+              if (isSelected) palette.accentBg else palette.fnKeyBg,
+              dp(6).toFloat(),
+            )
+          isClickable = true
+          setOnClickListener {
+            triggerTapHaptic(it)
+            selectedEmojiCategoryId = cat.id
+            rebuildGridIfNeeded()
+          }
+        }
+      tabBar.addView(
+        tabView,
+        LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
+          if (idx < categories.lastIndex) rightMargin = dp(3)
+        },
+      )
+    }
+    panel.addView(
+      tabBar,
+      LayoutParams(LayoutParams.MATCH_PARENT, tabBarHeightPx).apply {
+        bottomMargin = dp(4)
+      },
+    )
+
+    val scroll =
+      ScrollView(context).apply {
+        isFillViewport = true
+      }
+    val gridContainer =
+      LinearLayout(context).apply {
+        orientation = VERTICAL
+      }
+
+    val isKaomoji = activeCategory.isKaomoji
+    val cols =
+      if (isKaomoji) {
+        if (metrics.isCompactLandscape) 4 else 3
+      } else {
+        if (metrics.isCompactLandscape) 10 else 8
+      }
+    val cellHeightPx =
+      if (isKaomoji) {
+        dp(if (metrics.isCompactLandscape) 32 else 38)
+      } else {
+        dp(if (metrics.isCompactLandscape) 34 else 40)
+      }
+    val textSizeSp =
+      if (isKaomoji) {
+        if (metrics.isCompactLandscape) 12f else 13.5f
+      } else {
+        if (metrics.isCompactLandscape) 20f else 24f
+      }
+
+    val rows = activeCategory.items.chunked(cols)
+    rows.forEachIndexed { rowIdx, rowItems ->
+      val row =
+        LinearLayout(context).apply {
+          orientation = HORIZONTAL
+          gravity = Gravity.CENTER_VERTICAL
+        }
+      rowItems.forEachIndexed { colIdx, item ->
+        val cell =
+          TextView(context).apply {
+            text = item
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
+            setTextColor(palette.textPrimary)
+            gravity = Gravity.CENTER
+            maxLines = 1
+            setSingleLine(true)
+            includeFontPadding = false
+            if (isKaomoji) {
+              background = keyBackground(palette.keyBg, dp(6).toFloat())
+              ellipsize = TextUtils.TruncateAt.END
+              setPadding(dp(4), 0, dp(4), 0)
+            }
+            isClickable = true
+            setOnClickListener {
+              triggerTapHaptic(it)
+              onEmojiPick(item)
+            }
+          }
+        row.addView(
+          cell,
+          LayoutParams(0, cellHeightPx, 1f).apply {
+            if (isKaomoji && colIdx < cols - 1) rightMargin = dp(4)
+          },
+        )
+      }
+      for (padIdx in rowItems.size until cols) {
+        row.addView(
+          View(context),
+          LayoutParams(0, cellHeightPx, 1f).apply {
+            if (isKaomoji && padIdx < cols - 1) rightMargin = dp(4)
+          },
+        )
+      }
+      gridContainer.addView(
+        row,
+        LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+          if (rowIdx < rows.lastIndex) {
+            bottomMargin = if (isKaomoji) dp(4) else dp(2)
+          }
+        },
+      )
+    }
+
+    scroll.addView(
+      gridContainer,
+      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
+    )
+    panel.addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+
+    val bottomRowHeightPx =
+      dp(if (metrics.isCompactLandscape) 28 else metrics.mainRowHeightDp.coerceAtMost(42))
+    val bottomActionKeys =
+      listOf(
+        SoftKeySpec(
+          label = "返回鍵盤",
+          action = SoftKeyActionKind.SWITCH_TO_ALPHA,
+          weight = 1.5f,
+          isFunction = true,
+        ),
+        SoftKeySpec(
+          label = "123",
+          action = SoftKeyActionKind.SWITCH_TO_SYMBOLS,
+          weight = 1.0f,
+          isFunction = true,
+        ),
+        SoftKeySpec(
+          label = "空白",
+          payload = " ",
+          action = SoftKeyActionKind.ENGINE_KEY,
+          weight = 2.2f,
+        ),
+        SoftKeySpec(
+          label = "⌫",
+          action = SoftKeyActionKind.BACKSPACE,
+          weight = 1.2f,
+          isFunction = true,
+          isRepeatable = true,
+        ),
+        SoftKeySpec(
+          label = "↵",
+          action = SoftKeyActionKind.ENTER,
+          weight = 1.4f,
+          isAccent = true,
+          isFunction = true,
+        ),
+      )
+    panel.addView(
+      buildRowView(bottomActionKeys, bottomRowHeightPx, isUtilityRow = false, metrics = metrics),
+      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+        topMargin = dp(4)
+      },
+    )
+
     return panel
   }
 
@@ -885,6 +1114,12 @@ class SoftKeyboardView(
         activePanel = SoftPanelMode.SYMBOLS
         selectionActive = false
         symbolPage = spec.payload.toIntOrNull()?.coerceIn(1, 2) ?: 1
+        rebuildGridIfNeeded()
+      }
+      SoftKeyActionKind.SWITCH_TO_EMOJI -> {
+        activePanel =
+          if (activePanel == SoftPanelMode.EMOJI) SoftPanelMode.ALPHA else SoftPanelMode.EMOJI
+        selectionActive = false
         rebuildGridIfNeeded()
       }
       SoftKeyActionKind.SWITCH_TO_ALPHA -> {

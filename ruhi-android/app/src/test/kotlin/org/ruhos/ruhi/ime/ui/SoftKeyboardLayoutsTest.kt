@@ -19,7 +19,7 @@ class SoftKeyboardLayoutsTest {
       )
 
     assertTrue(grid.isFourAlphaRows)
-    assertEquals(6, grid.utilityRow.size)
+    assertEquals(7, grid.utilityRow.size)
     assertEquals(5, grid.mainRows.size)
     assertEquals(11, grid.mainRows[0].size)
     assertEquals(10, grid.mainRows[1].size)
@@ -211,15 +211,16 @@ class SoftKeyboardLayoutsTest {
   }
 
   @Test
-  fun utilityRowHasSixCompactButtonsAndReflectsActivePanelAccent() {
+  fun utilityRowHasSevenCompactButtonsAndReflectsActivePanelAccent() {
     val alphaUtil = SoftKeyboardLayouts.utilityRow(SoftPanelMode.ALPHA)
-    assertEquals(6, alphaUtil.size)
-    assertEquals(listOf("九宮", "編輯", "剪貼", "↓選字", "Tab", "換行"), alphaUtil.map { it.label })
+    assertEquals(7, alphaUtil.size)
+    assertEquals(listOf("九宮", "編輯", "剪貼", "↑頭碼", "↓選字", "Tab", "換行"), alphaUtil.map { it.label })
     assertEquals(
       listOf(
         SoftKeyActionKind.SWITCH_TO_NUMPAD,
         SoftKeyActionKind.SWITCH_TO_EDIT,
         SoftKeyActionKind.SWITCH_TO_CLIPBOARD,
+        SoftKeyActionKind.UP,
         SoftKeyActionKind.DOWN,
         SoftKeyActionKind.TAB,
         SoftKeyActionKind.NEWLINE,
@@ -380,6 +381,49 @@ class SoftKeyboardLayoutsTest {
     assertFalse(landscape.showKeyPreviewPopup)
     assertTrue(landscape.totalEstimatedHeightDp <= (360 * 0.46f).toInt().coerceIn(132, 210))
     assertTrue(landscape.mainRowHeightDp in 24..36)
+  }
+
+  @Test
+  fun allPrimaryAndSymbolLayoutsIncludeEmojiKeyInBottomRow() {
+    val layouts = listOf("standard", "hsu", "et26", "english", "symbols")
+    for (id in layouts) {
+      val grid =
+        SoftKeyboardLayouts.buildGrid(
+          layoutId = id,
+          activeChineseMode = "hsu",
+          hasBuffer = false,
+          shiftState = SoftShiftState.OFF,
+        )
+      val bottomRow = grid.mainRows.last()
+      assertTrue(
+        "Expected SWITCH_TO_EMOJI key in $id bottom row",
+        bottomRow.any { it.action == SoftKeyActionKind.SWITCH_TO_EMOJI && it.label == "😊" },
+      )
+    }
+
+    val symbolsPage2 =
+      SoftKeyboardLayouts.buildGrid(
+        layoutId = "symbols",
+        activeChineseMode = "standard",
+        hasBuffer = false,
+        shiftState = SoftShiftState.OFF,
+        symbolPage = 2,
+      )
+    assertTrue(
+      symbolsPage2.mainRows.last().any {
+        it.action == SoftKeyActionKind.SWITCH_TO_EMOJI && it.label == "😊"
+      }
+    )
+
+    val emojiModeGrid =
+      SoftKeyboardLayouts.buildGrid(
+        layoutId = "hsu",
+        activeChineseMode = "hsu",
+        hasBuffer = false,
+        shiftState = SoftShiftState.OFF,
+        panelMode = SoftPanelMode.EMOJI,
+      )
+    assertEquals(7, emojiModeGrid.utilityRow.size)
   }
 
   @Test

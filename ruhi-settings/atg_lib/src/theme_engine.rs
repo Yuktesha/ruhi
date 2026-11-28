@@ -685,6 +685,72 @@ pub fn configure_cjk_fonts(ctx: &egui::Context) {
         }
     }
 
+    // 1. 拉丁擴充與 IAST 變音符號回退（緊接在 atg_cjk 之後、內建預設字型之前）
+    let candidate_latin_ext_paths = [
+        "C:\\Windows\\Fonts\\segoeui.ttf",
+        "C:\\Windows\\Fonts\\arial.ttf",
+        "C:\\Windows\\Fonts\\calibri.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ];
+    for path in candidate_latin_ext_paths {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts.font_data.insert(
+                "atg_latin_ext".to_owned(),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            if let Some(vec) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+                let idx = if vec.len() >= 1 { 1 } else { 0 };
+                vec.insert(idx, "atg_latin_ext".to_owned());
+            }
+            if let Some(vec) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+                vec.push("atg_latin_ext".to_owned());
+            }
+            break;
+        }
+    }
+
+    // 2. 等寬字型之拉丁擴充與 IAST 變音符號（置於 Monospace 最前）
+    let candidate_mono_latin_ext_paths = [
+        "C:\\Windows\\Fonts\\consola.ttf",
+        "C:\\Windows\\Fonts\\segoeui.ttf",
+    ];
+    for path in candidate_mono_latin_ext_paths {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts.font_data.insert(
+                "atg_mono_latin_ext".to_owned(),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            if let Some(vec) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+                vec.insert(0, "atg_mono_latin_ext".to_owned());
+            }
+            break;
+        }
+    }
+
+    // 3. 天城體（Indic / Devanagari）回退字型，確保梵語字根 रूहि 等正常顯示
+    let candidate_indic_paths = [
+        "C:\\Windows\\Fonts\\Nirmala.ttc",
+        "C:\\Windows\\Fonts\\Nirmala.ttf",
+        "/System/Library/Fonts/Kohinoor.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf",
+    ];
+    for path in candidate_indic_paths {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts.font_data.insert(
+                "atg_indic".to_owned(),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            if let Some(vec) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+                vec.push("atg_indic".to_owned());
+            }
+            if let Some(vec) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+                vec.push("atg_indic".to_owned());
+            }
+            break;
+        }
+    }
+
     let candidate_sym_paths = [
         "C:\\Windows\\Fonts\\malgun.ttf",
         "C:\\Windows\\Fonts\\seguisym.ttf",
@@ -753,5 +819,167 @@ mod tests {
             ThemePreference::from_code("system"),
             ThemePreference::System
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_windows_iast_fallback_font_available() {
+        fn read_u16(bytes: &[u8], offset: usize) -> Option<u16> {
+            let slice = bytes.get(offset..offset + 2)?;
+            Some(u16::from_be_bytes([slice[0], slice[1]]))
+        }
+
+        fn read_i16(bytes: &[u8], offset: usize) -> Option<i16> {
+            let slice = bytes.get(offset..offset + 2)?;
+            Some(i16::from_be_bytes([slice[0], slice[1]]))
+        }
+
+        fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {
+            let slice = bytes.get(offset..offset + 4)?;
+            Some(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
+        }
+
+        fn cmap_format4_contains(bytes: &[u8], sub_off: usize, ch: char) -> bool {
+            let cp = ch as u32;
+            if cp > 0xFFFF {
+                return false;
+            }
+            let cp16 = cp as u16;
+            let Some(seg_count_x2) = read_u16(bytes, sub_off + 6) else {
+                return false;
+            };
+            let seg_count = (seg_count_x2 / 2) as usize;
+            let end_base = sub_off + 14;
+            let start_base = end_base + 2 * seg_count + 2;
+            let delta_base = start_base + 2 * seg_count;
+            let range_base = delta_base + 2 * seg_count;
+
+            for i in 0..seg_count {
+                let Some(end_code) = read_u16(bytes, end_base + 2 * i) else {
+                    return false;
+                };
+                if cp16 > end_code {
+                    continue;
+                }
+                let Some(start_code) = read_u16(bytes, start_base + 2 * i) else {
+                    return false;
+                };
+                if cp16 < start_code || (start_code == 0xFFFF && end_code == 0xFFFF) {
+                    return false;
+                }
+                let Some(id_delta) = read_i16(bytes, delta_base + 2 * i) else {
+                    return false;
+                };
+                let range_off_pos = range_base + 2 * i;
+                let Some(id_range_offset) = read_u16(bytes, range_off_pos) else {
+                    return false;
+                };
+                let glyph_id = if id_range_offset == 0 {
+                    (cp16 as i32 + id_delta as i32) as u16
+                } else {
+                    let glyph_pos = range_off_pos
+                        + id_range_offset as usize
+                        + 2 * (cp16 as usize - start_code as usize);
+                    let gid = read_u16(bytes, glyph_pos).unwrap_or(0);
+                    if gid == 0 {
+                        0
+                    } else {
+                        (gid as i32 + id_delta as i32) as u16
+                    }
+                };
+                return glyph_id != 0;
+            }
+            false
+        }
+
+        fn cmap_format12_contains(bytes: &[u8], sub_off: usize, ch: char) -> bool {
+            let cp = ch as u32;
+            let Some(num_groups) = read_u32(bytes, sub_off + 12) else {
+                return false;
+            };
+            let groups_base = sub_off + 16;
+            for i in 0..num_groups as usize {
+                let g_off = groups_base + i * 12;
+                let (Some(start), Some(end), Some(start_gid)) = (
+                    read_u32(bytes, g_off),
+                    read_u32(bytes, g_off + 4),
+                    read_u32(bytes, g_off + 8),
+                ) else {
+                    return false;
+                };
+                if cp >= start && cp <= end {
+                    return start_gid + (cp - start) != 0;
+                }
+            }
+            false
+        }
+
+        fn font_has_char(bytes: &[u8], ch: char) -> bool {
+            let Some(num_tables) = read_u16(bytes, 4) else {
+                return false;
+            };
+            let mut cmap_offset = None;
+            for i in 0..num_tables as usize {
+                let rec = 12 + i * 16;
+                if bytes.get(rec..rec + 4) == Some(b"cmap") {
+                    cmap_offset = read_u32(bytes, rec + 8).map(|v| v as usize);
+                    break;
+                }
+            }
+            let Some(cmap_off) = cmap_offset else {
+                return false;
+            };
+            let Some(num_subtables) = read_u16(bytes, cmap_off + 2) else {
+                return false;
+            };
+            for i in 0..num_subtables as usize {
+                let enc_off = cmap_off + 4 + i * 8;
+                let (Some(platform_id), Some(encoding_id), Some(rel_off)) = (
+                    read_u16(bytes, enc_off),
+                    read_u16(bytes, enc_off + 2),
+                    read_u32(bytes, enc_off + 4),
+                ) else {
+                    continue;
+                };
+                let is_unicode = platform_id == 0
+                    || (platform_id == 3 && (encoding_id == 1 || encoding_id == 10));
+                if !is_unicode {
+                    continue;
+                }
+                let sub_off = cmap_off + rel_off as usize;
+                let Some(format) = read_u16(bytes, sub_off) else {
+                    continue;
+                };
+                let found = match format {
+                    4 => cmap_format4_contains(bytes, sub_off, ch),
+                    12 => cmap_format12_contains(bytes, sub_off, ch),
+                    _ => false,
+                };
+                if found {
+                    return true;
+                }
+            }
+            false
+        }
+
+        let required_iast = [
+            'Ā', 'ā', 'Ī', 'ī', 'Ū', 'ū', 'Ṛ', 'ṛ', 'Ṁ', 'ṁ', 'Ṃ', 'ṃ', 'Ḥ', 'ḥ', 'Ṅ', 'ṅ', 'Ṭ',
+            'ṭ', 'Ḍ', 'ḍ', 'Ṇ', 'ṇ', 'Ś', 'ś', 'Ṣ', 'ṣ',
+        ];
+
+        for font_path in [
+            "C:\\Windows\\Fonts\\segoeui.ttf",
+            "C:\\Windows\\Fonts\\consola.ttf",
+        ] {
+            let bytes = std::fs::read(font_path)
+                .unwrap_or_else(|e| panic!("無法讀取字型檔案 {font_path}: {e}"));
+            for &ch in &required_iast {
+                assert!(
+                    font_has_char(&bytes, ch),
+                    "字型 {font_path} 的 cmap (format 4/12) 缺少關鍵 IAST 字元 '{ch}' (U+{:04X})",
+                    ch as u32
+                );
+            }
+        }
     }
 }
