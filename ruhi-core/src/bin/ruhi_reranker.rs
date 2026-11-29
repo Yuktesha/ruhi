@@ -26,6 +26,30 @@ fn resolve_default_model_path() -> Option<PathBuf> {
             if p2.is_file() {
                 return Some(p2);
             }
+            // macOS .app 套件結構：RuhI.app/Contents/MacOS/ruhi_reranker -> Contents/Resources/data/rlnm_zh_tw.bin
+            if let Some(p3) = dir
+                .parent()
+                .map(|p| p.join("Resources").join("data").join("rlnm_zh_tw.bin"))
+            {
+                if p3.is_file() {
+                    return Some(p3);
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(home) = std::env::var("HOME") {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            let app_support = PathBuf::from(trimmed)
+                .join("Library")
+                .join("Application Support")
+                .join("RuhI")
+                .join("data")
+                .join("rlnm_zh_tw.bin");
+            if app_support.is_file() {
+                return Some(app_support);
+            }
         }
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));

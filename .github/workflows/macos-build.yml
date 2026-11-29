@@ -1,0 +1,79 @@
+name: Ruhi macOS Universal Build & Package
+
+on:
+  push:
+    branches: [ "main", "master" ]
+    paths:
+      - "ruhi-core/**"
+      - "ruhi-session/**"
+      - "ruhi-macos/**"
+      - "scripts/build_macos.sh"
+      - ".github/workflows/macos-build.yml"
+  pull_request:
+    branches: [ "main", "master" ]
+    paths:
+      - "ruhi-core/**"
+      - "ruhi-session/**"
+      - "ruhi-macos/**"
+      - "scripts/build_macos.sh"
+      - ".github/workflows/macos-build.yml"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "選填發布版本號（預設自 ruhi-core/Cargo.toml 讀取）"
+        required: false
+        default: ""
+        type: string
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos-universal-build:
+    name: macOS Universal Binary (arm64 + x86_64) Build & Test
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust with macOS Universal targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            ruhi-session
+            ruhi-core
+
+      - name: Build, test, and package Universal RuhI.app
+        run: |
+          chmod +x scripts/build_macos.sh
+          ARGS=(--arch universal)
+          if [ -n "${{ inputs.version }}" ]; then
+            ARGS+=(--version "${{ inputs.version }}")
+          fi
+          ./scripts/build_macos.sh "${ARGS[@]}"
+
+      - name: Verify Universal Binary architectures (arm64 + x86_64)
+        run: |
+          for bin in \
+            "dist/RuhI.app/Contents/MacOS/RuhI" \
+            "dist/RuhI.app/Contents/MacOS/ruhi_reranker"
+          do
+            info="$(lipo -info "$bin")"
+            echo "$info"
+            echo "$info" | grep -qw "arm64"
+            echo "$info" | grep -qw "x86_64"
+          done
+
+      - name: Upload macOS build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ruhi-macos-universal
+          path: |
+            dist/RuhI_v*_macOS_*.zip*
+            dist/RuhI_v*_macOS_*.pkg*
+          if-no-files-found: error

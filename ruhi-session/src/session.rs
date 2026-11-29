@@ -129,6 +129,10 @@ pub struct RuhiSessionConfig {
     pub neural_reranker_lambda: f64,
     #[serde(default = "default_neural_timeout_ms")]
     pub neural_reranker_timeout_ms: u16,
+    #[serde(default)]
+    pub neural_reranker_exe_path: String,
+    #[serde(default)]
+    pub neural_reranker_model_path: String,
 }
 
 pub type AndroidConfig = RuhiSessionConfig;
@@ -156,6 +160,8 @@ impl Default for RuhiSessionConfig {
             enable_neural_reranker: false,
             neural_reranker_lambda: default_neural_lambda(),
             neural_reranker_timeout_ms: default_neural_timeout_ms(),
+            neural_reranker_exe_path: String::new(),
+            neural_reranker_model_path: String::new(),
         }
     }
 }
@@ -431,6 +437,14 @@ impl RuhiSession {
                 config.neural_reranker_timeout_ms,
             );
             self.neural_reranker_configured = false;
+        }
+        // 若設定檔指定了外掛神經重排 sidecar 執行檔或模型路徑（例如 macOS .app 套件內部路徑），同步更新路由路徑
+        let exe_trimmed = config.neural_reranker_exe_path.trim();
+        let model_trimmed = config.neural_reranker_model_path.trim();
+        if !exe_trimmed.is_empty() || !model_trimmed.is_empty() {
+            let exe_opt = (!exe_trimmed.is_empty()).then(|| PathBuf::from(exe_trimmed));
+            let model_opt = (!model_trimmed.is_empty()).then(|| PathBuf::from(model_trimmed));
+            ruhi::router::neural_reranker::set_sidecar_paths(exe_opt, model_opt);
         }
 
         if config.mount_extensions && !self.mount_extensions {
@@ -1983,5 +1997,50 @@ pub(crate) mod tests {
 
         drop(sess);
         let _ = std::fs::remove_dir_all(&user_dir);
+    }
+
+    #[test]
+    fn test_neural_reranker_sidecar_paths_config_backward_compat() {
+        let _guard = lock_test_runtime();
+
+        // 1. 既有 Android 精簡 JSON（省略 sidecar 路徑欄位）應能向下相容解析並預設為空字串
+        let legacy_json = r#"{"chinese_keyboard_mode":"hsu","enable_neural_reranker":false}"#;
+        let legacy_cfg: RuhiSessionConfig =
+            serde_json::from_str(legacy_json).expect("legacy config JSON must deserialize");
+        assert_eq!(legacy_cfg.neural_reranker_exe_path, "");
+        assert_eq!(legacy_cfg.neural_reranker_model_path, "");
+        assert!(!legacy_cfg.enable_neural_reranker);
+        assert_eq!(legacy_cfg.chinese_keyboard_mode, "hsu");
+
+        // 2. 指定 macOS .app 套件 sidecar 路徑時應正確解析並套用而不發生異常，且不影響 Android 預設行為
+        let macos_json = r#"{
+            "chinese_keyboard_mode": "standard",
+            "neural_reranker_exe_path": " /Applications/RuhI.app/Contents/MacOS/ruhi_reranker ",
+            "neural_reranker_model_path": "/Applications/RuhI.app/Contents/Resources/data/rlnm_zh_tw.bin"
+        }"#;
+        let macos_cfg: RuhiSessionConfig =
+            serde_json::from_str(macos_json).expect("macos sidecar config JSON must deserialize");
+        assert_eq!(
+            macos_cfg.neural_reranker_exe_path,
+            " /Applications/RuhI.app/Contents/MacOS/ruhi_reranker "
+        );
+        assert_eq!(
+            macos_cfg.neural_reranker_model_path,
+            "/Applications/RuhI.app/Contents/Resources/data/rlnm_zh_tw.bin"
+        );
+        assert_eq!(macos_cfg.chinese_keyboard_mode, "standard");
+
+        if let Some(data_dir) = repo_data_dir() {
+            let mut sess = RuhiSession::new(&data_dir, legacy_cfg);
+            let tmp_dir = new_temp_user_dir("sidecar_cfg");
+            isolate_session_user_dir(&mut sess, &tmp_dir);
+            let snap = sess.apply_config(macos_cfg);
+            assert_eq!(snap.keyboard_mode, "standard");
+            assert!(!sess.neural_reranker_configured);
+            drop(sess);
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            // 還原全域 sidecar 路徑狀態，避免干擾後續測試
+            ruhi::router::neural_reranker::set_sidecar_paths(None, None);
+        }
     }
 }
