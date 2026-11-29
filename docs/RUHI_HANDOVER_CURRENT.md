@@ -1,4 +1,4 @@
-# RuhI 現況交接書（v1.0.0 正式版，2026-12-03）
+# RuhI 現況交接書（v0.9.7.11.29 跨平台預發佈版，2026-11-29；目標 2026-12-03 釋出 v1.0.0 正式版）
 
 > 本文件為每次新對話啟動時應優先閱讀的單一權威實況摘要，取代過時之過渡期筆記。  
 > 更早期歷程仍留存於 [`CHANGELOG.md`](../CHANGELOG.md) 與 [`RUHI_V1_BENCHMARK_REPORT.md`](RUHI_V1_BENCHMARK_REPORT.md)，使用者操作手冊請見 [`USER_MANUAL.md`](USER_MANUAL.md)。
@@ -7,7 +7,7 @@
 
 ## 一、目前穩定基準點（Milestone Snapshot）
 
-- **目前釋出版本**：**`RuhI v1.0.0` 正式版**（2026-12-03）
+- **目前釋出版本**：**`RuhI v0.9.7.11.29` 跨平台預發佈版**（2026-11-29；目標 `2026-12-03` 釋出 `v1.0.0` 正式版）
 - **活躍雙向神經模型組合（定案保留 `C6`）**：
   - **正向 (L2R)**：[`rlnm_zh_tw.bin`](../ruhi_lexicon/data/rlnm_zh_tw.bin)（`C6-L2R-32k`，`22,847,208` 位元組、`payload_fnv64 = 0x6901f0ff1187b536`、SHA-256 `e95b54d166e89e5853eea3949ebc0f3b4966416579a3c79f59bf8b7eef250eb6`）
   - **逆向 (R2L)**：[`rlnm_zh_tw_r2l.bin`](../ruhi_lexicon/data/rlnm_zh_tw_r2l.bin)（`C6-R2L-32k`，`22,847,208` 位元組、`payload_fnv64 = 0xae811525a1c68037`、SHA-256 `a53fb9ecff2258b4e06e939b0fe7e3f59ca078c0a1c21d8459e2c0eff3c6b6da`）
@@ -22,7 +22,7 @@
 
 ---
 
-## 二、量化評測指標（`v1.0.0` 正式版實測）
+## 二、量化評測指標（`v0.9.7.11.29` 預發佈凍結基準實測）
 
 | 資料集與規模 | 模式 | CER | 總字錯數 | 整句完全命中率 | 關鍵說明 |
 |---|---|---:|---:|---:|---|
@@ -38,7 +38,7 @@
 
 ---
 
-## 三、`v1.0.0` 正式版核心能力摘要
+## 三、`v0.9.7.11.29` 跨平台預發佈版核心能力摘要
 
 1. **異體雙寫自動記憶與歐文偏好學習（[`variant_prefs.rs`](../ruhi-core/src/router/variant_prefs.rs) ＋ `user_western_prefs.json`）**：
    - 以 `OnceLock` 旁表索引 `cache_lm_key()` 嚴守零 COM ABI 結構變動，支援 `general`、`official_tw`（中華民國公文書正寫偏好）與 `custom` 異體雙寫自動記憶，並具備姓氏／人名保護與神經重排後覆寫防護。
@@ -57,6 +57,10 @@
 6. **跨平台《完整使用者手冊》、桌機字型修正與雙平台速查入口**：
    - 撰就完整《[使用者手冊](USER_MANUAL.md)》，彙整桌機與手機雙平台安裝、全輸入方案速查與疑難排解入口。
    - 修補 Windows 桌機候選窗／狀態欄之 IAST 梵巴轉寫與天城體（Devanagari）字型顯示回退問題。
+7. **Phase 0–2 跨平台桌面／行動統一會話核心與 Linux／macOS 預發佈整合**：
+   - **Phase 0（[`ruhi-session/`](../ruhi-session/)）**：完成統一跨平台輸入工作階段核心與 C-ABI（[`ruhi_session.h`](../ruhi-session/include/ruhi_session.h)、[`RuhiSessionBridge.swift`](../ruhi-session/include/RuhiSessionBridge.swift)），並供 `ruhi-android-jni`、Linux 與 macOS 共用。
+   - **Phase 1（Linux [`ruhi-linux/`](../ruhi-linux/)）**：完成 `fcitx5-ruhi` 原生模組 `ruhi.so`（[`ruhi_fcitx5.cpp`](../ruhi-linux/src/ruhi_fcitx5.cpp)）、Unix Domain Socket `ruhi_reranker` 側車橋接、`CMakeLists.txt` 與 `PKGBUILD` 打包定義（預發佈版本 `0.9.7`／`0.9.7.11.29`）。
+   - **Phase 2（macOS [`ruhi-macos/`](../ruhi-macos/) ＋ [`scripts/build_macos.sh`](../scripts/build_macos.sh)）**：完成基於 `InputMethodKit` 與 SwiftUI 之 `RuhI.app` 原生輸入法（`CFBundleShortVersionString = 0.9.7.11.29`），與 Universal Binary（`arm64` + `x86_64`）`.app`／`.zip`／`.pkg` 建置封裝腳本。
 
 ---
 
@@ -69,8 +73,8 @@
 
 ---
 
-## 五、後續演進方向（`v1.1+`）
+## 五、後續演進方向（`v1.0.0` 正式版暨後續迭代）
 
-1. **Linux Fcitx5 轉接層與跨平台同步**：推進 Linux Fcitx5 原生轉接介面整合，並支援桌機與 Android 間之 `user_dict.tsv`、`variant_prefs.json` 與 `user_western_prefs.json` 加密／匿名化匯出匯入。
+1. **`v1.0.0` 正式版發布準備（目標 `2026-12-03`）與跨平台同步**：完成 Linux `fcitx5-ruhi` 與 macOS `RuhI.app` 預發佈實機驗證，並推進桌機（Windows／Linux／macOS）與 Android 間之 `user_dict.tsv`、`variant_prefs.json` 與 `user_western_prefs.json` 加密／匿名化匯出匯入。
 2. **社群擴充套件生態系（P2-4）**：基於 [`extensions.rs`](../ruhi-core/src/extensions.rs) 與 `vi-telex` / `fr-azerty` / `shape-demo` 範本，持續擴展台語白話字／客語羅馬字與更多專業字形碼套件。
 3. **跨句長窗語料與神經模型迭代（`C8+`）**：在維持 `35 ms` 側車延遲上限與不退步閘門之前提下，評估更長跨句脈絡視窗與高技術文件比例語料對 `tech_doc` 及長句命中率之進一步增益。

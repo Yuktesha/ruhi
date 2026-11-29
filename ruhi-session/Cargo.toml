@@ -1,6 +1,6 @@
 [package]
 name = "ruhi-session"
-version = "1.0.0"
+version = "0.9.7"
 edition = "2021"
 authors = ["RuhOS Community", "大十"]
 description = "RuhI (如喜) Cross-Platform Input Session Core & Unified C-ABI (Android / Linux / macOS / iOS)"

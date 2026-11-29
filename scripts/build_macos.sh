@@ -19,7 +19,7 @@ SKIP_TESTS=0
 usage() {
     cat <<'EOF'
 用法: scripts/build_macos.sh [選項]
-  --version <ver>           指定發布版本號（預設自 ruhi-core/Cargo.toml 讀取）
+  --version <ver>           指定發布版本號（預設自 ruhi-macos/Resources/Info.plist 讀取，若無則回退至 ruhi-core/Cargo.toml）
   --arch <universal|arm64|x86_64>
                             指定建置目標架構（預設: universal）
   --extra-data-dir <dir>    選配二進位模型目錄（如 ngram_zh_tw.bin、rlnm_zh_tw.bin、rlnm_zh_tw_r2l.bin）
@@ -83,11 +83,20 @@ if [ -n "$EXTRA_DATA_DIR" ] && [ ! -d "$EXTRA_DATA_DIR" ]; then
     exit 1
 fi
 
+if [ -z "$VERSION" ] && [ -f "$ROOT/ruhi-macos/Resources/Info.plist" ]; then
+    if [ -x "/usr/libexec/PlistBuddy" ]; then
+        VERSION="$("/usr/libexec/PlistBuddy" -c "Print :CFBundleShortVersionString" "$ROOT/ruhi-macos/Resources/Info.plist" 2>/dev/null || true)"
+    elif command -v python3 >/dev/null 2>&1; then
+        VERSION="$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb")).get("CFBundleShortVersionString", ""))' "$ROOT/ruhi-macos/Resources/Info.plist" 2>/dev/null || true)"
+    else
+        VERSION="$(sed -n '/<key>CFBundleShortVersionString<\/key>/{n;s/.*<string>\([^<]*\)<\/string>.*/\1/p;q;}' "$ROOT/ruhi-macos/Resources/Info.plist" 2>/dev/null || true)"
+    fi
+fi
 if [ -z "$VERSION" ]; then
     VERSION="$(sed -nE 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$ROOT/ruhi-core/Cargo.toml" | head -n1)"
 fi
 if [ -z "$VERSION" ]; then
-    echo "[錯誤] 無法自 $ROOT/ruhi-core/Cargo.toml 解析版本號" >&2
+    echo "[錯誤] 無法自 $ROOT/ruhi-macos/Resources/Info.plist 或 $ROOT/ruhi-core/Cargo.toml 解析版本號" >&2
     exit 1
 fi
 

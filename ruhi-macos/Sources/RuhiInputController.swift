@@ -26,6 +26,7 @@ public final class RuhiInputController: IMKInputController {
     private var lastCapsLockState: Bool?
     private var lastModifierCycleTime: TimeInterval = 0
     private var configObserver: NSObjectProtocol?
+    private let appDisplayVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.9.7.11.29"
 
     public override init!(server: IMKServer!, delegate: Any!, client inputClient: Any!) {
         super.init(server: server, delegate: delegate, client: inputClient)
@@ -232,7 +233,7 @@ public final class RuhiInputController: IMKInputController {
             keyEquivalent: ""
         ))
         menu.addItem(NSMenuItem(
-            title: "關於 如喜輸入法 RuhI v1.0.0",
+            title: "關於 如喜輸入法 RuhI v\(appDisplayVersion)",
             action: #selector(showAbout(_:)),
             keyEquivalent: ""
         ))
@@ -279,7 +280,7 @@ public final class RuhiInputController: IMKInputController {
         NSApp.activate(ignoringOtherApps: true)
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "如喜輸入法 RuhI",
-            .applicationVersion: "1.0.0",
+            .applicationVersion: appDisplayVersion,
             .version: "10",
         ])
     }

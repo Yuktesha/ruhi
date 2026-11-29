@@ -1,6 +1,6 @@
 # 如喜（RuhI）通用智慧型輸入法 — 改版說明 (Changelog)
 
-## v1.0.0 (2026-12-03) — 全平台正式版釋出：語意精度突破、近期二字以上頭碼、Android 全功能鍵盤與 P2-4 擴充執行期掛載
+## v0.9.7.11.29 (2026-11-29) — 跨平台預發佈版：語意精度突破、近期頭碼、Android 全功能、Linux Fcitx5 與 macOS InputMethodKit
 
 ### 🎯 語意精度與 `tech_doc`／跨詞指代全面提升（開發集 CER **`2.02%`** / 整句完全命中 **`83.79%`**）
 - **詞彙、詞素本體論與跨子句指代精進**：
@@ -23,6 +23,11 @@
 
 ### 🧩 P2-4 四層宣告式擴充執行期掛載（[`extensions.rs`](ruhi-core/src/extensions.rs)）
 - **執行期熱掛載與切換**：完成零 COM ABI 變動之擴充套件載入、驗證與執行期切換管線，並隨附 `vi-telex`（越南語 Telex）、`fr-azerty`（法語 AZERTY）與 `shape-demo`（字形碼示範）三類正式範例套件（詳見 [`ruhi_lexicon/data/extensions/README.md`](ruhi_lexicon/data/extensions/README.md)）。
+
+### 🖥️ 跨平台 `ruhi-session` C-ABI、Linux `fcitx5-ruhi` 與 macOS `RuhI.app` 預發佈支援
+- **統一跨平台工作階段核心（[`ruhi-session/`](ruhi-session/)）**：建立純 Rust 跨平台輸入工作階段核心與統一 C-ABI（[`ruhi_session.h`](ruhi-session/include/ruhi_session.h) ＋ [`RuhiSessionBridge.swift`](ruhi-session/include/RuhiSessionBridge.swift)），為 Android JNI、Linux 與 macOS 提供一致的組字狀態、候選詞快照與組態存取介面。
+- **Linux `fcitx5-ruhi` 原生引擎（[`ruhi-linux/`](ruhi-linux/)）**：新增 Fcitx5 5.1+ 模組 `ruhi.so`（[`ruhi_fcitx5.cpp`](ruhi-linux/src/ruhi_fcitx5.cpp)）搭配 Unix Domain Socket 離線神經重排側車 `ruhi_reranker`，並提供 `CMakeLists.txt` 與 Arch Linux `PKGBUILD` 封裝腳本。
+- **macOS `RuhI.app` 原生輸入法（[`ruhi-macos/`](ruhi-macos/) ＋ [`scripts/build_macos.sh`](scripts/build_macos.sh)）**：基於 `InputMethodKit`（`RuhiInputController`、`RuhiCandidatePanel` 與 SwiftUI 偏好設定視窗）實作 macOS 13.0+ 輸入法套件，搭配支援 Universal Binary（`arm64` + `x86_64`）與 `.app`／`.zip`／`.pkg` 之自動化建置封裝流程。
 
 ### 📖 跨平台《完整使用者手冊》、桌機字型修正與雙平台速查入口
 - **官方手冊與雙平台速查**：正式收錄《[完整使用者手冊](docs/USER_MANUAL.md)》，彙整 Windows 與 Android 雙平台安裝、全輸入方案速查與快捷鍵說明。
