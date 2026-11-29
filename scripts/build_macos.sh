@@ -270,6 +270,7 @@ if [ "$SKIP_TESTS" -eq 0 ]; then
 
     TEST_BIN="$WORK_DIR/test_ruhi_macos_bridge"
     swiftc \
+        -parse-as-library \
         -target "$HOST_SWIFT_TARGET" \
         "${SWIFTC_SDK_ARGS[@]}" \
         -import-objc-header "$ROOT/ruhi-session/include/ruhi_session.h" \

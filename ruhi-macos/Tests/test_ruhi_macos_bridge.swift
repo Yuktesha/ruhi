@@ -224,7 +224,12 @@ private func runSessionBridgeEndToEndTests() {
     print("[PASS] RuhiSessionBridge end-to-end checks")
 }
 
-runKeyMapperTests()
-runUtf16OffsetTests()
-runSessionBridgeEndToEndTests()
-print("ALL MACOS BRIDGE TESTS PASSED")
+@main
+enum RuhiMacOSBridgeTestRunner {
+    static func main() {
+        runKeyMapperTests()
+        runUtf16OffsetTests()
+        runSessionBridgeEndToEndTests()
+        print("ALL MACOS BRIDGE TESTS PASSED")
+    }
+}
