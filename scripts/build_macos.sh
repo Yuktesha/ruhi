@@ -73,7 +73,7 @@ done
 case "$ARCH" in
     universal|arm64|x86_64) ;;
     *)
-        echo "[錯誤] 不支援的架構選項: $ARCH（僅允許 universal、arm64、x86_64）" >&2
+        echo "[錯誤] 不支援的架構選項: ${ARCH}（僅允許 universal、arm64、x86_64）" >&2
         exit 1
         ;;
 esac
@@ -465,7 +465,7 @@ for bin_name in longkan.bin ngram_zh_tw.bin rlnm_zh_tw.bin rlnm_zh_tw_r2l.bin; d
         fi
         echo "  [資源驗證] $bin_name | SHA256=$digest"
     else
-        echo "  [提示] 未找到選配模型 $bin_name，將不納入此次封裝。"
+        echo "  [提示] 未找到選配模型 ${bin_name}，將不納入此次封裝。"
     fi
 done
 
@@ -608,7 +608,7 @@ if [ "$HAS_PKGBUILD" -eq 1 ]; then
     pkgbuild \
         --component "$APP_DIR" \
         --install-location "/Library/Input Methods" \
-        --identifier "org.ruhos.inputmethod.RuhI" \
+        --identifier "org.ruhos.ruhi.inputmethod.RuhI" \
         --version "$VERSION" \
         "$PKG_OUT"
     compute_sha256_file "$PKG_OUT" "${PKG_OUT}.sha256"
