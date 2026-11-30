@@ -26,6 +26,10 @@ jobs:
         run: cargo run --release --bin ruhi_lkbin -- ../ruhi_lexicon/data/longkan.tsv
         working-directory: ruhi-core
 
+      - name: Generate lexicon_core.bin from canonical lexicon_core.tsv
+        run: cargo run --release --bin ruhi_lexbin -- ../ruhi_lexicon/data/lexicon_core.tsv
+        working-directory: ruhi-core
+
       - name: Run ruhi-core tests
         run: cargo test --verbose
         working-directory: ruhi-core

@@ -126,7 +126,7 @@ const INANIMATE_PREDICATE_CUES: &[&str] = &[
     "轉變成", "聯結", "連結", "助益", "運作", "運行", "包含", "含有", "具有", "提供", "支援",
     "採用", "基於", "屬於", "位於", "儲存", "消耗", "發光", "發熱", "融化", "蒸發", "燃燒",
     "損壞", "故障", "上市", "推出", "代表著", "指的", "是指", "表達", "變成一", "隨著",
-    "帶領", "產生",
+    "帶領", "產生", "被舉得", "無怨無悔", "往上昇", "意指", "的意思",
 ];
 
 const HUMAN_PREDICATE_CUES: &[&str] = &[
@@ -137,7 +137,8 @@ const HUMAN_PREDICATE_CUES: &[&str] = &[
     "死了", "生病", "受傷", "吃飯", "睡覺", "起床", "回家", "出門", "旅遊", "聊天", "道歉",
     "感謝", "原諒", "照顧", "陪伴", "拒絕", "答應", "反對", "批評", "稱讚", "抱怨", "提醒",
     "邀請", "見面", "親自", "測試", "享受", "贖罪", "從事", "受過", "稍等", "心不在焉",
-    "看著書", "看書", "啟蒙", "攜帶", "抓住", "平和",
+    "看著書", "看書", "啟蒙", "攜帶", "抓住", "平和", "擔負", "養育", "運用",
+    "傷害", "執著", "無辜", "到達",
 ];
 
 /// 有生主體專屬生理／狀態謂語（人類與動物皆可，但無生事物「它」不適用；僅用於阻擋跨句無生先行詞誤導）
@@ -168,7 +169,7 @@ const INANIMATE_ANTECEDENTS: &[&str] = &[
     "工具", "方法", "方案", "問題", "現象", "電腦", "手機", "檔案", "裝置", "機器", "食物",
     "玩具", "文章", "書籍", "宇宙", "本體", "理念", "行為", "知識", "神經纖維", "神經細胞",
     "香蕉皮", "音根", "子音", "客體", "物質", "衣服", "法門", "形式", "模型", "架構", "模組",
-    "演算法", "資料庫", "伺服器", "快取", "引擎", "視窗", "介面",
+    "演算法", "資料庫", "伺服器", "快取", "引擎", "視窗", "介面", "精神食糧", "必要條件",
 ];
 
 /// 跨句前文補充無生／技術載體先行詞，供跨句「它」指代消歧使用（僅限具體器物／軟體／媒體載體，排除廣泛抽象名詞以免誤傷下句）
@@ -519,7 +520,10 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
             continue;
         }
 
-        // (B) 陰性女性線索
+        // (B) 陰性女性線索（含配偶詞位於代詞右側時對男性主詞之反向防護）
+        let has_right_spouse_only = !has_female
+            && !has_male
+            && spouse_female_indices.iter().any(|&s_idx| s_idx > p_idx);
         if has_female && !has_male {
             match p_kind {
                 PronounKind::She => total_score += 2.0,
@@ -531,6 +535,12 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
                 PronounKind::He => total_score += 1.4,
                 PronounKind::She => total_score -= 1.0,
                 PronounKind::It | PronounKind::Animal => total_score -= 0.8,
+            }
+        } else if has_right_spouse_only {
+            match p_kind {
+                PronounKind::He => total_score += 1.6,
+                PronounKind::She => total_score -= 1.2,
+                _ => {}
             }
         }
 

@@ -385,13 +385,15 @@ impl FourCornerEngine {
                     if let Some(last_ch) = ctx_str.chars().last() {
                         if entry.text.chars().count() == 1 {
                             let compound = format!("{}{}", last_ch, entry.text);
-                            if let Some(ids) = lex.word_index.get(&compound) {
-                                if let Some(&first_id) = ids.first() {
-                                    if let Some(lex_e) = lex.entries.get(first_id) {
-                                        if lex_e.weight >= 450 {
-                                            score += ((lex_e.weight as f64) * 0.42).min(260.0);
-                                        }
-                                    }
+                            let mut max_w: Option<u32> = None;
+                            lex.for_each_word_match(&compound, |lex_e| {
+                                if max_w.map(|w| lex_e.weight > w).unwrap_or(true) {
+                                    max_w = Some(lex_e.weight);
+                                }
+                            });
+                            if let Some(w) = max_w {
+                                if w >= 450 {
+                                    score += ((w as f64) * 0.42).min(260.0);
                                 }
                             }
                         }

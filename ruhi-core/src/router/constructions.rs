@@ -4170,6 +4170,7 @@ impl TransitionEngine {
     fn slot_d012(&self, ctx: &SubRuleCtx<'_>) -> f64 {
         let mut bonus = 0.0f64;
         let curr_word = ctx.curr_word;
+        let prev_word = ctx.prev_word;
         let end_idx = ctx.end_idx;
         let dag = ctx.dag;
         // 2. `C05` 框式介詞構式 `[以] + [1~3個詞元] + [為由/為主/為例/為準/為限/為榮/為恥/為生/來看/而言]` vs. 時間完成副詞 `[已] + [離開/完成...]`：
@@ -4216,25 +4217,41 @@ impl TransitionEngine {
                     })
                 })
                 .unwrap_or(false);
-            let next_is_telic_verb = dag
-                .get(&end_idx)
-                .map(|ns| {
-                    ns.iter().any(|m| {
-                        matches!(
-                            m.word.as_str(),
-                            "離開" | "完成" | "結束" | "成為" | "進入" | "超過" | "抵達" | "收到"
-                                | "決定" | "通過" | "下班" | "出發" | "去世" | "結婚" | "畢業"
-                        )
+            let shatters_yi_compound = ctx.start_idx >= 1
+                && dag.get(&(ctx.start_idx - 1)).is_some_and(|ns| {
+                    ns.iter().any(|m| m.length() == 2 && m.word.ends_with('已'))
+                });
+            let prev_blocks_yi_aspect = shatters_yi_compound
+                || matches!(
+                    prev_word,
+                    "可" | "所" | "何" | "足" | "難" | "得" | "用" | "藉"
+                );
+            let next_is_telic_verb = !prev_blocks_yi_aspect
+                && dag
+                    .get(&end_idx)
+                    .map(|ns| {
+                        ns.iter().any(|m| {
+                            matches!(
+                                m.word.as_str(),
+                                "離開" | "完成" | "結束" | "成為" | "進入" | "超過" | "抵達" | "收到"
+                                    | "決定" | "通過" | "下班" | "出發" | "去世" | "結婚" | "畢業"
+                                    | "看到" | "看見" | "發展" | "記錄" | "確認" | "形成"
+                            )
+                        })
                     })
-                })
-                .unwrap_or(false);
+                    .unwrap_or(false);
+            let next_is_passive_yi = !prev_blocks_yi_aspect
+                && dag
+                    .get(&end_idx)
+                    .map(|ns| ns.iter().any(|m| m.word == "被"))
+                    .unwrap_or(false);
             if has_yi_wei_frame {
                 if curr_word == "以" {
                     bonus += 35.0;
                 } else {
                     bonus -= 34.0;
                 }
-            } else if next_is_telic_verb {
+            } else if next_is_telic_verb || next_is_passive_yi {
                 if curr_word == "已" {
                     bonus += 28.0;
                 } else {
@@ -4703,15 +4720,38 @@ impl TransitionEngine {
         let dag = ctx.dag;
         // 12. `C17` 法律道德權益「權利（人民有投票的權利）」vs. 政治支配力量「權力（總統的權力很大）」：
         if matches!(curr_word, "權利" | "權力") {
-            let has_rights_ctx = prefix_words.iter().rev().take(5).any(|&w| {
+            let left_rights = prefix_words.iter().rev().take(5).any(|&w| {
                 matches!(
                     w,
                     "人民" | "公民" | "選民" | "勞工" | "民眾" | "個人" | "兒童" | "消費者"
                         | "人權" | "基本" | "投票" | "選舉" | "罷免" | "言論" | "受教" | "生存"
                         | "工作" | "隱私" | "著作" | "專利" | "財產" | "享有" | "保障" | "維護"
                         | "爭取" | "放棄" | "剝奪" | "侵害" | "主張" | "義務"
+                        | "沒有" | "無" | "社會" | "道德" | "合法" | "平等" | "同等"
                 )
             });
+            let right_has_yiwu = dag
+                .get(&end_idx)
+                .map(|ns| {
+                    ns.iter().any(|m| {
+                        m.word == "義務"
+                            || (matches!(m.word.as_str(), "和" | "與" | "及")
+                                && dag
+                                    .get(&m.end_idx)
+                                    .map(|ns2| ns2.iter().any(|m2| m2.word == "義務"))
+                                    .unwrap_or(false))
+                    })
+                })
+                .unwrap_or(false);
+            let right_has_rights_verb = dag
+                .get(&end_idx)
+                .map(|ns| {
+                    ns.iter().any(|m| {
+                        matches!(m.word.as_str(), "享受" | "享有" | "憎恨")
+                    })
+                })
+                .unwrap_or(false);
+            let has_rights_ctx = left_rights || right_has_yiwu || right_has_rights_verb;
             let has_power_ctx = prefix_words.iter().rev().take(5).any(|&w| {
                 matches!(
                     w,
@@ -4731,7 +4771,7 @@ impl TransitionEngine {
                     })
                 })
                 .unwrap_or(false);
-            if has_rights_ctx && !has_power_ctx {
+            if right_has_yiwu || (has_rights_ctx && !has_power_ctx) {
                 if curr_word == "權利" {
                     bonus += 35.0;
                 } else {
@@ -8218,7 +8258,13 @@ impl TransitionEngine {
                     prev_word,
                     "如何" | "無法" | "即使" | "是否" | "能否" | "自己" | "現在" | "決定"
                         | "才智" | "字母" | "數詞" | "音序" | "標準" | "閱讀" | "審校" | "密度"
-                ) || right_has_zhijian_bracket;
+                        | "陣列" | "鍵位" | "模組" | "字形" | "字型" | "字元" | "語法" | "符號"
+                        | "構式" | "欄位" | "按鈕"
+                ) || (prev_word == "詞"
+                    && matches!(
+                        ctx.prev2_word,
+                        "同音" | "多音" | "破音" | "功能" | "單" | "雙字" | "複合"
+                    )) || right_has_zhijian_bracket;
                 let is_yu3_lang_morpheme = matches!(
                     prev_word,
                     "母" | "雙" | "敬" | "塔" | "動態" | "搭配" | "計算"
@@ -9645,12 +9691,21 @@ impl TransitionEngine {
                             | "真正" | "精神" | "優秀" | "傑出" | "好" | "年長" | "年輕"
                     )
                 });
-                let left_is_term_or_quote = matches!(
-                    prev_word,
-                    "梵文" | "拉丁文" | "字面" | "原" | "本" | "亦" | "即" | "詞" | "字" | "名詞"
-                        | "思考" | "薄伽梵"
-                );
-                if right_is_zhe {
+                let shatters_yiyi = prev_word == "亦"
+                    && (right_nodes_31_5.is_empty()
+                        || (ctx.start_idx >= 1
+                            && ctx.dag.get(&(ctx.start_idx - 1)).is_some_and(|ns| {
+                                ns.iter().any(|m| m.word == "意義")
+                            })));
+                let left_is_term_or_quote = !shatters_yiyi
+                    && matches!(
+                        prev_word,
+                        "梵文" | "拉丁文" | "字面" | "原" | "本" | "亦" | "即" | "詞" | "字"
+                            | "名詞" | "思考" | "薄伽梵"
+                    );
+                if shatters_yiyi && curr_word == "意為" {
+                    bonus -= 24.0;
+                } else if right_is_zhe {
                     if curr_word == "意味" {
                         bonus += 28.0;
                     } else {
@@ -19178,6 +19233,91 @@ impl TransitionEngine {
 
         bonus.clamp(-35.0, 35.0)
     }
+
+    #[inline(never)]
+    fn slot_d290(&self, ctx: &SubRuleCtx<'_>) -> f64 {
+        let mut bonus = 0.0f64;
+        let curr_word = ctx.curr_word;
+        let prev_word = ctx.prev_word;
+        let right_nodes = ctx.right_nodes_at_end;
+
+        // A. 拓撲結構 IV 原因／目的連詞「[為／因為／由於] + X + 而 + V」vs「兒」
+        if matches!(curr_word, "而" | "兒") {
+            let blocked_er = matches!(
+                prev_word,
+                "女" | "男" | "小" | "嬰" | "幼" | "孤" | "孩" | "胎" | "妻"
+                    | "少" | "徒" | "健" | "馬" | "花" | "鳥" | "魚" | "這" | "那"
+            );
+            let has_causal_left = ctx
+                .prefix_words
+                .iter()
+                .rev()
+                .take(8)
+                .any(|&w| matches!(w, "為" | "因為" | "由於" | "因"))
+                || matches!(
+                    prev_word,
+                    "人" | "福祉" | "快樂" | "憂愁" | "至老" | "老"
+                );
+            let has_verb_right = right_nodes.iter().any(|m| {
+                matches!(
+                    m.word.as_str(),
+                    "工作" | "掉淚" | "無法" | "不能" | "不" | "未" | "一無" | "一無所成"
+                        | "努力" | "奮鬥" | "存在" | "改變" | "失去" | "感到"
+                ) || (m.word == "掉"
+                    && ctx
+                        .dag
+                        .get(&m.end_idx)
+                        .is_some_and(|nx| nx.iter().any(|n2| n2.word == "淚")))
+            });
+            if !blocked_er && has_causal_left && has_verb_right {
+                if curr_word == "而" {
+                    bonus += 22.0;
+                } else {
+                    bonus -= 20.0;
+                }
+            }
+        }
+
+        // B. 句末程度補語「已極」vs 並列連詞「以及」（句尾不可能出現並列連詞）
+        if matches!(curr_word, "已極" | "以及") && right_nodes.is_empty() {
+            if curr_word == "已極" {
+                bonus += 24.0;
+            } else {
+                bonus -= 24.0;
+            }
+        }
+
+        // C. 拓撲結構 III「先驗」vs「鮮豔」上下文雙向分流
+        if matches!(curr_word, "先驗" | "鮮豔") {
+            let is_prior_ctx = right_nodes.iter().any(|m| {
+                matches!(
+                    m.word.as_str(),
+                    "權重" | "機率" | "分布" | "分佈" | "知識" | "假設" | "條件" | "概念"
+                )
+            }) || matches!(prev_word, "單字" | "全域" | "統計" | "貝氏");
+            let is_vivid_ctx = right_nodes.iter().any(|m| {
+                matches!(
+                    m.word.as_str(),
+                    "色彩" | "顏色" | "奪目" | "花朵" | "色澤" | "外衣" | "羽毛"
+                )
+            });
+            if is_prior_ctx && !is_vivid_ctx {
+                if curr_word == "先驗" {
+                    bonus += 24.0;
+                } else {
+                    bonus -= 22.0;
+                }
+            } else if is_vivid_ctx && !is_prior_ctx {
+                if curr_word == "鮮豔" {
+                    bonus += 24.0;
+                } else {
+                    bonus -= 22.0;
+                }
+            }
+        }
+
+        bonus.clamp(-35.0, 35.0)
+    }
 }
 
 static DISPATCH_SPECS: &[DispatchSlotSpec] = &[
@@ -19471,4 +19611,5 @@ static DISPATCH_SPECS: &[DispatchSlotSpec] = &[
     DispatchSlotSpec { rule_id: "cjk_sub_guard_rbk_round6_s5_and_live_disambiguation", words: &["埠", "號", "不", "不出", "以", "已", "一句", "氣得", "依據", "畫", "話", "化", "原型", "圓形", "形態", "型態"], eval: TransitionEngine::slot_d287 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_rbl_round8_nine_live_constructions", words: &["可以", "已", "渴", "檔案", "建立", "當", "按鍵", "案件", "按", "力", "舊", "就", "到貨", "倒貨", "或者", "或", "部", "不", "事", "不是", "坐", "出", "作出", "做出", "動畫", "話", "動", "誓死", "是", "死的", "花瓣", "花", "瓣", "辦", "半", "毛錢", "錢", "前", "的", "地", "正經", "政經"], eval: TransitionEngine::slot_d288 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_rbm_round9_six_live_constructions", words: &["一家親", "侵蝕", "常在", "長在"], eval: TransitionEngine::slot_d289 },
+    DispatchSlotSpec { rule_id: "cjk_sub_guard_v098_er_yiji", words: &["而", "兒", "已極", "以及", "先驗", "鮮豔"], eval: TransitionEngine::slot_d290 },
 ];

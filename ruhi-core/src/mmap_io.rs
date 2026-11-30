@@ -5,13 +5,14 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 
-/// 作業系統原生唯讀記憶體映射緩衝區（Windows `CreateFileMappingW` / `MapViewOfFile`；非 Windows 採用唯讀緩衝區）
+/// 作業系統原生唯讀記憶體映射緩衝區（Windows `CreateFileMappingW` / `MapViewOfFile`；Unix/macOS/Linux/Android/iOS `mmap(PROT_READ, MAP_PRIVATE)`；其餘平台採用唯讀緩衝區）
+#[derive(Debug)]
 pub struct ReadOnlyMmap {
     ptr: *const u8,
     len: usize,
     #[cfg(target_os = "windows")]
     mapping_handle: isize,
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", unix)))]
     _owned_fallback: Vec<u8>,
 }
 
@@ -87,6 +88,63 @@ mod win_mmap {
     }
 }
 
+#[cfg(all(unix, not(target_os = "windows")))]
+mod unix_mmap {
+    use core::ffi::c_void;
+    use std::fs::File;
+    use std::io;
+    use std::os::unix::io::AsRawFd;
+
+    const PROT_READ: i32 = 0x1;
+    const MAP_PRIVATE: i32 = 0x02;
+    const MAP_FAILED: *mut c_void = (!0usize) as *mut c_void;
+
+    #[cfg(target_pointer_width = "64")]
+    type OffT = i64;
+    #[cfg(target_pointer_width = "32")]
+    type OffT = i32;
+
+    extern "C" {
+        fn mmap(
+            addr: *mut c_void,
+            len: usize,
+            prot: i32,
+            flags: i32,
+            fd: i32,
+            offset: OffT,
+        ) -> *mut c_void;
+        fn munmap(addr: *mut c_void, len: usize) -> i32;
+    }
+
+    pub fn map_file(file: &File, len: usize) -> io::Result<*const u8> {
+        if len == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "empty file"));
+        }
+        unsafe {
+            let ptr = mmap(
+                core::ptr::null_mut(),
+                len,
+                PROT_READ,
+                MAP_PRIVATE,
+                file.as_raw_fd(),
+                0,
+            );
+            if ptr == MAP_FAILED || ptr.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(ptr as *const u8)
+        }
+    }
+
+    pub fn unmap(ptr: *const u8, len: usize) {
+        if !ptr.is_null() && len > 0 {
+            unsafe {
+                let _ = munmap(ptr as *mut c_void, len);
+            }
+        }
+    }
+}
+
 impl ReadOnlyMmap {
     pub fn open(path: &Path) -> io::Result<Self> {
         let file = File::open(path)?;
@@ -103,7 +161,12 @@ impl ReadOnlyMmap {
                 mapping_handle,
             })
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(all(unix, not(target_os = "windows")))]
+        {
+            let ptr = unix_mmap::map_file(&file, len)?;
+            Ok(Self { ptr, len })
+        }
+        #[cfg(not(any(target_os = "windows", unix)))]
         {
             drop(file);
             if len == 0 {
@@ -141,6 +204,10 @@ impl Drop for ReadOnlyMmap {
         #[cfg(target_os = "windows")]
         {
             win_mmap::unmap(self.ptr, self.mapping_handle);
+        }
+        #[cfg(all(unix, not(target_os = "windows")))]
+        {
+            unix_mmap::unmap(self.ptr, self.len);
         }
     }
 }

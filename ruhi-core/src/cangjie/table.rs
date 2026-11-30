@@ -101,9 +101,9 @@ impl CangjieTable {
         let mut scored: Vec<(String, u32)> = Vec::new();
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
 
-        for entry in &lexicon.entries {
+        lexicon.for_each_entry(|entry| {
             if entry.word.chars().count() != target_len {
-                continue;
+                return;
             }
             let matched = entry
                 .word
@@ -115,10 +115,10 @@ impl CangjieTable {
                         .map(|heads| heads.contains(&expected_head))
                         .unwrap_or(false)
                 });
-            if matched && seen.insert(entry.word.clone()) {
-                scored.push((entry.word.clone(), entry.weight));
+            if matched && seen.insert(entry.word.to_string()) {
+                scored.push((entry.word.to_string(), entry.weight));
             }
-        }
+        });
 
         scored.sort_by(|a, b| b.1.cmp(&a.1));
         scored.into_iter().take(27).map(|(w, _)| w).collect()

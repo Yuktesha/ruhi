@@ -30,6 +30,10 @@ name = "ruhi_lkbin"
 path = "src/bin/ruhi_lkbin.rs"
 
 [[bin]]
+name = "ruhi_lexbin"
+path = "src/bin/ruhi_lexbin.rs"
+
+[[bin]]
 name = "ruhi_ngbin"
 path = "src/bin/ruhi_ngbin.rs"
 

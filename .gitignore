@@ -130,6 +130,12 @@ ruhi_lexicon/data/longkan.bin
 scripts/data/longkan.bin
 data/longkan.bin
 
+# 核心詞庫二進位記憶體映射索引（由正本 lexicon_core.tsv 衍生，透過 `cargo run --release --bin ruhi_lexbin` 產生，不入 Git 版控）
+**/lexicon_core.bin
+ruhi_lexicon/data/lexicon_core.bin
+scripts/data/lexicon_core.bin
+data/lexicon_core.bin
+
 # 台灣正體統計 N-gram 二進位記憶體映射檔（由 `scripts/train_ngram_lm.py` 與 `ruhi_ngbin` 產生，不入 Git 版控）
 **/ngram_zh_tw.bin
 ruhi_lexicon/data/ngram_zh_tw.bin

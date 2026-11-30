@@ -76,51 +76,49 @@ impl<'a> LatticeDAG<'a> {
                     .collect::<Vec<String>>()
                     .join(" ");
 
-                let matched = self.lexicon.lookup_bopomofo(&bpm_str, exact_tone);
-                if matched.is_empty() {
+                let mut matched_count = 0usize;
+                self.lexicon.for_each_bopomofo_match(&bpm_str, exact_tone, |entry| {
+                    matched_count += 1;
+                    // ── 動態晶格免疫防護（Type I & Type III 無現代語料佐證之古語跨界偽詞攔截）──
+                    // 當音節數 n >= 3（連續句子解碼）且 length == 2 時，
+                    // 僅存在於萌典（小麥現代語料庫未收錄該詞或該讀音）且權重 <= 180 之古語雙字詞（category == "moe_unattested2"），
+                    // 禁止進入連續句 DAG 進行跨詞界音節劫掠（如「裳幃、有服、箭石、荐食、踐石、飛官、慧覺、我執、九野、諱字、元妃、仁惠」等 4.6 萬條古語詞），
+                    // 同時 100% 保留單詞獨立輸入（n == 2）與 ↑/↓ 候選字詞選單之完整可達性。
+                    if n >= 3
+                        && length == 2
+                        && (entry.weight < 90 || entry.category == "moe_unattested2")
+                        && !super::morpheme_ontology::MorphemeOntology::global().has_class(
+                            entry.word,
+                            super::morpheme_ontology::MorphemeClass::ModernLowWeightCompound2,
+                        )
+                    {
+                        return;
+                    }
+                    let node = LatticeNode::new(i, j, entry.word, entry.weight, entry.bopomofo);
+                    dag.get_mut(&i).unwrap().push(node);
+                });
+                if matched_count == 0 {
                     // 若精確聲調查無任何匹配，僅在單字音節（length == 1）且非明確輕聲時自動回退到無聲調查詢
                     // 避免多字詞跨聲調誤判覆蓋使用者的精確聲調單字組合（如 鏨刀 覆蓋 讚+到）
                     // 特別注意：明確輕聲（tone == '5'，如 is -> ˙ㄞ、as -> ˙ㄘ）若無匹配字，嚴禁退回無聲調強行湊出「愛、此」等破壞歐文混打之字！
                     if length == 1 && sub_syls[0].tone != '5' {
-                        let notone_matched = self.lexicon.lookup_bopomofo(&bpm_str, false);
-                        for entry in notone_matched {
+                        self.lexicon.for_each_bopomofo_match(&bpm_str, false, |entry| {
                             let discounted_weight = (entry.weight / 2).max(10);
-                            let node = LatticeNode::new(i, j, &entry.word, discounted_weight, &entry.bopomofo);
+                            let node = LatticeNode::new(i, j, entry.word, discounted_weight, entry.bopomofo);
                             dag.get_mut(&i).unwrap().push(node);
-                        }
+                        });
                     } else if length >= 3
                         && sub_syls.iter().all(|s| s.tone == '1' && s.bopomofo_display().chars().count() == 1)
                         && sub_syls.iter().any(|s| s.is_pure_initial())
                     {
                         // ── 三字詞以上（>= 3 字）注音頭碼自動組詞（如標準大千 ㄓㄒㄉㄌ ➔ 忠孝東路、ㄊㄅㄔㄓ ➔ 台北車站、ㄉㄖㄓ ➔ 砥睿者）──
                         let bpm_hc: String = sub_syls.iter().map(|s| s.bopomofo_display()).collect();
-                        let hc_entries = self.lexicon.lookup_headcode(&bpm_hc);
-                        for entry in hc_entries {
+                        self.lexicon.for_each_headcode_match(&bpm_hc, |entry| {
                             if entry.word.chars().count() == length {
-                                let node = LatticeNode::new(i, j, &entry.word, entry.weight, &entry.bopomofo);
+                                let node = LatticeNode::new(i, j, entry.word, entry.weight, entry.bopomofo);
                                 dag.get_mut(&i).unwrap().push(node);
                             }
-                        }
-                    }
-                } else {
-                    for entry in matched {
-                        // ── 動態晶格免疫防護（Type I & Type III 無現代語料佐證之古語跨界偽詞攔截）──
-                        // 當音節數 n >= 3（連續句子解碼）且 length == 2 時，
-                        // 僅存在於萌典（小麥現代語料庫未收錄該詞或該讀音）且權重 <= 180 之古語雙字詞（category == "moe_unattested2"），
-                        // 禁止進入連續句 DAG 進行跨詞界音節劫掠（如「裳幃、有服、箭石、荐食、踐石、飛官、慧覺、我執、九野、諱字、元妃、仁惠」等 4.6 萬條古語詞），
-                        // 同時 100% 保留單詞獨立輸入（n == 2）與 ↑/↓ 候選字詞選單之完整可達性。
-                        if n >= 3
-                            && length == 2
-                            && (entry.weight < 90 || entry.category == "moe_unattested2")
-                            && !super::morpheme_ontology::MorphemeOntology::global().has_class(
-                                &entry.word,
-                                super::morpheme_ontology::MorphemeClass::ModernLowWeightCompound2,
-                            )
-                        {
-                            continue;
-                        }
-                        let node = LatticeNode::new(i, j, &entry.word, entry.weight, &entry.bopomofo);
-                        dag.get_mut(&i).unwrap().push(node);
+                        });
                     }
                 }
 
@@ -133,8 +131,6 @@ impl<'a> LatticeDAG<'a> {
                     let s1_bpm = sub_syls[0].bopomofo_display();
                     let s2_bpm = sub_syls[2].bopomofo_display();
                     let base_bpm = format!("{} {}", s1_bpm, s2_bpm);
-                    let base_words = self.lexicon.lookup_bopomofo(&base_bpm, exact_tone);
-
                     let has_attested_aabb = dag.get(&i).unwrap().iter().any(|node| {
                         if node.length() == 4 {
                             let nc: Vec<char> = node.word.chars().collect();
@@ -144,7 +140,7 @@ impl<'a> LatticeDAG<'a> {
                         }
                     });
 
-                    for bw in base_words {
+                    self.lexicon.for_each_bopomofo_match(&base_bpm, exact_tone, |bw| {
                         let chars: Vec<char> = bw.word.chars().collect();
                         if chars.len() == 2 {
                             let aabb_word = format!("{}{}{}{}", chars[0], chars[0], chars[1], chars[1]);
@@ -173,7 +169,7 @@ impl<'a> LatticeDAG<'a> {
                                 }
                             }
                         }
-                    }
+                    });
                 }
             }
 

@@ -1411,7 +1411,15 @@ pub fn save_ruhi_config(paths: &RuhiPaths, config: &RuhiConfig) {
 }
 
 fn get_lexicon_mtime(paths: &RuhiPaths) -> std::time::SystemTime {
-    let files = [&paths.core_lexicon, &paths.mcbopomofo, &paths.moe, &paths.domain, &paths.user_dict];
+    let core_bin = paths.core_lexicon.with_extension("bin");
+    let files = [
+        &paths.core_lexicon,
+        &core_bin,
+        &paths.mcbopomofo,
+        &paths.moe,
+        &paths.domain,
+        &paths.user_dict,
+    ];
     let mut max_time = std::time::SystemTime::UNIX_EPOCH;
     for f in &files {
         if let Ok(meta) = std::fs::metadata(f) {
@@ -1429,7 +1437,7 @@ fn load_all_lexicons(paths: &RuhiPaths) -> (std::time::SystemTime, Arc<LexiconMa
     let mut mgr = LexiconManager::new();
     let mut loaded_count = 0;
 
-    if paths.core_lexicon.exists() {
+    if paths.core_lexicon.exists() || paths.core_lexicon.with_extension("bin").exists() {
         if let Ok(cnt) = mgr.load_tsv(&paths.core_lexicon, "core") {
             loaded_count += cnt;
             logger::log(&format!("Loaded core lexicon: {} entries", cnt));
@@ -1514,7 +1522,7 @@ pub fn force_reload_lexicon(paths: &RuhiPaths) -> Arc<LexiconManager> {
     if let Ok(mut write_guard) = holder.write() {
         let (mtime, mgr) = load_all_lexicons(paths);
         *write_guard = (mtime, mgr);
-        logger::log(&format!("Force reloaded shared lexicon ({} entries)", write_guard.1.entries.len()));
+        logger::log(&format!("Force reloaded shared lexicon ({} entries)", write_guard.1.total_entry_count()));
         return write_guard.1.clone();
     }
     get_shared_lexicon(paths)
@@ -2652,7 +2660,7 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                     true
                 };
                 if let Ok(mut eng) = self.engine.lock() {
-                    if need_lex_clone || eng.lexicon.entries.is_empty() {
+                    if need_lex_clone || eng.lexicon.is_empty_lexicon() {
                         eng.lexicon = (*shared_lex).clone();
                         if let Ok(mut guard) = INSTANCE_LEX_MTIMES.lock() {
                             guard
@@ -4091,20 +4099,7 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                                     Vec::new()
                                 };
                                 let first_bpm = cands.first().and_then(|fc| {
-                                    engine
-                                        .lexicon
-                                        .word_index
-                                        .get(fc)
-                                        .and_then(|ids| {
-                                            ids.iter()
-                                                .filter_map(|&eid| engine.lexicon.entries.get(eid))
-                                                .max_by(|a, b| {
-                                                    a.weight
-                                                        .partial_cmp(&b.weight)
-                                                        .unwrap_or(std::cmp::Ordering::Equal)
-                                                })
-                                        })
-                                        .map(|e| e.bopomofo.clone())
+                                    engine.lexicon.best_bopomofo_for_word(fc)
                                 });
                                 (cands, first_bpm)
                             };
@@ -6636,8 +6631,8 @@ impl RuhiTextService_Impl {
                 if !has_all_syls {
                     let rep_str: String = replacement.iter().collect();
                     let eng = self.engine.lock().unwrap();
-                    if let Some(entry) = eng.lexicon.word_index.get(&rep_str).and_then(|ids| ids.first().and_then(|&idx| eng.lexicon.entries.get(idx))) {
-                        let bpm_parts: Vec<&str> = entry.bopomofo.split_whitespace().collect();
+                    if let Some(bpm) = eng.lexicon.best_bopomofo_for_word(&rep_str) {
+                        let bpm_parts: Vec<&str> = bpm.split_whitespace().collect();
                         if bpm_parts.len() == rep_len {
                             for (i, part) in bpm_parts.iter().enumerate() {
                                 syls[s_start + i] = Some(part.to_string());
@@ -6649,8 +6644,8 @@ impl RuhiTextService_Impl {
                 let rep_str: String = replacement.iter().collect();
                 let eng = self.engine.lock().unwrap();
                 let mut looked_up: Vec<Option<String>> = Vec::new();
-                if let Some(entry) = eng.lexicon.word_index.get(&rep_str).and_then(|ids| ids.first().and_then(|&idx| eng.lexicon.entries.get(idx))) {
-                    let bpm_parts: Vec<&str> = entry.bopomofo.split_whitespace().collect();
+                if let Some(bpm) = eng.lexicon.best_bopomofo_for_word(&rep_str) {
+                    let bpm_parts: Vec<&str> = bpm.split_whitespace().collect();
                     if bpm_parts.len() == rep_len {
                         looked_up = bpm_parts.iter().map(|p| Some(p.to_string())).collect();
                     }
@@ -6883,33 +6878,18 @@ impl RuhiTextService_Impl {
                 let should_update_bpm = match &char_syl {
                     Some(existing_syl) => {
                         let norm_existing = ruhi::lexicon::LexiconEntry::normalize_bpm(existing_syl);
-                        let has_matching = eng.lexicon.word_index.get(chosen).map_or(false, |ids| {
-                            ids.iter().any(|&eid| {
-                                eng.lexicon.entries.get(eid).map_or(false, |e| {
-                                    ruhi::lexicon::LexiconEntry::normalize_bpm(&e.bopomofo) == norm_existing
-                                })
-                            })
+                        let mut has_matching = false;
+                        eng.lexicon.for_each_word_match(chosen, |e| {
+                            if ruhi::lexicon::LexiconEntry::normalize_bpm(e.bopomofo) == norm_existing {
+                                has_matching = true;
+                            }
                         });
                         !has_matching
                     }
                     None => true,
                 };
                 if should_update_bpm {
-                    if let Some(found_bpm) = eng
-                        .lexicon
-                        .word_index
-                        .get(chosen)
-                        .and_then(|ids| {
-                            ids.iter()
-                                .filter_map(|&eid| eng.lexicon.entries.get(eid))
-                                .max_by(|a, b| {
-                                    a.weight
-                                        .partial_cmp(&b.weight)
-                                        .unwrap_or(std::cmp::Ordering::Equal)
-                                })
-                        })
-                        .map(|e| e.bopomofo.clone())
-                    {
+                    if let Some(found_bpm) = eng.lexicon.best_bopomofo_for_word(chosen) {
                         char_syl = Some(found_bpm);
                     }
                 }
@@ -7860,18 +7840,14 @@ impl RuhiTextService_Impl {
                 sub_syls.join(" ")
             } else {
                 let eng = self.engine.lock().unwrap();
-                if let Some(entry) = eng.lexicon.word_index.get(&word).and_then(|ids| ids.first().and_then(|&i| eng.lexicon.entries.get(i))) {
-                    entry.bopomofo.clone()
+                if let Some(bpm) = eng.lexicon.best_bopomofo_for_word(&word) {
+                    bpm
                 } else {
                     let mut b_list = Vec::new();
                     for &c in &chars[start..end] {
                         let c_s = eng.lexicon.lookup_char_candidates(c);
                         if let Some(first_c) = c_s.first() {
-                            if let Some(e) = eng.lexicon.word_index.get(first_c).and_then(|ids| ids.first().and_then(|&i| eng.lexicon.entries.get(i))) {
-                                b_list.push(e.bopomofo.clone());
-                            } else {
-                                b_list.push("".to_string());
-                            }
+                            b_list.push(eng.lexicon.best_bopomofo_for_word(first_c).unwrap_or_default());
                         } else {
                             b_list.push("".to_string());
                         }
@@ -7985,18 +7961,14 @@ impl RuhiTextService_Impl {
                 sub_syls.join(" ")
             } else {
                 let eng = self.engine.lock().unwrap();
-                if let Some(entry) = eng.lexicon.word_index.get(&word).and_then(|ids| ids.first().and_then(|&i| eng.lexicon.entries.get(i))) {
-                    entry.bopomofo.clone()
+                if let Some(bpm) = eng.lexicon.best_bopomofo_for_word(&word) {
+                    bpm
                 } else {
                     let mut b_list = Vec::new();
                     for &c in &chars[start..end] {
                         let c_s = eng.lexicon.lookup_char_candidates(c);
                         if let Some(first_c) = c_s.first() {
-                            if let Some(e) = eng.lexicon.word_index.get(first_c).and_then(|ids| ids.first().and_then(|&i| eng.lexicon.entries.get(i))) {
-                                b_list.push(e.bopomofo.clone());
-                            } else {
-                                b_list.push("".to_string());
-                            }
+                            b_list.push(eng.lexicon.best_bopomofo_for_word(first_c).unwrap_or_default());
                         } else {
                             b_list.push("".to_string());
                         }

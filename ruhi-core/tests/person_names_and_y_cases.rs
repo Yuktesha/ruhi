@@ -443,12 +443,12 @@ fn test_p1_c1_assoc_prefix_sidecar_parity_and_invalidation() {
             "expected non-empty associative candidates for '{pfx}'"
         );
         // Verify lexicon suffix entries for this prefix actually come from words starting with `pfx`
-        let pfx_entries_present = lex
-            .entries
-            .iter()
-            .filter(|e| e.word != pfx && e.word.starts_with(pfx))
-            .map(|e| e.word[pfx.len()..].to_string())
-            .collect::<std::collections::HashSet<_>>();
+        let mut pfx_entries_present = std::collections::HashSet::new();
+        lex.for_each_word_prefix(pfx, |e| {
+            if e.word != pfx && e.word.starts_with(pfx) {
+                pfx_entries_present.insert(e.word[pfx.len()..].to_string());
+            }
+        });
         assert!(
             got.iter().any(|cand| pfx_entries_present.contains(cand)),
             "expected prefix sidecar continuation in results for '{pfx}', got {:?}",

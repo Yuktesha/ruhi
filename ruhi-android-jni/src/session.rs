@@ -13,7 +13,9 @@ mod tests {
             PathBuf::from("data"),
         ];
         for c in candidates {
-            if c.join("lexicon_core.tsv").exists() && c.join("lexicon_english.tsv").exists() {
+            if (c.join("lexicon_core.bin").exists() || c.join("lexicon_core.tsv").exists())
+                && c.join("lexicon_english.tsv").exists()
+            {
                 return Some(c.to_string_lossy().to_string());
             }
         }

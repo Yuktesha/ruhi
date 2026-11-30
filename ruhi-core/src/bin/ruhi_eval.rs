@@ -310,24 +310,24 @@ impl PhoneticCompiler {
         let mut char_best: HashMap<char, (u32, String)> = HashMap::new();
         let mut char_readings: HashMap<char, HashSet<String>> = HashMap::new();
 
-        for entry in &lexicon.entries {
+        lexicon.for_each_entry(|entry| {
             if (entry.word.chars().count() >= 2 && entry.weight < 90)
                 || entry.category == "archaic"
                 || entry.category == "classic"
                 || entry.category == "rare"
                 || entry.category == "moe_unattested2"
             {
-                continue;
+                return;
             }
             let w = entry.word.trim();
             let ch_count = w.chars().count();
             if ch_count == 0 {
-                continue;
+                return;
             }
-            let norm = ruhi::lexicon::LexiconEntry::normalize_bpm(&entry.bopomofo);
+            let norm = ruhi::lexicon::LexiconEntry::normalize_bpm(entry.bopomofo);
             let syls: Vec<String> = norm.split_whitespace().map(|s| s.to_string()).collect();
             if syls.len() != ch_count {
-                continue;
+                return;
             }
             // 確認每個音節皆可轉為 HsuSyllable
             if !syls.iter().all(|s| {
@@ -335,7 +335,7 @@ impl PhoneticCompiler {
                     .and_then(|hs| syllable_to_hsu_keys(&hs))
                     .is_some()
             }) {
-                continue;
+                return;
             }
 
             if ch_count == 1 {
@@ -362,7 +362,7 @@ impl PhoneticCompiler {
                     word_best.insert(w.to_string(), (entry.weight, syls));
                 }
             }
-        }
+        });
 
         let mut char_to_bpm: HashMap<char, String> = char_best
             .into_iter()
@@ -4473,7 +4473,7 @@ pub fn build_and_seal_evaluation_corpus(root: &Path, engine: &RuhiEngine) -> Val
     // 收集詞庫單一詞條集合与四字成語集合
     let mut lexicon_single_entries: HashSet<String> = HashSet::new();
     let mut moe_four_char_idioms: Vec<String> = Vec::new();
-    for e in &engine.lexicon.entries {
+    engine.lexicon.for_each_entry(|e| {
         let w = e.word.trim();
         lexicon_single_entries.insert(w.to_string());
         if w.chars().count() == 4
@@ -4482,7 +4482,7 @@ pub fn build_and_seal_evaluation_corpus(root: &Path, engine: &RuhiEngine) -> Val
         {
             moe_four_char_idioms.push(w.to_string());
         }
-    }
+    });
     moe_four_char_idioms.sort();
     moe_four_char_idioms.dedup();
     let moe_idiom_set: HashSet<String> = moe_four_char_idioms.into_iter().collect();

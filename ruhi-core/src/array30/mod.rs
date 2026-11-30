@@ -574,8 +574,8 @@ impl Array30Engine {
                 if let Some(lex) = lexicon {
                     let cand_word = format!("{}{}", prev, cand);
                     let tail_word = format!("{}{}", prev_tail, cand);
-                    if lex.word_index.contains_key(&cand_word)
-                        || (!prev_tail.is_empty() && lex.word_index.contains_key(&tail_word))
+                    if lex.has_word(&cand_word)
+                        || (!prev_tail.is_empty() && lex.has_word(&tail_word))
                     {
                         lex_bonus = 42.0;
                     }

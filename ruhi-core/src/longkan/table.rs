@@ -1356,10 +1356,10 @@ impl LongkanTable {
         }
         let mmap_opt = self.get_mmap();
         let mut matched: Vec<(String, u32)> = Vec::new();
-        for entry in &lexicon.entries {
+        lexicon.for_each_entry(|entry| {
             let word_chars: Vec<char> = entry.word.chars().collect();
             if word_chars.len() != chars.len() {
-                continue;
+                return;
             }
             let mut ok = true;
             for (&wc, &h) in word_chars.iter().zip(chars.iter()) {
@@ -1377,9 +1377,9 @@ impl LongkanTable {
                 }
             }
             if ok {
-                matched.push((entry.word.clone(), entry.weight));
+                matched.push((entry.word.to_string(), entry.weight));
             }
-        }
+        });
         matched.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         matched.dedup_by(|a, b| a.0 == b.0);
         matched.into_iter().take(5).map(|(w, _)| w).collect()

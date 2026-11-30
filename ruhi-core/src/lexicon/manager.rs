@@ -8,6 +8,10 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use super::mmap_core::{self, CoreLexiconMmap, LexiconEntryView};
+
+const CORE_MMAP_SENTINEL_CATEGORY: &str = "__core_mmap__";
+
 /// 使用者自建台灣中文人名結構分類
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PersonNameForm {
@@ -62,6 +66,17 @@ impl LexiconEntry {
             headcode,
             custom_abbrevs: Vec::new(),
             is_user_word: false,
+        }
+    }
+
+    #[inline]
+    pub fn as_view(&self) -> LexiconEntryView<'_> {
+        LexiconEntryView {
+            word: &self.word,
+            bopomofo: &self.bopomofo,
+            weight: self.weight,
+            category: &self.category,
+            is_user_word: self.is_user_word,
         }
     }
 
@@ -589,18 +604,17 @@ impl LexiconManager {
             return None;
         }
 
-        if let Some(indices) = self.word_index.get(trimmed) {
-            let is_core_common_word = indices.iter().any(|&idx| {
-                self.entries
-                    .get(idx)
-                    .map_or(false, |e| e.category != "user" && e.weight >= 120)
-            });
-            if is_core_common_word
-                && !is_compound_surname
-                && !matches!(trimmed, "張三" | "李四" | "王五")
-            {
-                return None;
+        let mut is_core_common_word = false;
+        self.for_each_word_match(trimmed, |e| {
+            if e.category != "user" && e.weight >= 120 {
+                is_core_common_word = true;
             }
+        });
+        if is_core_common_word
+            && !is_compound_surname
+            && !matches!(trimmed, "張三" | "李四" | "王五")
+        {
+            return None;
         }
 
         Some((form, surname, given))
@@ -634,15 +648,14 @@ impl LexiconManager {
                             && surname_t.chars().count() == 1
                             && !matches!(trimmed, "張三" | "李四" | "王五")
                         {
-                            if let Some(indices) = self.word_index.get(trimmed) {
-                                let is_high_freq_core = indices.iter().any(|&idx| {
-                                    self.entries
-                                        .get(idx)
-                                        .map_or(false, |e| e.category != "user" && e.weight >= 300)
-                                });
-                                if is_high_freq_core {
-                                    return None;
+                            let mut is_high_freq_core = false;
+                            self.for_each_word_match(trimmed, |e| {
+                                if e.category != "user" && e.weight >= 300 {
+                                    is_high_freq_core = true;
                                 }
+                            });
+                            if is_high_freq_core {
+                                return None;
                             }
                         }
                         return Some((surname_t.to_string(), given_t.to_string()));
@@ -778,7 +791,87 @@ impl LexiconManager {
         }
     }
 
+    pub fn core_mmap(&self) -> Option<Arc<CoreLexiconMmap>> {
+        self.watched_files
+            .iter()
+            .find(|w| w.category == CORE_MMAP_SENTINEL_CATEGORY)
+            .and_then(|w| mmap_core::lookup_shared(&w.path))
+    }
+
+    pub fn load_core_mmap(&mut self, bin_path: &Path, tsv_path: Option<&Path>) -> std::io::Result<usize> {
+        let (canon, arc) = mmap_core::get_or_open_shared(bin_path, tsv_path)?;
+        let count = arc.num_entries as usize;
+        if let Some(existing) = self
+            .watched_files
+            .iter_mut()
+            .find(|w| w.category == CORE_MMAP_SENTINEL_CATEGORY)
+        {
+            existing.path = canon;
+            existing.last_modified = None;
+            existing.last_line_count = count;
+        } else {
+            self.watched_files.push(WatchedLexiconFile {
+                path: canon,
+                category: CORE_MMAP_SENTINEL_CATEGORY.to_string(),
+                last_modified: None,
+                last_line_count: count,
+            });
+        }
+        bump_lexicon_mutation_epoch();
+        Ok(count)
+    }
+
+    #[inline]
+    pub fn total_entry_count(&self) -> usize {
+        self.entries.len() + self.core_mmap().map_or(0, |m| m.num_entries as usize)
+    }
+
+    #[inline]
+    pub fn is_empty_lexicon(&self) -> bool {
+        self.entries.is_empty() && self.core_mmap().is_none()
+    }
+
     pub fn load_tsv<P: AsRef<Path>>(&mut self, path: P, default_cat: &str) -> Result<usize, std::io::Error> {
+        let orig_p = path.as_ref();
+        let redirected_core;
+        let p: &Path = if !orig_p.exists() {
+            let fname = orig_p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let core_bin_candidate = orig_p.with_file_name("lexicon_core.bin");
+            let core_tsv_candidate = orig_p.with_file_name("lexicon_core.tsv");
+            if core_bin_candidate.exists() || core_tsv_candidate.exists() {
+                match fname {
+                    "lexicon_mcbopomofo.tsv" => {
+                        redirected_core = core_tsv_candidate;
+                        &redirected_core
+                    }
+                    "lexicon_moe.tsv" | "lexicon_domain.tsv" => {
+                        return Ok(0);
+                    }
+                    _ => orig_p,
+                }
+            } else {
+                orig_p
+            }
+        } else {
+            orig_p
+        };
+
+        let is_core_file = default_cat == "core"
+            || p.file_name().and_then(|n| n.to_str()) == Some("lexicon_core.tsv");
+        if is_core_file && self.entries.is_empty() && self.core_mmap().is_none() {
+            let bin_path = p.with_extension("bin");
+            if bin_path.is_file() {
+                let tsv_opt = if p.is_file() { Some(p) } else { None };
+                if let Ok(cnt) = self.load_core_mmap(&bin_path, tsv_opt) {
+                    return Ok(cnt);
+                }
+            }
+        }
+
+        self.load_tsv_direct(p, default_cat)
+    }
+
+    pub fn load_tsv_direct<P: AsRef<Path>>(&mut self, path: P, default_cat: &str) -> Result<usize, std::io::Error> {
         let orig_p = path.as_ref();
         let redirected_core;
         let p: &Path = if !orig_p.exists() {
@@ -938,14 +1031,11 @@ impl LexiconManager {
         let norm_bpm = LexiconEntry::normalize_bpm(&entry.bopomofo);
         if entry.note == "auto_given_name" {
             let mut max_homophone_wt = 0u32;
-            if let Some(indices) = self.bopomofo_index.get(&norm_bpm) {
-                for &idx in indices {
-                    let e = &self.entries[idx];
-                    if e.word.chars().count() == 2 && e.weight > max_homophone_wt {
-                        max_homophone_wt = e.weight;
-                    }
+            self.for_each_bopomofo_match(&norm_bpm, true, |e| {
+                if e.word.chars().count() == 2 && e.weight > max_homophone_wt {
+                    max_homophone_wt = e.weight;
                 }
-            }
+            });
             entry.weight = entry.weight.max(1150).max(max_homophone_wt.saturating_add(100)).min(1800);
         }
         if let Some(indices) = self.word_index.get(&entry.word) {
@@ -971,6 +1061,26 @@ impl LexiconManager {
                 }
             }
         }
+        if let Some(mmap) = self.core_mmap() {
+            let mut core_max_wt = 0u32;
+            let mut core_matched = false;
+            mmap.for_each_word(&entry.word, |e| {
+                if e.bopomofo == entry.bopomofo || LexiconEntry::normalize_bpm(e.bopomofo) == norm_bpm {
+                    core_matched = true;
+                    if e.weight > core_max_wt {
+                        core_max_wt = e.weight;
+                    }
+                }
+            });
+            if core_matched {
+                if entry.weight <= core_max_wt && entry.category != "user" {
+                    return;
+                }
+                if core_max_wt > entry.weight {
+                    entry.weight = core_max_wt;
+                }
+            }
+        }
         self.add_entry(entry);
     }
 
@@ -984,30 +1094,24 @@ impl LexiconManager {
         let g2 = chars[1].to_string();
 
         let mut bpms_g1 = Vec::new();
-        if let Some(indices) = self.word_index.get(&g1) {
-            for &idx in indices {
-                let e = &self.entries[idx];
-                if !Self::is_archaic_polyphone(&e.word, &e.bopomofo) && e.weight >= 120 {
-                    let norm = LexiconEntry::normalize_bpm(&e.bopomofo);
-                    if !bpms_g1.contains(&norm) {
-                        bpms_g1.push(norm);
-                    }
+        self.for_each_word_match(&g1, |e| {
+            if !Self::is_archaic_polyphone(e.word, e.bopomofo) && e.weight >= 120 {
+                let norm = LexiconEntry::normalize_bpm(e.bopomofo);
+                if !bpms_g1.contains(&norm) {
+                    bpms_g1.push(norm);
                 }
             }
-        }
+        });
 
         let mut bpms_g2 = Vec::new();
-        if let Some(indices) = self.word_index.get(&g2) {
-            for &idx in indices {
-                let e = &self.entries[idx];
-                if !Self::is_archaic_polyphone(&e.word, &e.bopomofo) && e.weight >= 120 {
-                    let norm = LexiconEntry::normalize_bpm(&e.bopomofo);
-                    if !bpms_g2.contains(&norm) {
-                        bpms_g2.push(norm);
-                    }
+        self.for_each_word_match(&g2, |e| {
+            if !Self::is_archaic_polyphone(e.word, e.bopomofo) && e.weight >= 120 {
+                let norm = LexiconEntry::normalize_bpm(e.bopomofo);
+                if !bpms_g2.contains(&norm) {
+                    bpms_g2.push(norm);
                 }
             }
-        }
+        });
 
         let mut modified = false;
         for b1 in &bpms_g1 {
@@ -1045,6 +1149,9 @@ impl LexiconManager {
         let mut pending_updates: Vec<(usize, Option<std::time::SystemTime>, usize, Vec<LexiconEntry>)> = Vec::new();
 
         for (w_idx, wf) in self.watched_files.iter().enumerate() {
+            if wf.category == CORE_MMAP_SENTINEL_CATEGORY {
+                continue;
+            }
             if let Ok(meta) = std::fs::metadata(&wf.path) {
                 let mtime = meta.modified().ok();
                 let need_reload = match (wf.last_modified, mtime) {
@@ -1621,12 +1728,171 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
         writeln!(writer, "# 致敬與開源授權聲明請參閱專案根目錄 THIRD_PARTY_LICENSES.md")?;
 
         let mut written_lines = 0;
-        for e in &self.entries {
-            writeln!(writer, "{}\t{}\t{}", e.word, e.bopomofo, e.weight)?;
-            written_lines += 1;
-        }
+        self.for_each_entry(|e| {
+            if writeln!(writer, "{}\t{}\t{}", e.word, e.bopomofo, e.weight).is_ok() {
+                written_lines += 1;
+            }
+        });
         writer.flush()?;
         Ok(written_lines)
+    }
+
+    fn emit_merged_views<'a, F, M>(
+        &'a self,
+        dyn_indices: Option<&[usize]>,
+        mmap_opt: Option<&'a CoreLexiconMmap>,
+        mmap_iter: M,
+        mut f: F,
+    ) where
+        F: FnMut(LexiconEntryView<'a>),
+        M: for<'cb> FnOnce(&'a CoreLexiconMmap, &'cb mut (dyn FnMut(LexiconEntryView<'a>) + 'cb)),
+    {
+        match (dyn_indices.filter(|s| !s.is_empty()), mmap_opt) {
+            (None, None) => {}
+            (Some(ids), None) => {
+                for &idx in ids {
+                    if let Some(e) = self.entries.get(idx) {
+                        f(e.as_view());
+                    }
+                }
+            }
+            (None, Some(mmap)) => {
+                mmap_iter(mmap, &mut f);
+            }
+            (Some(ids), Some(mmap)) => {
+                let mut merged: Vec<LexiconEntryView<'a>> = Vec::with_capacity(ids.len() + 8);
+                for &idx in ids {
+                    if let Some(e) = self.entries.get(idx) {
+                        merged.push(e.as_view());
+                    }
+                }
+                let dyn_count = merged.len();
+                mmap_iter(mmap, &mut |mv| {
+                    let mv_norm = LexiconEntry::normalize_bpm(mv.bopomofo);
+                    let dup = merged[..dyn_count].iter().any(|dv| {
+                        dv.word == mv.word
+                            && (dv.bopomofo == mv.bopomofo
+                                || LexiconEntry::normalize_bpm(dv.bopomofo) == mv_norm)
+                    });
+                    if !dup {
+                        merged.push(mv);
+                    }
+                });
+                merged.sort_by(|a, b| b.weight.cmp(&a.weight));
+                for v in merged {
+                    f(v);
+                }
+            }
+        }
+    }
+
+    pub fn for_each_bopomofo_match<F: FnMut(LexiconEntryView<'_>)>(
+        &self,
+        bpm: &str,
+        exact_tone: bool,
+        mut f: F,
+    ) {
+        let mmap_opt = self.core_mmap();
+        if exact_tone {
+            let mut count = 0usize;
+            self.emit_merged_views(
+                self.bopomofo_index.get(bpm).map(Vec::as_slice),
+                mmap_opt.as_deref(),
+                |m, cb| m.for_each_bopomofo(bpm, cb),
+                |v| {
+                    count += 1;
+                    f(v);
+                },
+            );
+            if count == 0 {
+                let norm = LexiconEntry::normalize_bpm(bpm);
+                if norm != bpm {
+                    self.emit_merged_views(
+                        self.bopomofo_index.get(&norm).map(Vec::as_slice),
+                        mmap_opt.as_deref(),
+                        |m, cb| m.for_each_bopomofo(&norm, cb),
+                        f,
+                    );
+                }
+            }
+        } else {
+            let notone = LexiconEntry::strip_tones(bpm);
+            self.emit_merged_views(
+                self.notone_index.get(&notone).map(Vec::as_slice),
+                mmap_opt.as_deref(),
+                |m, cb| m.for_each_notone(&notone, cb),
+                f,
+            );
+        }
+    }
+
+    pub fn for_each_headcode_match<F: FnMut(LexiconEntryView<'_>)>(&self, code: &str, f: F) {
+        let key = if code.chars().all(|c| c.is_ascii()) {
+            code.to_ascii_lowercase()
+        } else {
+            code.replace(' ', "")
+        };
+        let mmap_opt = self.core_mmap();
+        self.emit_merged_views(
+            self.headcode_index.get(&key).map(Vec::as_slice),
+            mmap_opt.as_deref(),
+            |m, cb| m.for_each_headcode(&key, cb),
+            f,
+        );
+    }
+
+    pub fn for_each_word_match<F: FnMut(LexiconEntryView<'_>)>(&self, word: &str, f: F) {
+        let mmap_opt = self.core_mmap();
+        self.emit_merged_views(
+            self.word_index.get(word).map(Vec::as_slice),
+            mmap_opt.as_deref(),
+            |m, cb| m.for_each_word(word, cb),
+            f,
+        );
+    }
+
+    pub fn for_each_word_prefix<F: FnMut(LexiconEntryView<'_>)>(&self, prefix: &str, mut f: F) {
+        if prefix.is_empty() {
+            return;
+        }
+        if let Some(mmap) = self.core_mmap() {
+            mmap.for_each_word_prefix(prefix, &mut f);
+        }
+        if !self.entries.is_empty() {
+            let sidecar = self.sorted_word_prefix_sidecar();
+            for (_, idx) in Self::prefix_slice_in_sidecar(&sidecar, prefix) {
+                if let Some(e) = self.entries.get(*idx) {
+                    f(e.as_view());
+                }
+            }
+        }
+    }
+
+    pub fn for_each_entry<F: FnMut(LexiconEntryView<'_>)>(&self, mut f: F) {
+        if let Some(mmap) = self.core_mmap() {
+            mmap.for_each_entry(&mut f);
+        }
+        for e in &self.entries {
+            f(e.as_view());
+        }
+    }
+
+    pub fn best_bopomofo_for_word(&self, word: &str) -> Option<String> {
+        let mut best: Option<(u32, String)> = None;
+        self.for_each_word_match(word, |e| {
+            if best.as_ref().map_or(true, |(w, _)| e.weight > *w) {
+                best = Some((e.weight, e.bopomofo.trim().to_string()));
+            }
+        });
+        best.map(|(_, bpm)| bpm)
+    }
+
+    pub fn max_word_weight(&self, word: &str) -> Option<u32> {
+        let mut best: Option<u32> = None;
+        self.for_each_word_match(word, |e| {
+            best = Some(best.map_or(e.weight, |w| w.max(e.weight)));
+        });
+        best
     }
 
     pub fn lookup_bopomofo(&self, bpm: &str, exact_tone: bool) -> Vec<&LexiconEntry> {
@@ -1668,19 +1934,30 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
         if char_count == 0 {
             return None;
         }
-        if let Some(indices) = self.word_index.get(trimmed) {
-            if let Some(best) = indices
-                .iter()
-                .filter_map(|&idx| self.entries.get(idx))
-                .filter(|e| e.note != "ephemeral_given_name")
-                .max_by_key(|e| e.weight)
-                .or_else(|| indices.iter().filter_map(|&idx| self.entries.get(idx)).max_by_key(|e| e.weight))
+        let mut best_non_ephemeral: Option<(u32, String)> = None;
+        let mut best_any: Option<(u32, String)> = None;
+        let mut is_ephemeral_idx = 0usize;
+        self.for_each_word_match(trimmed, |e| {
+            if best_any.as_ref().map_or(true, |(w, _)| e.weight > *w) {
+                best_any = Some((e.weight, e.bopomofo.to_string()));
+            }
+            let ephemeral = self.entries.iter().skip(is_ephemeral_idx).any(|de| {
+                de.word == e.word && de.bopomofo == e.bopomofo && de.note == "ephemeral_given_name"
+            });
+            let _ = &mut is_ephemeral_idx;
+            if !ephemeral
+                && best_non_ephemeral
+                    .as_ref()
+                    .map_or(true, |(w, _)| e.weight > *w)
             {
-                let bpm_hc = LexiconEntry::extract_bpm_headcode(&best.bopomofo);
-                let hsu_hc = LexiconEntry::extract_headcode(&best.bopomofo);
-                if !bpm_hc.is_empty() || !hsu_hc.is_empty() {
-                    return Some((bpm_hc, hsu_hc));
-                }
+                best_non_ephemeral = Some((e.weight, e.bopomofo.to_string()));
+            }
+        });
+        if let Some((_, best_bpm)) = best_non_ephemeral.or(best_any) {
+            let bpm_hc = LexiconEntry::extract_bpm_headcode(&best_bpm);
+            let hsu_hc = LexiconEntry::extract_headcode(&best_bpm);
+            if !bpm_hc.is_empty() || !hsu_hc.is_empty() {
+                return Some((bpm_hc, hsu_hc));
             }
         }
         let is_pure_cjk = (2..=6).contains(&char_count)
@@ -1698,13 +1975,9 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
         for ch in trimmed.chars() {
             let mut key_buf = [0u8; 4];
             let ch_str = ch.encode_utf8(&mut key_buf);
-            let indices = self.word_index.get(ch_str)?;
-            let best = indices
-                .iter()
-                .filter_map(|&idx| self.entries.get(idx))
-                .max_by_key(|e| e.weight)?;
-            let b = LexiconEntry::extract_bpm_headcode(&best.bopomofo);
-            let h = LexiconEntry::extract_headcode(&best.bopomofo);
+            let best_bpm = self.best_bopomofo_for_word(ch_str)?;
+            let b = LexiconEntry::extract_bpm_headcode(&best_bpm);
+            let h = LexiconEntry::extract_headcode(&best_bpm);
             let Some(bc) = b.chars().next() else {
                 return None;
             };
@@ -1794,41 +2067,67 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
 
         // 第二層：靜態與自訂詞庫
         for key in &search_keys {
-            if let Some(indices) = self.headcode_index.get(key) {
-                for &idx in indices {
-                    let entry = &self.entries[idx];
-                    let w_len = entry.word.chars().count();
-                    if w_len < 2 || w_len != query_len {
-                        continue;
+            self.for_each_headcode_match(key, |entry| {
+                let w_len = entry.word.chars().count();
+                if w_len < 2 || w_len != query_len {
+                    return;
+                }
+                if w_len == 2 {
+                    if entry.category == "moe_unattested2" {
+                        return;
                     }
-                    if w_len == 2 {
-                        if entry.category == "moe_unattested2" {
-                            continue;
-                        }
-                        if entry.weight < Self::MIN_TWO_CHAR_HEADCODE_WEIGHT
-                            && entry.category != "user"
-                        {
-                            continue;
-                        }
-                    }
-                    if seen.insert(entry.word.clone()) {
-                        let mut score = entry.weight as f64;
-                        if !prev_w.is_empty() {
-                            if let Some(ref mut trans) = transitions {
-                                score += trans.calculate_transition_bonus(prev_w, "", &entry.word, "") * 15.0;
-                            }
-                        }
-                        if let Some(ref vsnap) = variant_snap {
-                            score += vsnap.score_word(&entry.word) * 20.0;
-                        }
-                        scored.push((entry.word.clone(), score));
+                    if entry.weight < Self::MIN_TWO_CHAR_HEADCODE_WEIGHT
+                        && entry.category != "user"
+                    {
+                        return;
                     }
                 }
-            }
+                if seen.insert(entry.word.to_string()) {
+                    let mut score = entry.weight as f64;
+                    if !prev_w.is_empty() {
+                        if let Some(ref mut trans) = transitions {
+                            score += trans.calculate_transition_bonus(prev_w, "", entry.word, "") * 15.0;
+                        }
+                    }
+                    if let Some(ref vsnap) = variant_snap {
+                        score += vsnap.score_word(entry.word) * 20.0;
+                    }
+                    scored.push((entry.word.to_string(), score));
+                }
+            });
         }
 
         // 第三層：若精確字數（例如 3 碼查 3 字詞）結果較少，允許補充 4~5 字專有名詞之前綴匹配
         if scored.len() < 5 && query_len >= 3 {
+            if let Some(mmap) = self.core_mmap() {
+                for k in &search_keys {
+                    let mut last_hc = String::new();
+                    let mut taken_for_key = 0usize;
+                    mmap.for_each_headcode_prefix(k, |hc_key, entry| {
+                        if hc_key != last_hc {
+                            last_hc.clear();
+                            last_hc.push_str(hc_key);
+                            taken_for_key = 0;
+                        }
+                        if taken_for_key >= 4 {
+                            return;
+                        }
+                        taken_for_key += 1;
+                        let hc_len = hc_key.chars().count();
+                        if hc_len > query_len && hc_len <= query_len + 2 {
+                            let w_len = entry.word.chars().count();
+                            if w_len >= 4
+                                && w_len == hc_len
+                                && entry.weight >= 450
+                                && seen.insert(entry.word.to_string())
+                            {
+                                let score = (entry.weight as f64) * 0.75;
+                                scored.push((entry.word.to_string(), score));
+                            }
+                        }
+                    });
+                }
+            }
             for (hc_key, indices) in &self.headcode_index {
                 let hc_len = hc_key.chars().count();
                 if hc_len > query_len && hc_len <= query_len + 2 {
@@ -1994,10 +2293,14 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
 
     pub fn has_word(&self, word: &str) -> bool {
         self.word_index.contains_key(word)
+            || self.core_mmap().is_some_and(|m| m.has_word(word))
     }
 
     /// 檢查詞彙是否收錄於永久詞庫（排除執行期暫時註冊之 `ephemeral_given_name` 個人名字）
     pub fn has_persistent_word(&self, word: &str) -> bool {
+        if self.core_mmap().is_some_and(|m| m.has_word(word)) {
+            return true;
+        }
         self.word_index.get(word).is_some_and(|indices| {
             indices.iter().any(|&idx| {
                 self.entries
@@ -2267,11 +2570,11 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
                 }
             }
             let lookup_key = preferred_bpm.unwrap_or(&ch_str);
-            for e in self.lookup_bopomofo(lookup_key, true) {
-                if e.word.chars().count() == 1 && !results.contains(&e.word) {
-                    results.push(e.word.clone());
+            self.for_each_bopomofo_match(lookup_key, true, |e| {
+                if e.word.chars().count() == 1 && !results.iter().any(|w| w == e.word) {
+                    results.push(e.word.to_string());
                 }
-            }
+            });
             return results;
         }
 
@@ -2279,12 +2582,11 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
             let target_base = LexiconEntry::strip_tones(target_bpm);
 
             // 1. 指定讀音之「同音同調」單字 (Exact Tone Single Characters) - 優先排序高頻字
-            let entries = self.lookup_bopomofo(target_bpm, true);
-            for e in entries {
-                if e.word.chars().count() == 1 && !results.contains(&e.word) {
-                    results.push(e.word.clone());
+            self.for_each_bopomofo_match(target_bpm, true, |e| {
+                if e.word.chars().count() == 1 && !results.iter().any(|w| w == e.word) {
+                    results.push(e.word.to_string());
                 }
-            }
+            });
 
             // 若為單一注音符號音節（如 j+Space -> ㄓ、v+Space -> ㄔ、c+Space -> ㄕ），於第 1 頁前段附加該許氏按鍵對應之獨立注音符號（如 ㄐ、ㄑ、ㄒ）
             if target_bpm.chars().count() == 1 {
@@ -2301,30 +2603,30 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
 
             // 2. 指定讀音之「同音異調」單字 (Other Tones of SAME base syllable)
             // 嚴格比對 strip_tones，絕不放行不同聲母/介音/韻母之破音字！
-            let all_tone_entries = self.lookup_bopomofo(target_bpm, false);
-            for e in all_tone_entries {
-                if e.word.chars().count() == 1 && LexiconEntry::strip_tones(&e.bopomofo) == target_base && !results.contains(&e.word) {
-                    results.push(e.word.clone());
+            self.for_each_bopomofo_match(target_bpm, false, |e| {
+                if e.word.chars().count() == 1
+                    && LexiconEntry::strip_tones(e.bopomofo) == target_base
+                    && !results.iter().any(|w| w == e.word)
+                {
+                    results.push(e.word.to_string());
                 }
-            }
+            });
 
             // 3. 備用容錯：若該字另有其他破音讀音，僅於清單最後方補遺，絕不搶奪前排！
             let mut other_bpms = Vec::new();
-            if let Some(indices) = self.word_index.get(&ch_str) {
-                for &idx in indices {
-                    let bpm = &self.entries[idx].bopomofo;
-                    if LexiconEntry::strip_tones(bpm) != target_base && !other_bpms.contains(bpm) {
-                        other_bpms.push(bpm.clone());
-                    }
+            self.for_each_word_match(&ch_str, |e| {
+                if LexiconEntry::strip_tones(e.bopomofo) != target_base
+                    && !other_bpms.iter().any(|b: &String| b == e.bopomofo)
+                {
+                    other_bpms.push(e.bopomofo.to_string());
                 }
-            }
+            });
             for bpm in other_bpms {
-                let poly_entries = self.lookup_bopomofo(&bpm, true);
-                for e in poly_entries {
-                    if e.word.chars().count() == 1 && !results.contains(&e.word) {
-                        results.push(e.word.clone());
+                self.for_each_bopomofo_match(&bpm, true, |e| {
+                    if e.word.chars().count() == 1 && !results.iter().any(|w| w == e.word) {
+                        results.push(e.word.to_string());
                     }
-                }
+                });
             }
 
             return results;
@@ -2333,20 +2635,11 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
         // 未指定 preferred_bpm 時：
         // 依 word_index 中權重最高之第一讀音 (Reading A) 為主要讀音，絕不跨讀音交錯混雜！
         let mut bpms_found = Vec::new();
-        if let Some(indices) = self.word_index.get(&ch_str) {
-            for &idx in indices {
-                let bpm = &self.entries[idx].bopomofo;
-                if !bpms_found.contains(bpm) {
-                    bpms_found.push(bpm.clone());
-                }
+        self.for_each_word_match(&ch_str, |e| {
+            if !bpms_found.iter().any(|b: &String| b == e.bopomofo) {
+                bpms_found.push(e.bopomofo.to_string());
             }
-        } else {
-            for entry in &self.entries {
-                if entry.word == ch_str && !bpms_found.contains(&entry.bopomofo) {
-                    bpms_found.push(entry.bopomofo.clone());
-                }
-            }
-        }
+        });
         if bpms_found.is_empty() {
             return Vec::new();
         }
@@ -2355,19 +2648,20 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
         for bpm in &bpms_found {
             let base = LexiconEntry::strip_tones(bpm);
             // 同音同調
-            let entries = self.lookup_bopomofo(bpm, true);
-            for e in entries {
-                if e.word.chars().count() == 1 && !results.contains(&e.word) {
-                    results.push(e.word.clone());
+            self.for_each_bopomofo_match(bpm, true, |e| {
+                if e.word.chars().count() == 1 && !results.iter().any(|w| w == e.word) {
+                    results.push(e.word.to_string());
                 }
-            }
+            });
             // 同音異調 (限同音節)
-            let all_tone_entries = self.lookup_bopomofo(bpm, false);
-            for e in all_tone_entries {
-                if e.word.chars().count() == 1 && LexiconEntry::strip_tones(&e.bopomofo) == base && !results.contains(&e.word) {
-                    results.push(e.word.clone());
+            self.for_each_bopomofo_match(bpm, false, |e| {
+                if e.word.chars().count() == 1
+                    && LexiconEntry::strip_tones(e.bopomofo) == base
+                    && !results.iter().any(|w| w == e.word)
+                {
+                    results.push(e.word.to_string());
                 }
-            }
+            });
         }
 
         results
@@ -2394,14 +2688,11 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
             bpms_list.push(target_bpm.to_string());
         } else {
             // 找出該詞所有可能的注音序列
-            if let Some(indices) = self.word_index.get(word) {
-                for &idx in indices {
-                    let bpm = &self.entries[idx].bopomofo;
-                    if !bpms_list.contains(bpm) {
-                        bpms_list.push(bpm.clone());
-                    }
+            self.for_each_word_match(word, |e| {
+                if !bpms_list.iter().any(|b| b == e.bopomofo) {
+                    bpms_list.push(e.bopomofo.to_string());
                 }
-            }
+            });
 
             // 若該詞本身不在詞庫，由逐字注音排列組合出拼音序列 (Cartesian product)
             if bpms_list.is_empty() {
@@ -2409,14 +2700,11 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
                 for ch in word.chars() {
                     let ch_str = ch.to_string();
                     let mut char_bpms = Vec::new();
-                    if let Some(indices) = self.word_index.get(&ch_str) {
-                        for &idx in indices {
-                            let bpm = &self.entries[idx].bopomofo;
-                            if !char_bpms.contains(bpm) {
-                                char_bpms.push(bpm.clone());
-                            }
+                    self.for_each_word_match(&ch_str, |e| {
+                        if !char_bpms.iter().any(|b| b == e.bopomofo) {
+                            char_bpms.push(e.bopomofo.to_string());
                         }
-                    }
+                    });
                     if char_bpms.is_empty() {
                         return Vec::new();
                     }
@@ -2453,34 +2741,31 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
 
         // 2. 第一優先級：同音同調且同字數之詞彙 (Exact Tone Homophone Words)
         for bpm in &bpms_list {
-            let entries = self.lookup_bopomofo(bpm, true);
-            for e in entries {
-                if e.word.chars().count() == char_count && !results.contains(&e.word) {
-                    results.push(e.word.clone());
+            self.for_each_bopomofo_match(bpm, true, |e| {
+                if e.word.chars().count() == char_count && !results.iter().any(|w| w == e.word) {
+                    results.push(e.word.to_string());
                 }
-            }
+            });
         }
 
         // 3. 第二優先級：同音異調且同字數之詞彙 (Relaxed Tone Homophone Words)
         for bpm in &bpms_list {
-            let entries = self.lookup_bopomofo(bpm, false);
-            for e in entries {
-                if e.word.chars().count() == char_count && !results.contains(&e.word) {
-                    results.push(e.word.clone());
+            self.for_each_bopomofo_match(bpm, false, |e| {
+                if e.word.chars().count() == char_count && !results.iter().any(|w| w == e.word) {
+                    results.push(e.word.to_string());
                 }
-            }
+            });
         }
 
         // 4. 第三優先級：臺灣國語平捲舌容錯同長度詞彙 (ㄓ ↔ ㄗ, ㄔ ↔ ㄘ, ㄕ ↔ ㄙ)
         for bpm in &bpms_list {
             let fuzzy_bpms = Self::get_fuzzy_bpms(bpm);
             for fb in fuzzy_bpms {
-                let entries = self.lookup_bopomofo(&fb, false);
-                for e in entries {
-                    if e.word.chars().count() == char_count && !results.contains(&e.word) {
-                        results.push(e.word.clone());
+                self.for_each_bopomofo_match(&fb, false, |e| {
+                    if e.word.chars().count() == char_count && !results.iter().any(|w| w == e.word) {
+                        results.push(e.word.to_string());
                     }
-                }
+                });
             }
         }
 
@@ -2552,10 +2837,14 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
                         }
                     }
                     let ch_s = ch_a.to_string();
-                    if let Some(ids) = self.word_index.get(&ch_s) {
-                        if let Some(&first_id) = ids.first() {
-                            return Some(self.entries[first_id].bopomofo.clone());
+                    let mut first_bpm: Option<String> = None;
+                    self.for_each_word_match(&ch_s, |e| {
+                        if first_bpm.is_none() {
+                            first_bpm = Some(e.bopomofo.to_string());
                         }
+                    });
+                    if first_bpm.is_some() {
+                        return first_bpm;
                     }
                 }
                 None
@@ -2565,31 +2854,31 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
             if c0 == '一' && c2 == '再' {
                 if let Some(x_bpm) = syl_eq(s + 1, s + 3, c1, c3) {
                     let mut scored_x: Vec<(String, f64)> = Vec::new();
-                    for e in self.lookup_bopomofo(&x_bpm, true) {
+                    self.for_each_bopomofo_match(&x_bpm, true, |e| {
                         if e.word.chars().count() != 1 || e.word == "稔" {
-                            continue;
+                            return;
                         }
                         let yi_x = format!("一{}", e.word);
                         let yi_x_w = self.max_compound_weight(&yi_x);
-                        let is_rep_v = ont.has_class(&e.word, MC::RepeatableActionVerb);
+                        let is_rep_v = ont.has_class(e.word, MC::RepeatableActionVerb);
                         if !is_rep_v && yi_x_w == 0 && e.weight < 450 {
-                            continue;
+                            return;
                         }
                         let mut score = e.weight as f64;
                         if is_rep_v {
                             score += 5000.0;
                         } else if yi_x_w > 0
                             || matches!(
-                                e.word.as_str(),
+                                e.word,
                                 "事" | "世" | "室" | "式" | "視" | "市" | "是" | "勢" | "適" | "釋"
                             )
                         {
                             score += 2000.0 + (yi_x_w as f64);
                         }
-                        if !scored_x.iter().any(|(w, _)| w == &e.word) {
-                            scored_x.push((e.word.clone(), score));
+                        if !scored_x.iter().any(|(w, _)| w == e.word) {
+                            scored_x.push((e.word.to_string(), score));
                         }
-                    }
+                    });
                     scored_x.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
                     let mut puns: Vec<String> = Vec::new();
                     let orig_4: String = chars[s..s + 4].iter().collect();
@@ -2619,16 +2908,16 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
             if let Some((mid, tail)) = frame_pair {
                 if let Some(x_bpm) = syl_eq(s, s + 2, c0, c2) {
                     let mut scored_x: Vec<(String, f64)> = Vec::new();
-                    for e in self.lookup_bopomofo(&x_bpm, true) {
+                    self.for_each_bopomofo_match(&x_bpm, true, |e| {
                         if e.word.chars().count() != 1 || e.weight < 420 {
-                            continue;
+                            return;
                         }
-                        let is_rep_v = ont.has_class(&e.word, MC::RepeatableActionVerb);
+                        let is_rep_v = ont.has_class(e.word, MC::RepeatableActionVerb);
                         let score = (e.weight as f64) + if is_rep_v { 3000.0 } else { 0.0 };
-                        if !scored_x.iter().any(|(w, _)| w == &e.word) {
-                            scored_x.push((e.word.clone(), score));
+                        if !scored_x.iter().any(|(w, _)| w == e.word) {
+                            scored_x.push((e.word.to_string(), score));
                         }
-                    }
+                    });
                     scored_x.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
                     let mut puns: Vec<String> = Vec::new();
                     let orig_4: String = chars[s..s + 4].iter().collect();
@@ -2725,16 +3014,7 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
         if word.chars().count() < 2 {
             return 0;
         }
-        if let Some(indices) = self.word_index.get(word) {
-            indices
-                .iter()
-                .filter_map(|&i| self.entries.get(i))
-                .map(|e| e.weight)
-                .max()
-                .unwrap_or(0)
-        } else {
-            0
-        }
+        self.max_word_weight(word).unwrap_or(0)
     }
 
     /// 針對多字詞視窗 `slice_chars` 進行跨聲調、平捲舌／前後鼻音模糊音及一字錨定之複合詞救援查詢
@@ -2769,20 +3049,23 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
                 }
             }
             let ch_s = slice_chars[i].to_string();
-            if let Some(indices) = self.word_index.get(&ch_s) {
-                for &idx in indices.iter().take(4) {
-                    let b = LexiconEntry::strip_tones(&self.entries[idx].bopomofo);
-                    if !b.is_empty() && !bases.contains(&b) {
-                        bases.push(b.clone());
-                    }
-                    for fb in Self::get_fuzzy_bpms(&b) {
-                        let fbs = LexiconEntry::strip_tones(&fb);
-                        if !fbs.is_empty() && !bases.contains(&fbs) {
-                            bases.push(fbs);
-                        }
+            let mut seen_for_ch = 0usize;
+            self.for_each_word_match(&ch_s, |e| {
+                if seen_for_ch >= 4 {
+                    return;
+                }
+                seen_for_ch += 1;
+                let b = LexiconEntry::strip_tones(e.bopomofo);
+                if !b.is_empty() && !bases.contains(&b) {
+                    bases.push(b.clone());
+                }
+                for fb in Self::get_fuzzy_bpms(&b) {
+                    let fbs = LexiconEntry::strip_tones(&fb);
+                    if !fbs.is_empty() && !bases.contains(&fbs) {
+                        bases.push(fbs);
                     }
                 }
-            }
+            });
             if bases.is_empty() {
                 return Vec::new();
             }
@@ -2842,59 +3125,56 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
         for comb in &combinations {
             let key = comb.join(" ");
             let is_primary_base = key == primary_base_joined;
-            if let Some(indices) = self.notone_index.get(&key) {
-                for &idx in indices {
-                    let entry = &self.entries[idx];
-                    if entry.word.chars().count() != len {
-                        continue;
-                    }
-                    let is_exact_tone_homophone = exact_bpm_joined
-                        .as_ref()
-                        .map(|eb| LexiconEntry::normalize_bpm(&entry.bopomofo) == *eb)
-                        .unwrap_or(false);
-                    let mut score = entry.weight as f64;
-                    if is_primary_base {
-                        score += 220.0;
-                    }
-                    // 計算與原字串共享錨定字元數（如「答按」與「答案」共享「答」）
-                    let shared_chars = entry
-                        .word
-                        .chars()
-                        .zip(slice_chars.iter())
-                        .filter(|(a, b)| a == *b)
-                        .count();
-                    if shared_chars > 0 && entry.word != orig_word {
-                        score += (shared_chars as f64) * 180.0;
-                    }
-                    if !prev_ctx.is_empty() {
-                        score += transitions.calculate_transition_bonus(
-                            prev_ctx,
-                            "",
-                            &entry.word,
-                            &entry.bopomofo,
-                        ) * 18.0;
-                    }
-                    if !next_ctx.is_empty() {
-                        score += transitions.calculate_transition_bonus(
-                            &entry.word,
-                            &entry.bopomofo,
-                            next_ctx,
-                            "",
-                        ) * 18.0;
-                    }
-                    // 上箭頭專司「近音字詞（異調／聲韻模糊）」與「斷詞救濟」：
-                    // 若原雙字詞已是合法成詞，同音同調詞已由下箭頭 `↓` 列出，故於 `↑` 退居近音詞之後
-                    if entry.word == orig_word {
-                        score -= 500.0;
-                    } else if is_exact_tone_homophone && orig_compound_weight >= 350 {
-                        score -= 380.0;
-                    }
-                    let cur = scored.entry(entry.word.clone()).or_insert(f64::NEG_INFINITY);
-                    if score > *cur {
-                        *cur = score;
-                    }
+            self.for_each_bopomofo_match(&key, false, |entry| {
+                if entry.word.chars().count() != len {
+                    return;
                 }
-            }
+                let is_exact_tone_homophone = exact_bpm_joined
+                    .as_ref()
+                    .map(|eb| LexiconEntry::normalize_bpm(entry.bopomofo) == *eb)
+                    .unwrap_or(false);
+                let mut score = entry.weight as f64;
+                if is_primary_base {
+                    score += 220.0;
+                }
+                // 計算與原字串共享錨定字元數（如「答按」與「答案」共享「答」）
+                let shared_chars = entry
+                    .word
+                    .chars()
+                    .zip(slice_chars.iter())
+                    .filter(|(a, b)| a == *b)
+                    .count();
+                if shared_chars > 0 && entry.word != orig_word {
+                    score += (shared_chars as f64) * 180.0;
+                }
+                if !prev_ctx.is_empty() {
+                    score += transitions.calculate_transition_bonus(
+                        prev_ctx,
+                        "",
+                        entry.word,
+                        entry.bopomofo,
+                    ) * 18.0;
+                }
+                if !next_ctx.is_empty() {
+                    score += transitions.calculate_transition_bonus(
+                        entry.word,
+                        entry.bopomofo,
+                        next_ctx,
+                        "",
+                    ) * 18.0;
+                }
+                // 上箭頭專司「近音字詞（異調／聲韻模糊）」與「斷詞救濟」：
+                // 若原雙字詞已是合法成詞，同音同調詞已由下箭頭 `↓` 列出，故於 `↑` 退居近音詞之後
+                if entry.word == orig_word {
+                    score -= 500.0;
+                } else if is_exact_tone_homophone && orig_compound_weight >= 350 {
+                    score -= 380.0;
+                }
+                let cur = scored.entry(entry.word.to_string()).or_insert(f64::NEG_INFINITY);
+                if score > *cur {
+                    *cur = score;
+                }
+            });
         }
 
         let mut vec_scored: Vec<(String, f64)> = scored.into_iter().collect();
@@ -3112,21 +3392,21 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
                     base_bpms.push(b.to_string());
                 }
             }
-            if let Some(indices) = self.word_index.get(&target_ch_str) {
-                for &i in indices.iter().take(3) {
-                    let b = &self.entries[i].bopomofo;
-                    if !b.is_empty() && !base_bpms.contains(b) {
-                        base_bpms.push(b.clone());
-                    }
+            self.for_each_word_match(&target_ch_str, |e| {
+                if base_bpms.len() < 3
+                    && !e.bopomofo.is_empty()
+                    && !base_bpms.iter().any(|x| x == e.bopomofo)
+                {
+                    base_bpms.push(e.bopomofo.to_string());
                 }
-            }
+            });
 
             // C. 第一主力：同音節異調近音單字（Cross-Tone Near-Homophones，排除已在 ↓ 出現之同音同調字）
             let mut cross_tone_cands: Vec<(String, u32)> = Vec::new();
             for b in &base_bpms {
-                for e in self.lookup_bopomofo(b, false) {
+                self.for_each_bopomofo_match(b, false, |e| {
                     if e.word.chars().count() == 1
-                        && !exact_same_tone_set.contains(&e.word)
+                        && !exact_same_tone_set.contains(e.word)
                         && e.weight >= 180
                     {
                         if let Some(existing) = cross_tone_cands.iter_mut().find(|x| x.0 == e.word) {
@@ -3134,10 +3414,10 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
                                 existing.1 = e.weight;
                             }
                         } else {
-                            cross_tone_cands.push((e.word.clone(), e.weight));
+                            cross_tone_cands.push((e.word.to_string(), e.weight));
                         }
                     }
-                }
+                });
             }
             cross_tone_cands.sort_by(|a, b| b.1.cmp(&a.1));
             for (w, wt) in cross_tone_cands.into_iter().take(28) {
@@ -3154,9 +3434,9 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
                     if LexiconEntry::strip_tones(&fb) == stripped_b {
                         continue;
                     }
-                    for e in self.lookup_bopomofo(&fb, false) {
+                    self.for_each_bopomofo_match(&fb, false, |e| {
                         if e.word.chars().count() == 1
-                            && !exact_same_tone_set.contains(&e.word)
+                            && !exact_same_tone_set.contains(e.word)
                             && e.weight >= 220
                         {
                             if let Some(existing) = fuzzy_cands.iter_mut().find(|x| x.0 == e.word) {
@@ -3164,10 +3444,10 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
                                     existing.1 = e.weight;
                                 }
                             } else {
-                                fuzzy_cands.push((e.word.clone(), e.weight));
+                                fuzzy_cands.push((e.word.to_string(), e.weight));
                             }
                         }
-                    }
+                    });
                 }
             }
             fuzzy_cands.sort_by(|a, b| b.1.cmp(&a.1));
@@ -3408,22 +3688,19 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
         };
 
         let mut p2_hit_count = 0usize;
-        let prefix_sidecar = self.sorted_word_prefix_sidecar();
 
         if let Some(ref pre3) = p3 {
-            for (w, idx) in Self::prefix_slice_in_sidecar(&prefix_sidecar, pre3.as_str()) {
-                if w.len() > pre3.len() {
-                    let entry = &self.entries[*idx];
-                    let suf = &w[pre3.len()..];
+            self.for_each_word_prefix(pre3.as_str(), |entry| {
+                if entry.word.len() > pre3.len() {
+                    let suf = &entry.word[pre3.len()..];
                     upsert(suf.to_string(), 30000.0 + entry.weight as f64);
                 }
-            }
+            });
         }
         if let Some(ref pre2) = p2 {
-            for (w, idx) in Self::prefix_slice_in_sidecar(&prefix_sidecar, pre2.as_str()) {
-                if w.len() > pre2.len() {
-                    let entry = &self.entries[*idx];
-                    let suf = &w[pre2.len()..];
+            self.for_each_word_prefix(pre2.as_str(), |entry| {
+                if entry.word.len() > pre2.len() {
+                    let suf = &entry.word[pre2.len()..];
                     let suf_len = suf.chars().count();
                     let len_bonus = if suf_len == 2 {
                         150.0
@@ -3435,7 +3712,7 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
                     upsert(suf.to_string(), 20000.0 + entry.weight as f64 + len_bonus);
                     p2_hit_count += 1;
                 }
-            }
+            });
         }
 
         if let Some(ref pre2) = p2 {
@@ -3651,10 +3928,9 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
         }
 
         if p2_hit_count < 6 {
-            for (w, idx) in Self::prefix_slice_in_sidecar(&prefix_sidecar, p1.as_str()) {
-                if w.len() > p1.len() {
-                    let entry = &self.entries[*idx];
-                    let suf = &w[p1.len()..];
+            self.for_each_word_prefix(p1.as_str(), |entry| {
+                if entry.word.len() > p1.len() {
+                    let suf = &entry.word[p1.len()..];
                     let suf_len = suf.chars().count();
                     if suf_len <= 3 {
                         let len_bonus = if suf_len == 1 {
@@ -3667,7 +3943,7 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
                         upsert(suf.to_string(), 5000.0 + entry.weight as f64 + len_bonus);
                     }
                 }
-            }
+            });
             for ((prev, curr), &bonus) in transitions
                 .builtin_transitions
                 .iter()
@@ -3756,16 +4032,13 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
             if parts.len() >= 2 {
                 let word = parts[0].trim();
                 let bpm = parts[1].trim();
-                if let Some(indices) = self.word_index.get(word) {
-                    for &idx in indices {
-                        let entry = &self.entries[idx];
-                        let clean_entry_bpm = entry.bopomofo.replace('˙', "");
-                        let clean_target_bpm = bpm.replace('˙', "");
-                        if bpm == "*" || clean_entry_bpm == clean_target_bpm {
-                            violations.push(format!("{} ({})", entry.word, entry.bopomofo));
-                        }
+                let clean_target_bpm = bpm.replace('˙', "");
+                self.for_each_word_match(word, |entry| {
+                    let clean_entry_bpm = entry.bopomofo.replace('˙', "");
+                    if bpm == "*" || clean_entry_bpm == clean_target_bpm {
+                        violations.push(format!("{} ({})", entry.word, entry.bopomofo));
                     }
-                }
+                });
             }
         }
         Ok(violations)
@@ -3787,14 +4060,19 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
                 let word = parts[0].trim();
                 let bpm = parts[1].trim();
                 let norm_bpm = LexiconEntry::normalize_bpm(bpm);
-                let found = self
-                    .lookup_bopomofo(&norm_bpm, true)
-                    .iter()
-                    .any(|e| e.word == word)
-                    || self
-                        .lookup_bopomofo(bpm, true)
-                        .iter()
-                        .any(|e| e.word == word);
+                let mut found = false;
+                self.for_each_bopomofo_match(&norm_bpm, true, |e| {
+                    if e.word == word {
+                        found = true;
+                    }
+                });
+                if !found && norm_bpm != bpm {
+                    self.for_each_bopomofo_match(bpm, true, |e| {
+                        if e.word == word {
+                            found = true;
+                        }
+                    });
+                }
                 if !found {
                     missing.push(format!("{} ({})", word, bpm));
                 }
@@ -4089,12 +4367,13 @@ mod tests {
             "ㄧˋ ㄉㄧㄥ ㄅㄨˊ ㄕˋ",
         ];
         for bpm in &sandhi_tests_ydbs {
-            let res = mgr.lookup_bopomofo(bpm, true);
-            assert!(
-                res.iter().any(|e| e.word == "一丁不識"),
-                "注音「{}」必須能命中「一丁不識」",
-                bpm
-            );
+            let mut hit = false;
+            mgr.for_each_bopomofo_match(bpm, true, |e| {
+                if e.word == "一丁不識" {
+                    hit = true;
+                }
+            });
+            assert!(hit, "注音「{}」必須能命中「一丁不識」", bpm);
         }
 
         // 驗證「一個」的全部 6 種本調/變調/輕聲組合 ({ㄧ, ㄧˊ, ㄧˋ} × {ㄍㄜˋ, ˙ㄍㄜ}) 皆能 100% 精確命中
@@ -4107,20 +4386,20 @@ mod tests {
             "ㄧˋ ˙ㄍㄜ",
         ];
         for bpm in &sandhi_tests_yg {
-            let res = mgr.lookup_bopomofo(bpm, true);
-            assert!(
-                res.iter().any(|e| e.word == "一個"),
-                "注音「{}」必須能命中「一個」",
-                bpm
-            );
+            let mut hit = false;
+            mgr.for_each_bopomofo_match(bpm, true, |e| {
+                if e.word == "一個" {
+                    hit = true;
+                }
+            });
+            assert!(hit, "注音「{}」必須能命中「一個」", bpm);
         }
 
         // 3. 驗證荒謬野生數字已被徹底清洗，絕不存在於詞庫中
         let wild_numbers = ["一七三", "一七九", "一七二", "一七五", "一七八", "一七六", "一七四"];
         for num in &wild_numbers {
-            let res = mgr.word_index.get(*num);
             assert!(
-                res.is_none() || res.unwrap().is_empty(),
+                !mgr.has_word(num),
                 "野生隨機數字「{}」不得殘留於詞庫中",
                 num
             );

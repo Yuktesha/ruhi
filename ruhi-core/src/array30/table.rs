@@ -682,10 +682,10 @@ impl Array30Table {
         }
 
         let mut matched_phrases: Vec<(String, u32)> = Vec::new();
-        for entry in &lexicon.entries {
+        lexicon.for_each_entry(|entry| {
             let word_chars: Vec<char> = entry.word.chars().collect();
             if word_chars.len() != chars.len() {
-                continue;
+                return;
             }
             let mut all_match = true;
             for (wc, &target_head) in word_chars.iter().zip(chars.iter()) {
@@ -695,9 +695,9 @@ impl Array30Table {
                 }
             }
             if all_match {
-                matched_phrases.push((entry.word.clone(), entry.weight));
+                matched_phrases.push((entry.word.to_string(), entry.weight));
             }
-        }
+        });
 
         matched_phrases.sort_by(|a, b| b.1.cmp(&a.1));
         matched_phrases.dedup_by(|a, b| a.0 == b.0);

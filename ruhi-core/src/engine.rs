@@ -396,33 +396,46 @@ impl RuhiEngine {
         let p = std::path::Path::new(data_dir);
         
         if load_core_lexicon {
+            let core_bin_path = p.join("lexicon_core.bin");
             let core_path = p.join("lexicon_core.tsv");
-            if core_path.exists() {
-                if let Some(path_str) = core_path.to_str() {
-                    let _ = engine.lexicon.load_tsv(path_str, "core");
-                }
+            let loaded_core_mmap = if core_bin_path.is_file() {
+                let tsv_opt = if core_path.is_file() {
+                    Some(core_path.as_path())
+                } else {
+                    None
+                };
+                engine.lexicon.load_core_mmap(&core_bin_path, tsv_opt).is_ok()
             } else {
-                let mc_path = p.join("lexicon_mcbopomofo.tsv");
-                if mc_path.exists() {
-                    if let Some(path_str) = mc_path.to_str() {
-                        let _ = engine.lexicon.load_tsv(path_str, "mcbopomofo");
-                    }
-                }
-
-                let moe_path = p.join("lexicon_moe.tsv");
-                if moe_path.exists() {
-                    if let Some(path_str) = moe_path.to_str() {
-                        let _ = engine.lexicon.load_tsv(path_str, "moe");
-                    }
-                }
-
-                let domain_path = p.join("lexicon_domain.tsv");
-                if domain_path.exists() {
-                    if let Some(path_str) = domain_path.to_str() {
-                        let _ = engine.lexicon.load_tsv(path_str, "domain");
+                false
+            };
+            if !loaded_core_mmap {
+                if core_path.exists() {
+                    if let Some(path_str) = core_path.to_str() {
+                        let _ = engine.lexicon.load_tsv_direct(path_str, "core");
                     }
                 } else {
-                    engine.lexicon.watch_dynamic_file(&domain_path, "domain");
+                    let mc_path = p.join("lexicon_mcbopomofo.tsv");
+                    if mc_path.exists() {
+                        if let Some(path_str) = mc_path.to_str() {
+                            let _ = engine.lexicon.load_tsv(path_str, "mcbopomofo");
+                        }
+                    }
+
+                    let moe_path = p.join("lexicon_moe.tsv");
+                    if moe_path.exists() {
+                        if let Some(path_str) = moe_path.to_str() {
+                            let _ = engine.lexicon.load_tsv(path_str, "moe");
+                        }
+                    }
+
+                    let domain_path = p.join("lexicon_domain.tsv");
+                    if domain_path.exists() {
+                        if let Some(path_str) = domain_path.to_str() {
+                            let _ = engine.lexicon.load_tsv(path_str, "domain");
+                        }
+                    } else {
+                        engine.lexicon.watch_dynamic_file(&domain_path, "domain");
+                    }
                 }
             }
 
@@ -1151,14 +1164,8 @@ impl RuhiEngine {
     /// 由單一漢字反查其預設許氏音節（供非注音模式如倉頡、行列、四角、龍龕下執行部件熔煉與 `Shift + ↓` 查詢）
     pub fn char_to_hsu_syllable(&self, ch_str: &str) -> Option<crate::fsm::HsuSyllable> {
         self.lexicon
-            .word_index
-            .get(ch_str)
-            .and_then(|list| {
-                list.iter()
-                    .filter_map(|&idx| self.lexicon.entries.get(idx))
-                    .max_by_key(|e| e.weight)
-            })
-            .and_then(|entry| crate::fsm::HsuSyllable::from_bopomofo_display(&entry.bopomofo))
+            .best_bopomofo_for_word(ch_str)
+            .and_then(|bpm| crate::fsm::HsuSyllable::from_bopomofo_display(&bpm))
     }
 
     /// 取得 `start..end` 區間對應之音節序列（優先取 `self.fsm.syllables`，若為形碼模式則由 `sentence_chars` 反推；
@@ -1485,41 +1492,31 @@ impl RuhiEngine {
                 }
             }
             "hsu" | "standard" | "et26" => {
-                if let Some(indices) = self.lexicon.word_index.get(&ch_str) {
-                    let mut bpms = Vec::new();
-                    for &idx in indices {
-                        if let Some(entry) = self.lexicon.entries.get(idx) {
-                            let norm_b = crate::lexicon::LexiconEntry::normalize_bpm(&entry.bopomofo);
-                            if !bpms.contains(&norm_b) {
-                                bpms.push(norm_b);
-                            }
-                        }
+                let mut bpms = Vec::new();
+                self.lexicon.for_each_word_match(&ch_str, |entry| {
+                    let norm_b = crate::lexicon::LexiconEntry::normalize_bpm(entry.bopomofo);
+                    if !bpms.contains(&norm_b) {
+                        bpms.push(norm_b);
                     }
-                    for bpm in &bpms {
-                        for e in self.lexicon.lookup_bopomofo(bpm, true) {
-                            if e.word.chars().count() == 1 && seen.insert(e.word.clone()) {
-                                cands.push(e.word.clone());
-                                if cands.len() >= 20 {
-                                    break;
-                                }
-                            }
+                });
+                for bpm in &bpms {
+                    self.lexicon.for_each_bopomofo_match(bpm, true, |e| {
+                        if cands.len() < 20 && e.word.chars().count() == 1 && seen.insert(e.word.to_string()) {
+                            cands.push(e.word.to_string());
                         }
-                    }
-                    for bpm in &bpms {
-                        let notone = crate::lexicon::LexiconEntry::strip_tones(bpm);
-                        if let Some(nt_indices) = self.lexicon.notone_index.get(&notone) {
-                            for &idx in nt_indices.iter().take(24) {
-                                if let Some(entry) = self.lexicon.entries.get(idx) {
-                                    if entry.word.chars().count() == 1 && seen.insert(entry.word.clone()) {
-                                        cands.push(entry.word.clone());
-                                        if cands.len() >= 24 {
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
+                    });
+                }
+                for bpm in &bpms {
+                    let mut taken = 0usize;
+                    self.lexicon.for_each_bopomofo_match(bpm, false, |entry| {
+                        if taken >= 24 || cands.len() >= 24 {
+                            return;
                         }
-                    }
+                        taken += 1;
+                        if entry.word.chars().count() == 1 && seen.insert(entry.word.to_string()) {
+                            cands.push(entry.word.to_string());
+                        }
+                    });
                 }
             }
             "japanese" => {
@@ -1562,14 +1559,11 @@ impl RuhiEngine {
         // 補充核心詞庫中以該字開頭之常用多字詞（按權重降序）
         if cands.len() < 32 {
             let mut phrase_matches: Vec<(u32, String)> = Vec::new();
-            for entry in &self.lexicon.entries {
-                if entry.word.chars().count() >= 2
-                    && entry.word.starts_with(ch)
-                    && !seen.contains(&entry.word)
-                {
-                    phrase_matches.push((entry.weight, entry.word.clone()));
+            self.lexicon.for_each_word_prefix(&ch_str, |entry| {
+                if entry.word.chars().count() >= 2 && !seen.contains(entry.word) {
+                    phrase_matches.push((entry.weight, entry.word.to_string()));
                 }
-            }
+            });
             phrase_matches.sort_by(|a, b| b.0.cmp(&a.0));
             for (_, w) in phrase_matches {
                 if seen.insert(w.clone()) {
@@ -1629,31 +1623,32 @@ impl RuhiEngine {
             let mut toks = vec![format!("{}(", s_ch)];
             if let Some(syl) = syls.get(offset) {
                 let bpm = syl.bopomofo_display();
-                if let Some(indices) = self.lexicon.bopomofo_index.get(&bpm) {
-                    for &idx in indices.iter().take(20) {
-                        if let Some(entry) = self.lexicon.entries.get(idx) {
-                            if entry.word.chars().count() == 1 {
-                                let pat = format!("{}(", entry.word);
-                                if !toks.contains(&pat) {
-                                    toks.push(pat);
-                                }
-                            }
+                let mut taken_exact = 0usize;
+                self.lexicon.for_each_bopomofo_match(&bpm, true, |entry| {
+                    if taken_exact >= 20 {
+                        return;
+                    }
+                    taken_exact += 1;
+                    if entry.word.chars().count() == 1 {
+                        let pat = format!("{}(", entry.word);
+                        if !toks.contains(&pat) {
+                            toks.push(pat);
                         }
                     }
-                }
-                let notone = crate::lexicon::LexiconEntry::strip_tones(&bpm);
-                if let Some(nt_indices) = self.lexicon.notone_index.get(&notone) {
-                    for &idx in nt_indices.iter().take(28) {
-                        if let Some(entry) = self.lexicon.entries.get(idx) {
-                            if entry.word.chars().count() == 1 {
-                                let pat = format!("{}(", entry.word);
-                                if !toks.contains(&pat) {
-                                    toks.push(pat);
-                                }
-                            }
+                });
+                let mut taken_notone = 0usize;
+                self.lexicon.for_each_bopomofo_match(&bpm, false, |entry| {
+                    if taken_notone >= 28 {
+                        return;
+                    }
+                    taken_notone += 1;
+                    if entry.word.chars().count() == 1 {
+                        let pat = format!("{}(", entry.word);
+                        if !toks.contains(&pat) {
+                            toks.push(pat);
                         }
                     }
-                }
+                });
             }
             if toks.iter().any(|t| t == "草(") && !toks.iter().any(|t| t == "艸(") {
                 toks.push("艸(".to_string());
@@ -2906,7 +2901,7 @@ impl RuhiEngine {
             if crate::router::onomastics::is_tier_a_surname(c0)
                 && !crate::router::onomastics::is_non_given_name_char(c1)
                 && !crate::router::onomastics::is_non_given_name_char(c2)
-                && (self.lexicon.word_index.contains_key(&full3)
+                && (self.lexicon.has_word(&full3)
                     || crate::router::onomastics::is_plausible_committed_personal_name(
                         &c0.to_string(),
                         &c1.to_string(),
@@ -2933,7 +2928,7 @@ impl RuhiEngine {
                 );
                 let full3: String = [c0, c1, c2].iter().collect();
                 crate::router::onomastics::is_tier_a_surname(c0)
-                    && (self.lexicon.word_index.contains_key(&full3)
+                    && (self.lexicon.has_word(&full3)
                         || crate::router::onomastics::is_plausible_committed_personal_name(
                             &c0.to_string(),
                             &c1.to_string(),
@@ -4223,31 +4218,32 @@ impl RuhiEngine {
             let mut toks = vec![format!("{}(", ch)];
             if let Some(syl) = syls.get(offset) {
                 let bpm = syl.bopomofo_display();
-                if let Some(indices) = self.lexicon.bopomofo_index.get(&bpm) {
-                    for &idx in indices.iter().take(20) {
-                        if let Some(entry) = self.lexicon.entries.get(idx) {
-                            if entry.word.chars().count() == 1 {
-                                let pat = format!("{}(", entry.word);
-                                if !toks.contains(&pat) {
-                                    toks.push(pat);
-                                }
-                            }
+                let mut taken_exact = 0usize;
+                self.lexicon.for_each_bopomofo_match(&bpm, true, |entry| {
+                    if taken_exact >= 20 {
+                        return;
+                    }
+                    taken_exact += 1;
+                    if entry.word.chars().count() == 1 {
+                        let pat = format!("{}(", entry.word);
+                        if !toks.contains(&pat) {
+                            toks.push(pat);
                         }
                     }
-                }
-                let notone = crate::lexicon::LexiconEntry::strip_tones(&bpm);
-                if let Some(nt_indices) = self.lexicon.notone_index.get(&notone) {
-                    for &idx in nt_indices.iter().take(28) {
-                        if let Some(entry) = self.lexicon.entries.get(idx) {
-                            if entry.word.chars().count() == 1 {
-                                let pat = format!("{}(", entry.word);
-                                if !toks.contains(&pat) {
-                                    toks.push(pat);
-                                }
-                            }
+                });
+                let mut taken_notone = 0usize;
+                self.lexicon.for_each_bopomofo_match(&bpm, false, |entry| {
+                    if taken_notone >= 28 {
+                        return;
+                    }
+                    taken_notone += 1;
+                    if entry.word.chars().count() == 1 {
+                        let pat = format!("{}(", entry.word);
+                        if !toks.contains(&pat) {
+                            toks.push(pat);
                         }
                     }
-                }
+                });
             }
             if toks.iter().any(|t| t == "草(") && !toks.iter().any(|t| t == "艸(") {
                 toks.push("艸(".to_string());
@@ -9093,15 +9089,18 @@ impl RuhiEngine {
         if active_idx < self.fsm.syllables.len() {
             let syl = &self.fsm.syllables[active_idx];
             let bpm = syl.bopomofo_display();
-            let mut entries = self.lexicon.lookup_bopomofo(&bpm, true);
-            if entries.is_empty() {
-                entries = self.lexicon.lookup_bopomofo(&bpm, false);
-            }
             let mut cands: Vec<String> = Vec::new();
-            for e in entries {
-                if !cands.contains(&e.word) {
-                    cands.push(e.word.clone());
+            self.lexicon.for_each_bopomofo_match(&bpm, true, |e| {
+                if !cands.iter().any(|w| w == e.word) {
+                    cands.push(e.word.to_string());
                 }
+            });
+            if cands.is_empty() {
+                self.lexicon.for_each_bopomofo_match(&bpm, false, |e| {
+                    if !cands.iter().any(|w| w == e.word) {
+                        cands.push(e.word.to_string());
+                    }
+                });
             }
             let cur_char = self.sentence_chars.get(active_idx).cloned().unwrap_or_default();
             if bpm.chars().count() == 1 {
@@ -9998,7 +9997,7 @@ impl RuhiEngine {
                 return false;
             }
             // 多字上下文必須為詞庫合法詞條，杜絕「是參」、「參束」、「下啦」、「每感」等斷裂錯字被誤認為合法搭配
-            if w.chars().count() >= 2 && !lex.word_index.contains_key(w) {
+            if w.chars().count() >= 2 && !lex.has_word(w) {
                 return false;
             }
             true
@@ -25213,9 +25212,14 @@ mod tests {
 
     #[test]
     fn test_wave_a_v0961_topic_cross_sentence_and_cache_protection_e2e() {
-        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("data");
+        let root_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let data_dir = if root_dir.join("data").join("lexicon_core.bin").is_file()
+            || root_dir.join("data").join("lexicon_core.tsv").is_file()
+        {
+            root_dir.join("data")
+        } else {
+            root_dir.join("ruhi_lexicon").join("data")
+        };
         let mut engine = RuhiEngine::new_with_data_dir(data_dir.to_str().unwrap());
         let eng_id = &engine as *const RuhiEngine as usize;
         let cache_key = engine.transitions.cache_lm_key();
@@ -26540,5 +26544,81 @@ mod tests {
 
         crate::extensions::clear_engine_runtime(engine.symbol_tree_key());
         drop(temp_guard);
+    }
+
+    #[test]
+    fn test_v098_phase1ab_tech_doc_constructions_and_pronouns() {
+        let cases: Vec<(Vec<&str>, &str)> = vec![
+            // 1. tech_doc 標準實詞
+            (vec!["ㄐㄧㄝˇ", "ㄡˇ"], "解耦"),
+            (vec!["ㄓㄣ", "ㄌㄩˋ"], "幀率"),
+            (vec!["ㄊㄧˊ", "ㄑㄩㄢˊ"], "提權"),
+            (vec!["ㄅㄧㄢ", "ㄧˋ", "ㄑㄧˊ"], "編譯期"),
+            (vec!["ㄌㄥˇ", "ㄆㄧˋ", "ㄗˋ"], "冷僻字"),
+            (vec!["ㄍㄨㄥ", "ㄋㄥˊ", "ㄘˊ"], "功能詞"),
+            (vec!["ㄩˇ", "ㄧˋ", "ㄔㄤˇ"], "語意場"),
+            (vec!["ㄔㄨㄥˊ", "ㄇㄚˇ", "ㄗˋ"], "重碼字"),
+            (vec!["ㄒㄧㄢ", "ㄧㄢˋ", "ㄑㄩㄢˊ", "ㄓㄨㄥˋ"], "先驗權重"),
+            (vec!["ㄗˋ", "ㄒㄧㄥˊ", "ㄕㄨ", "ㄖㄨˋ"], "字形輸入"),
+            // 2. 構式與防誤傷反例
+            (
+                vec!["ㄇㄟˊ", "ㄧㄡˇ", "ㄑㄩㄢˊ", "ㄌㄧˋ", "ㄒㄧㄤˇ", "ㄕㄡˋ"],
+                "沒有權利享受",
+            ),
+            (
+                vec!["ㄑㄩㄢˊ", "ㄌㄧˋ", "ㄏㄢˋ", "ㄧˋ", "ㄨˋ"],
+                "權利和義務",
+            ),
+            (
+                vec!["ㄑㄩㄢˊ", "ㄌㄧˋ", "ㄓˋ", "ㄏㄥˊ"],
+                "權力制衡",
+            ),
+            (
+                vec!["ㄧㄣ", "ㄨㄟˋ", "ㄎㄨㄞˋ", "ㄌㄜˋ", "ㄦˊ", "ㄉㄧㄠˋ", "ㄌㄟˋ"],
+                "因為快樂而掉淚",
+            ),
+            (
+                vec!["ㄎㄜˇ", "ㄞˋ", "˙ㄉㄜ", "ㄋㄩˇ", "ㄦˊ"],
+                "可愛的女兒",
+            ),
+            (
+                vec!["ㄒㄧㄢ", "ㄧㄢˋ", "ㄙㄜˋ", "ㄘㄞˇ"],
+                "鮮豔色彩",
+            ),
+            (
+                vec!["˙ㄉㄜ", "ㄉㄧˋ", "ㄦˋ", "ㄓㄨㄥˇ", "ㄧˋ", "ㄧˋ", "ㄨㄟˊ"],
+                "的第二種意義為",
+            ),
+            (
+                vec![
+                    "ㄙㄨㄛˇ", "ㄧㄡˇ", "˙ㄉㄜ", "ㄋㄟˋ", "ㄗㄞˋ", "ㄉㄨㄟˋ", "ㄅㄞˊ",
+                    "ㄐㄩㄣ", "ㄧˇ", "ㄅㄟˋ", "ㄐㄧˋ", "ㄌㄨˋ", "ㄒㄧㄚˋ", "ㄌㄞˊ",
+                ],
+                "所有的內在對白均已被記錄下來",
+            ),
+            (
+                vec!["ㄉㄨㄛˋ", "ㄌㄨㄛˋ", "ㄧˇ", "ㄐㄧˊ"],
+                "墮落已極",
+            ),
+            (
+                vec!["ㄆㄧㄥˊ", "ㄍㄨㄛˇ", "ㄧˇ", "ㄐㄧˊ", "ㄒㄧㄤ", "ㄐㄧㄠ"],
+                "蘋果以及香蕉",
+            ),
+            (
+                vec!["ㄨㄛˇ", "ㄇㄣˊ", "ㄧˇ", "ㄎㄢˋ", "ㄉㄠˋ"],
+                "我們已看到",
+            ),
+            (
+                vec!["ㄧㄝˇ", "ㄎㄜˇ", "ㄧˇ", "ㄎㄢˋ", "ㄉㄠˋ"],
+                "也可以看到",
+            ),
+            (
+                vec!["ㄊㄨㄥˊ", "ㄧㄣ", "ㄘˊ", "ㄩˇ", "ㄓㄨㄥˋ", "ㄧㄣ", "ㄈㄨˊ", "ㄏㄠˋ"],
+                "同音詞與重音符號",
+            ),
+            (vec!["ㄨˇ", "ㄕˋ", "ㄕˊ", "ㄉㄞˋ"], "武士時代"),
+            (vec!["ㄨㄢˊ", "ㄑㄩㄢˊ", "ㄔㄥˊ", "ㄈㄨˊ"], "完全誠服"),
+        ];
+        assert_bopomofo_dual_mode_cases(&cases);
     }
 }

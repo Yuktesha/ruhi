@@ -979,15 +979,22 @@ pub fn is_plausible_committed_personal_name(
     // 檢查 [S·G1] 或 [G1·G2] 是否為常用雙字詞
     let sg1 = format!("{}{}", s_ch, g1_ch);
     let g1g2 = format!("{}{}", g1_ch, g2_ch);
-    if let Some(ids) = lexicon.word_index.get(&sg1) {
-        if ids.iter().any(|&eid| lexicon.entries.get(eid).map_or(false, |e| e.weight >= sg1_limit)) {
-            return false;
+    let mut blocked = false;
+    lexicon.for_each_word_match(&sg1, |e| {
+        if e.weight >= sg1_limit {
+            blocked = true;
         }
+    });
+    if blocked {
+        return false;
     }
-    if let Some(ids) = lexicon.word_index.get(&g1g2) {
-        if ids.iter().any(|&eid| lexicon.entries.get(eid).map_or(false, |e| e.weight >= 220)) {
-            return false;
+    lexicon.for_each_word_match(&g1g2, |e| {
+        if e.weight >= 220 {
+            blocked = true;
         }
+    });
+    if blocked {
+        return false;
     }
 
     let g1_in_reg = is_naming_register_char(g1_ch);

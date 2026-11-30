@@ -149,6 +149,30 @@ def main():
             dst_item.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src_item, dst_item)
 
+    # 確保核心詞庫二進位 mmap 索引 (lexicon_core.bin) 由正本 lexicon_core.tsv 即時重建並封裝進發布包
+    core_tsv = root / "ruhi_lexicon" / "data" / "lexicon_core.tsv"
+    core_bin = root / "ruhi_lexicon" / "data" / "lexicon_core.bin"
+    if core_tsv.is_file():
+        shutil.copy2(core_tsv, release_data / "lexicon_core.tsv")
+        subprocess.run(
+            [
+                "cargo",
+                "run",
+                "--release",
+                "--manifest-path",
+                str(root / "ruhi-core" / "Cargo.toml"),
+                "--bin",
+                "ruhi_lexbin",
+                "--",
+                str(core_tsv),
+                str(core_bin),
+            ],
+            cwd=root,
+            check=True,
+        )
+    if core_bin.is_file():
+        shutil.copy2(core_bin, release_data / "lexicon_core.bin")
+
     # 確保龍龕形音 4 碼完整碼表 (longkan.tsv) 封裝進發布包，並一律於打包前由正本 longkan.tsv 即時重建最新指紋之 longkan.bin
     lk_tsv = root / "ruhi_lexicon" / "data" / "longkan.tsv"
     lk_bin = root / "ruhi_lexicon" / "data" / "longkan.bin"
@@ -192,6 +216,7 @@ def main():
         )
     shutil.copy2(rlnm_r2l_bin, release_data / "rlnm_zh_tw_r2l.bin")
     for bin_label, bin_path in [
+        ("lexicon_core.bin", release_data / "lexicon_core.bin"),
         ("longkan.bin", release_data / "longkan.bin"),
         ("ngram_zh_tw.bin", release_data / "ngram_zh_tw.bin"),
         ("rlnm_zh_tw.bin", release_data / "rlnm_zh_tw.bin"),

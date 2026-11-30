@@ -499,18 +499,8 @@ impl LongkanEngine {
         let Some(lex) = lexicon else {
             return String::new();
         };
-        if let Some(ids) = lex.word_index.get(word) {
-            let mut best: Option<(u32, &str)> = None;
-            for &id in ids {
-                if let Some(entry) = lex.entries.get(id) {
-                    if best.map(|(w, _)| entry.weight > w).unwrap_or(true) {
-                        best = Some((entry.weight, entry.bopomofo.as_str()));
-                    }
-                }
-            }
-            if let Some((_, bpm)) = best {
-                return bpm.trim().to_string();
-            }
+        if let Some(bpm) = lex.best_bopomofo_for_word(word) {
+            return bpm;
         }
         String::new()
     }

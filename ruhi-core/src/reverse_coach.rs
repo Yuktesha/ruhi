@@ -368,16 +368,7 @@ impl ReverseLookupProvider for CangjieCoachProvider {
 /// 查詢單一漢字於詞庫中之首選標準注音（如 `'台'` -> `Some("ㄊㄞˊ")`）
 pub fn lookup_char_primary_bopomofo(ch: char, engine: &RuhiEngine) -> Option<String> {
     let s = ch.to_string();
-    let ids = engine.lexicon.word_index.get(&s)?;
-    let mut best: Option<(u32, &str)> = None;
-    for &id in ids {
-        if let Some(entry) = engine.lexicon.entries.get(id) {
-            if best.map(|(w, _)| entry.weight > w).unwrap_or(true) {
-                best = Some((entry.weight, entry.bopomofo.as_str()));
-            }
-        }
-    }
-    best.map(|(_, bpm)| bpm.trim().to_string())
+    engine.lexicon.best_bopomofo_for_word(&s)
 }
 
 /// 將單一注音音節（如 `"ㄊㄞˊ"`、`"ㄨㄢ"`）轉譯為許氏雙拼按鍵序列（如 `"tid"`, `"xm "`）

@@ -174,16 +174,10 @@ fn extract_text_bpm_headcode(
     for ch in text.chars() {
         if ('\u{4E00}'..='\u{9FFF}').contains(&ch) {
             let s = ch.to_string();
-            if let Some(ids) = lex.word_index.get(&s) {
-                if let Some(best) = ids
-                    .iter()
-                    .filter_map(|&id| lex.entries.get(id))
-                    .max_by(|a, b| a.weight.cmp(&b.weight))
-                {
-                    let hc = crate::lexicon::LexiconEntry::extract_bpm_headcode(&best.bopomofo);
-                    if !hc.is_empty() {
-                        out.push_str(&hc);
-                    }
+            if let Some(bpm) = lex.best_bopomofo_for_word(&s) {
+                let hc = crate::lexicon::LexiconEntry::extract_bpm_headcode(&bpm);
+                if !hc.is_empty() {
+                    out.push_str(&hc);
                 }
             }
             count += 1;
