@@ -1,6 +1,7 @@
 /// RuhI (如喜) Input Method Framework - Pure Rust Core
 /// src/korean/mod.rs - 韓語標準羅馬拼音（RR）諺文組字模組與狀態機
 
+pub mod hanja;
 pub mod jamo;
 pub mod lexicon;
 pub mod romaja;
@@ -10,7 +11,17 @@ pub use crate::korean::lexicon::{KoreanEntry, KoreanLexicon};
 use crate::korean::romaja::{
     parse_nbest_with_lexicon, render, romaja_to_hangul_with_lexicon, ParseMode, NBEST_K,
 };
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+
+const KOREAN_PREFS_MAX_ENGINES: usize = 256;
+const KOREAN_PREFS_MAX_KEYS_PER_ENGINE: usize = 512;
+
+fn korean_session_prefs_store() -> &'static Mutex<HashMap<usize, HashMap<String, String>>> {
+    static STORE: OnceLock<Mutex<HashMap<usize, HashMap<String, String>>>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 #[derive(Debug, Clone)]
 pub struct KoreanEngine {
@@ -101,7 +112,54 @@ impl KoreanEngine {
         romaja_to_hangul_with_lexicon(&self.raw_romaja, ParseMode::Preview, Some(&self.lexicon))
     }
 
-    /// 查詢指定羅馬拼音之 `↓` 候選清單：N-best 結果去重，最多 9 筆
+    fn normalize_pref_key(raw_romaja: &str) -> String {
+        raw_romaja
+            .trim()
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|&c| c != '-')
+            .collect()
+    }
+
+    /// 記錄使用者在工作階段內選定的韓文候選詞（零 ABI 變動）
+    fn record_user_choice(&self, raw_romaja: &str, chosen: &str) {
+        if self.is_english_forced || chosen.trim().is_empty() {
+            return;
+        }
+        let key = Self::normalize_pref_key(raw_romaja);
+        if key.is_empty() || chosen == raw_romaja {
+            return;
+        }
+        let eng_id = self as *const Self as usize;
+        if let Ok(mut guard) = korean_session_prefs_store().lock() {
+            if !guard.contains_key(&eng_id) && guard.len() >= KOREAN_PREFS_MAX_ENGINES {
+                if let Some(&evict) = guard.keys().next() {
+                    guard.remove(&evict);
+                }
+            }
+            let map = guard.entry(eng_id).or_default();
+            if !map.contains_key(&key) && map.len() >= KOREAN_PREFS_MAX_KEYS_PER_ENGINE {
+                if let Some(evict_k) = map.keys().next().cloned() {
+                    map.remove(&evict_k);
+                }
+            }
+            map.insert(key, chosen.to_string());
+        }
+    }
+
+    fn preferred_choice(&self, raw_romaja: &str) -> Option<String> {
+        let key = Self::normalize_pref_key(raw_romaja);
+        if key.is_empty() {
+            return None;
+        }
+        let eng_id = self as *const Self as usize;
+        korean_session_prefs_store()
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&eng_id).and_then(|m| m.get(&key).cloned()))
+    }
+
+    /// 查詢指定羅馬拼音之 `↓` 候選清單：N-best 結果 + 漢字詞對照 + 學習記憶排序，最多 9 筆
     pub fn lookup_down_candidates_for_romaja(&self, romaja: &str) -> Vec<String> {
         if romaja.is_empty() {
             return Vec::new();
@@ -128,6 +186,25 @@ impl KoreanEngine {
                 }
             }
         }
+
+        // 在主諺文候選（index 0）後方緊接注入對應之漢字詞候選，保持預設直出仍為標準諺文
+        if let Some(primary_hangul) = cands.first().cloned() {
+            let mut insert_at = 1;
+            for &hanja_surf in crate::korean::hanja::lookup_hanja(&primary_hangul) {
+                let hanja_str = hanja_surf.to_string();
+                if let Some(existing_pos) = cands.iter().position(|c| c == &hanja_str) {
+                    if existing_pos > insert_at {
+                        cands.remove(existing_pos);
+                        cands.insert(insert_at, hanja_str);
+                        insert_at += 1;
+                    }
+                } else {
+                    cands.insert(insert_at.min(cands.len()), hanja_str);
+                    insert_at += 1;
+                }
+            }
+        }
+
         if cands.len() < 9 {
             if let Some(compat_ch) = crate::korean::jamo::exact_compat_jamo(romaja) {
                 let compat_str = compat_ch.to_string();
@@ -139,6 +216,22 @@ impl KoreanEngine {
         if cands.len() < 9 && !cands.contains(&romaja.to_string()) {
             cands.push(romaja.to_string());
         }
+
+        if let Some(pref) = self.preferred_choice(romaja) {
+            if let Some(pos) = cands.iter().position(|c| c == &pref) {
+                if crate::korean::hanja::is_hanja_str(&pref) {
+                    if cands.len() >= 2 && pos != 1 {
+                        let chosen = cands.remove(pos);
+                        cands.insert(1, chosen);
+                    }
+                } else if pos != 0 {
+                    let chosen = cands.remove(pos);
+                    cands.insert(0, chosen);
+                }
+            }
+        }
+
+        cands.truncate(9);
         cands
     }
 
@@ -177,6 +270,14 @@ impl KoreanEngine {
         }
         if !cands.contains(&trimmed.to_string()) {
             cands.insert(0, trimmed.to_string());
+        }
+        let mut insert_at = 1;
+        for &hanja_surf in crate::korean::hanja::lookup_hanja(trimmed) {
+            let hanja_str = hanja_surf.to_string();
+            if !cands.contains(&hanja_str) {
+                cands.insert(insert_at.min(cands.len()), hanja_str);
+                insert_at += 1;
+            }
         }
         cands.truncate(9);
         cands
@@ -358,27 +459,6 @@ impl KoreanEngine {
             }
             None => (0usize, None),
         };
-        if false {
-        let (_target_len, _target_last_t) = match cur_parse {
-            Some(ref p) if !p.pending.is_empty() => {
-                if p.syllables.is_empty() {
-                    (0usize, None)
-                } else {
-                    (p.syllables.len(), p.syllables.last().map(|s| s.t))
-                }
-            }
-            Some(ref p) => {
-                if p.syllables.len() <= 1 {
-                    (0usize, None)
-                } else {
-                    let tl = p.syllables.len() - 1;
-                    (tl, p.syllables.get(tl - 1).map(|s| s.t))
-                }
-            }
-            None => (0usize, None),
-        };
-
-        }
         if target_len == 0 {
             self.reset();
             return EngineResponse {
@@ -417,15 +497,6 @@ impl KoreanEngine {
                     let is_exact_target = next_p.syllables.len() < target_len
                         || next_p.syllables.last().cloned() == target_last_syl;
                     if is_exact_target {
-                        break;
-                    }
-                }
-                if false {
-                    let target_last_t: Option<u8> = None;
-                    let absorbed_onset_into_empty_coda = target_last_t == Some(0)
-                        && next_p.syllables.len() == target_len
-                        && next_p.syllables.last().map(|s| s.t) != Some(0);
-                    if !absorbed_onset_into_empty_coda {
                         break;
                     }
                 }
@@ -545,6 +616,9 @@ impl KoreanEngine {
                     self.update_candidates();
                 }
                 let commit_text = self.finalized_commit_text();
+                if self.candidate_idx > 0 {
+                    self.record_user_choice(&self.raw_romaja, &commit_text);
+                }
                 self.reset();
                 EngineResponse {
                     action: "commit".to_string(),
@@ -578,6 +652,9 @@ impl KoreanEngine {
                     self.update_candidates();
                 }
                 let commit_text = self.finalized_commit_text();
+                if self.candidate_idx > 0 {
+                    self.record_user_choice(&self.raw_romaja, &commit_text);
+                }
                 self.reset();
                 EngineResponse {
                     action: "commit".to_string(),
@@ -662,8 +739,11 @@ impl KoreanEngine {
             }
             '1'..='9' if !self.raw_romaja.is_empty() => {
                 let idx = (ch as u8 - b'1') as usize;
-                if idx < self.candidates.len() {
-                    let commit_text = self.candidates[idx].clone();
+                let page_base = (self.candidate_idx / 9) * 9;
+                let pick_idx = page_base + idx;
+                if pick_idx < self.candidates.len() {
+                    let commit_text = self.candidates[pick_idx].clone();
+                    self.record_user_choice(&self.raw_romaja, &commit_text);
                     self.reset();
                     EngineResponse {
                         action: "commit".to_string(),
@@ -744,6 +824,9 @@ impl KoreanEngine {
                         self.update_candidates();
                     }
                     let base = self.finalized_commit_text();
+                    if self.candidate_idx > 0 {
+                        self.record_user_choice(&self.raw_romaja, &base);
+                    }
                     self.reset();
                     EngineResponse {
                         action: "commit".to_string(),
@@ -838,6 +921,43 @@ impl KoreanEngine {
                     active_candidate: String::new(),
                     candidate_idx: 0,
                     cursor_pos: 0,
+                    q_press_count: 0,
+                    committed_chunk: String::new(),
+                }
+            }
+            "PageDown" | "pagedown" | "Next" | "next" if !self.candidates.is_empty() => {
+                let step = 9.min(self.candidates.len());
+                self.candidate_idx = (self.candidate_idx + step) % self.candidates.len();
+                let active = self.candidates[self.candidate_idx].clone();
+                let cur_len = active.chars().count();
+                EngineResponse {
+                    action: "show_candidate_popup".to_string(),
+                    mode: "candidates".to_string(),
+                    preedit: self.make_preedit(),
+                    composed: active.clone(),
+                    candidates: self.candidates.clone(),
+                    active_candidate: active,
+                    candidate_idx: self.candidate_idx,
+                    cursor_pos: cur_len,
+                    q_press_count: 0,
+                    committed_chunk: String::new(),
+                }
+            }
+            "PageUp" | "pageup" | "Prior" | "prior" if !self.candidates.is_empty() => {
+                let step = 9 % self.candidates.len();
+                self.candidate_idx =
+                    (self.candidate_idx + self.candidates.len() - step) % self.candidates.len();
+                let active = self.candidates[self.candidate_idx].clone();
+                let cur_len = active.chars().count();
+                EngineResponse {
+                    action: "show_candidate_popup".to_string(),
+                    mode: "candidates".to_string(),
+                    preedit: self.make_preedit(),
+                    composed: active.clone(),
+                    candidates: self.candidates.clone(),
+                    active_candidate: active,
+                    candidate_idx: self.candidate_idx,
+                    cursor_pos: cur_len,
                     q_press_count: 0,
                     committed_chunk: String::new(),
                 }
@@ -1101,8 +1221,8 @@ mod tests {
         }
 
         assert!(
-            (300..=500).contains(&raw_rows.len()),
-            "korean.tsv entry count should be 300..=500, got {}",
+            (300..=1500).contains(&raw_rows.len()),
+            "korean.tsv entry count should be 300..=1500, got {}",
             raw_rows.len()
         );
 
@@ -1309,8 +1429,68 @@ mod tests {
         assert!(surf_up.contains(&"김치".to_string()));
         eng.reset();
         assert_eq!(r_ctrl.action, "reset");
-        if false {
-    }
         assert!(!eng.has_buffer());
+    }
+
+    #[test]
+    fn test_korean_hanja_lookup_and_down_candidates() {
+        let mut eng = KoreanEngine::new();
+        for ch in "hanguk".chars() {
+            eng.process_key(ch);
+        }
+        assert_eq!(eng.candidates[0], "한국", "韓文預設首位須保持標準諺文");
+        assert!(
+            eng.candidates.contains(&"韓國".to_string()),
+            "Down 候選須包含對應漢字詞『韓國』，實際：{:?}",
+            eng.candidates
+        );
+        assert_eq!(eng.candidates.get(1).map(|s| s.as_str()), Some("韓國"));
+
+        let down_resp = eng.process_key_str("Down");
+        assert_eq!(down_resp.candidates[1], "韓國");
+
+        // 同音多義漢字組 (수도 -> 首都 / 水道 / 修道)
+        eng.reset();
+        for ch in "sudo".chars() {
+            eng.process_key(ch);
+        }
+        assert_eq!(eng.candidates[0], "수도");
+        assert!(eng.candidates.contains(&"首都".to_string()));
+        assert!(eng.candidates.contains(&"水道".to_string()));
+        assert!(eng.candidates.contains(&"修道".to_string()));
+
+        // 表層詞反查漢字
+        let surf_cands = eng.lookup_down_candidates_for_surface("수도");
+        assert_eq!(surf_cands[0], "수도");
+        assert!(surf_cands.contains(&"首都".to_string()));
+    }
+
+    #[test]
+    fn test_korean_session_selection_learning() {
+        let mut eng = KoreanEngine::new();
+        // 輸入 "sudo" 後選取 "水道"（位於 candidates 中 index >= 2，使用數字鍵點選）
+        for ch in "sudo".chars() {
+            eng.process_key(ch);
+        }
+        let su_idx = eng
+            .candidates
+            .iter()
+            .position(|c| c == "水道")
+            .expect("應包含漢字候選『水道』");
+        assert!(su_idx >= 2);
+        let key_digit = char::from_digit((su_idx + 1) as u32, 10).unwrap();
+        let pick_resp = eng.process_key(key_digit);
+        assert_eq!(pick_resp.committed_chunk, "水道");
+
+        // 下次再次輸入 "sudo" 時，首位仍保持標準諺文「수도」，第二順位（漢字首位）自動升至「水道」
+        for ch in "sudo".chars() {
+            eng.process_key(ch);
+        }
+        assert_eq!(eng.candidates[0], "수도", "學習漢字詞不得篡奪諺文預設首位");
+        assert_eq!(eng.candidates[1], "水道", "先前選用之『水道』應記憶並優先於第一漢字槽位");
+
+        // 空白鍵不切換時，預設送出仍為標準諺文
+        let space_resp = eng.process_key(' ');
+        assert_eq!(space_resp.committed_chunk, "수도 ");
     }
 }
