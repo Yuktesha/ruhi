@@ -2970,7 +2970,11 @@ impl RuhiEngine {
             }
             "array30" => {
                 if self.array30.has_buffer() {
-                    let r = self.array30.process_key_with_lexicon(' ', Some(&self.lexicon));
+                    let r = self.array30.process_key_with_context(
+                        ' ',
+                        Some(&self.lexicon),
+                        Some(&mut self.transitions),
+                    );
                     r.committed_chunk
                 } else {
                     String::new()
@@ -2978,7 +2982,11 @@ impl RuhiEngine {
             }
             "cangjie" => {
                 if self.cangjie.has_buffer() {
-                    let r = self.cangjie.process_key(' ');
+                    let r = self.cangjie.process_key_with_context(
+                        ' ',
+                        Some(&self.lexicon),
+                        Some(&mut self.transitions),
+                    );
                     r.committed_chunk
                 } else {
                     String::new()
@@ -6477,13 +6485,26 @@ impl RuhiEngine {
             return resp;
         }
         if self.keyboard_mode == "cangjie" {
-            if key_str == "Up" || key_str == "up" {
+            if (key_str == "Up" || key_str == "up")
+                && (!self.cangjie.has_buffer() || self.cangjie.candidate_idx == 0)
+            {
                 return self.open_up_arrow_candidates();
             }
-            return self.cangjie.process_key_str(key_str);
+            let resp = self.cangjie.process_key_str(key_str);
+            self.composed_sentence = resp.composed.clone();
+            self.sentence_chars = self.composed_sentence.chars().map(|c| c.to_string()).collect();
+            self.current_candidates = resp.candidates.clone();
+            self.candidate_cycle_idx = resp.candidate_idx;
+            self.cursor_pos = resp.cursor_pos;
+            if !resp.committed_chunk.is_empty() {
+                self.record_committed(&resp.committed_chunk);
+            }
+            return resp;
         }
         if matches!(self.keyboard_mode.as_str(), "array30" | "ar30") {
-            if key_str == "Up" || key_str == "up" {
+            if (key_str == "Up" || key_str == "up")
+                && (!self.array30.has_buffer() || self.array30.candidate_idx == 0)
+            {
                 return self.open_up_arrow_candidates();
             }
             let resp = self.array30.process_key_str(key_str);
@@ -6492,6 +6513,9 @@ impl RuhiEngine {
             self.current_candidates = resp.candidates.clone();
             self.candidate_cycle_idx = resp.candidate_idx;
             self.cursor_pos = resp.cursor_pos;
+            if !resp.committed_chunk.is_empty() {
+                self.record_committed(&resp.committed_chunk);
+            }
             return resp;
         }
         if matches!(self.keyboard_mode.as_str(), "longkan" | "lk") {
@@ -7390,9 +7414,11 @@ impl RuhiEngine {
                 }
                 "array30" | "ar30" => {
                     let prev_cands = self.array30.candidates.clone();
-                    let resp = self
-                        .array30
-                        .process_key_with_lexicon(key, Some(&self.lexicon));
+                    let resp = self.array30.process_key_with_context(
+                        key,
+                        Some(&self.lexicon),
+                        Some(&mut self.transitions),
+                    );
                     if !resp.committed_chunk.is_empty() {
                         let cands = if prev_cands.is_empty() {
                             vec![resp.committed_chunk.clone()]
@@ -7414,7 +7440,11 @@ impl RuhiEngine {
                 }
                 "cangjie" => {
                     let prev_cands = self.cangjie.candidates.clone();
-                    let resp = self.cangjie.process_key(key);
+                    let resp = self.cangjie.process_key_with_context(
+                        key,
+                        Some(&self.lexicon),
+                        Some(&mut self.transitions),
+                    );
                     if !resp.committed_chunk.is_empty() {
                         let cands = if prev_cands.is_empty() {
                             vec![resp.committed_chunk.clone()]
@@ -8150,7 +8180,11 @@ impl RuhiEngine {
                 }
             }
             self.cangjie.enable_mixed_english = self.is_mixed_typing_enabled_for_mode("cangjie");
-            let resp = self.cangjie.process_key_with_lexicon(key, Some(&self.lexicon));
+            let resp = self.cangjie.process_key_with_context(
+                key,
+                Some(&self.lexicon),
+                Some(&mut self.transitions),
+            );
             self.composed_sentence = resp.composed.clone();
             self.sentence_chars = self.composed_sentence.chars().map(|c| c.to_string()).collect();
             self.current_candidates = resp.candidates.clone();
@@ -8168,7 +8202,11 @@ impl RuhiEngine {
                 }
             }
             self.array30.enable_mixed_english = self.is_mixed_typing_enabled_for_mode("array30");
-            let resp = self.array30.process_key_with_lexicon(key, Some(&self.lexicon));
+            let resp = self.array30.process_key_with_context(
+                key,
+                Some(&self.lexicon),
+                Some(&mut self.transitions),
+            );
             self.composed_sentence = resp.composed.clone();
             self.sentence_chars = self.composed_sentence.chars().map(|c| c.to_string()).collect();
             self.current_candidates = resp.candidates.clone();
@@ -26884,5 +26922,38 @@ mod tests {
         assert!(engine.four_corner.table.char_to_codes.len() > 200);
         assert!(engine.japanese.lexicon.values().map(Vec::len).sum::<usize>() > 500);
         assert!(engine.korean.lexicon.entries.len() > 150);
+    }
+
+    #[test]
+    fn test_cangjie_and_array30_share_engine_transitions_and_mmap_lexicon() {
+        let mut engine = RuhiEngine::new();
+        engine
+            .transitions
+            .transitions
+            .insert(("人工".to_string(), "冐".to_string()), 45.0);
+        engine
+            .transitions
+            .transitions
+            .insert(("山".to_string(), "羊".to_string()), 45.0);
+        engine.transitions.rebuild_bigram_firsts();
+
+        // 1. 倉頡模式透過 RuhiEngine 共享 transitions
+        engine.set_keyboard_mode("cangjie");
+        engine.cangjie.record_committed("人工");
+        engine.process_key('a');
+        let cj_resp = engine.process_key('b');
+        assert_eq!(cj_resp.candidates[0], "冐");
+        let cj_commit = engine.process_key(' ');
+        assert_eq!(cj_commit.committed_chunk, "冐");
+
+        // 2. 行列 30 模式透過 RuhiEngine 共享 transitions 且維持預覽與上屏一致
+        engine.set_keyboard_mode("array30");
+        engine.array30.record_committed("山");
+        engine.process_key('i');
+        let a30_resp = engine.process_key('f');
+        assert_eq!(a30_resp.composed, "羊");
+        assert_eq!(a30_resp.active_candidate, "羊");
+        let a30_commit = engine.process_key(' ');
+        assert_eq!(a30_commit.committed_chunk, "羊");
     }
 }

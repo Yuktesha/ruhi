@@ -103,14 +103,24 @@ impl CangjieEngine {
     }
 
     /// 重新計算當前輸入緩衝區的候選列表與狀態（對重碼字套用後端語法構式與二階轉移消歧）
+    #[allow(dead_code)]
     fn update_candidates(&mut self) {
-        self.update_candidates_with_lexicon(None);
+        self.update_candidates_with_context(None, None);
     }
 
     /// 支援傳入外部詞庫與內建轉移引擎，對倉頡／速成／大易／行列之重碼候選進行上下文智慧排序
     pub fn update_candidates_with_lexicon(
         &mut self,
         lexicon: Option<&crate::lexicon::LexiconManager>,
+    ) {
+        self.update_candidates_with_context(lexicon, None);
+    }
+
+    /// 支援傳入外部詞庫與共用 `TransitionEngine`，對倉頡重碼候選進行 O(1)/mmap 雙字詞凝聚與語境排序
+    pub fn update_candidates_with_context(
+        &mut self,
+        lexicon: Option<&crate::lexicon::LexiconManager>,
+        transitions: Option<&mut TransitionEngine>,
     ) {
         self.candidates.clear();
         self.candidate_idx = 0;
@@ -126,6 +136,8 @@ impl CangjieEngine {
             self.candidates.push(self.buffer.clone());
             return;
         }
+
+        let tr = transitions.unwrap_or(&mut self.transitions);
 
         // 倉頡／字形碼表查詢 (1~5 碼全小寫)
         let code = self.buffer.to_ascii_lowercase();
@@ -153,20 +165,17 @@ impl CangjieEngine {
                     .map(|(idx, entry)| {
                         let base_score = (entry.weight as f64) / 25.0;
                         let mut trans_bonus =
-                            self.transitions.calculate_transition_bonus(prev, "", &entry.hanzi, "");
+                            tr.calculate_transition_bonus(prev, "", &entry.hanzi, "");
                         if trans_bonus == 0.0 && !prev_tail.is_empty() && prev_tail != prev {
-                            trans_bonus = self
-                                .transitions
-                                .calculate_transition_bonus(&prev_tail, "", &entry.hanzi, "");
+                            trans_bonus =
+                                tr.calculate_transition_bonus(&prev_tail, "", &entry.hanzi, "");
                         }
                         let mut lex_bonus = 0.0;
                         if let Some(lex) = lexicon {
                             let cand_word = format!("{}{}", prev, entry.hanzi);
                             let tail_word = format!("{}{}", prev_tail, entry.hanzi);
-                            if lex
-                                .entries
-                                .iter()
-                                .any(|e| e.word == cand_word || (!prev_tail.is_empty() && e.word == tail_word))
+                            if lex.has_word(&cand_word)
+                                || (!prev_tail.is_empty() && lex.has_word(&tail_word))
                             {
                                 lex_bonus = 28.0;
                             }
@@ -188,9 +197,47 @@ impl CangjieEngine {
             if self.enable_mixed_english && !self.candidates.contains(&self.buffer) {
                 self.candidates.push(self.buffer.clone());
             }
-        } else if self.enable_mixed_english {
-            // 未命中漢字，直接提供原始英文字串作為第一候選
-            self.candidates.push(self.buffer.clone());
+        } else {
+            if !self.enable_mixed_english && code.len() >= 3 {
+                if let Some(lex) = lexicon {
+                    for phrase in self.table.lookup_phrase_headcode(&code, lex) {
+                        if !self.candidates.contains(&phrase) {
+                            self.candidates.push(phrase);
+                        }
+                    }
+                }
+            }
+            if self.enable_mixed_english && self.candidates.is_empty() {
+                // 未命中漢字，直接提供原始英文字串作為第一候選
+                self.candidates.push(self.buffer.clone());
+            }
+        }
+    }
+
+    fn build_compose_response(&self) -> EngineResponse {
+        let preedit = self.make_preedit();
+        let active = self
+            .candidates
+            .get(self.candidate_idx)
+            .or_else(|| self.candidates.first())
+            .cloned()
+            .unwrap_or_default();
+        let cursor_pos = active.chars().count();
+        EngineResponse {
+            action: "compose".to_string(),
+            mode: if self.is_english_forced {
+                "cangjie_en".to_string()
+            } else {
+                "cangjie".to_string()
+            },
+            preedit,
+            composed: active.clone(),
+            candidates: self.candidates.clone(),
+            active_candidate: active,
+            candidate_idx: self.candidate_idx,
+            cursor_pos,
+            q_press_count: 0,
+            committed_chunk: String::new(),
         }
     }
 
@@ -216,7 +263,7 @@ impl CangjieEngine {
 
     /// 核心字元輸入處理
     pub fn process_key(&mut self, ch: char) -> EngineResponse {
-        self.process_key_with_lexicon(ch, None)
+        self.process_key_with_context(ch, None, None)
     }
 
     /// 核心字元輸入處理（支援傳入外部詞庫進行雙字詞上下文智慧排序）
@@ -224,6 +271,16 @@ impl CangjieEngine {
         &mut self,
         ch: char,
         lexicon: Option<&crate::lexicon::LexiconManager>,
+    ) -> EngineResponse {
+        self.process_key_with_context(ch, lexicon, None)
+    }
+
+    /// 核心字元輸入處理（支援傳入外部詞庫與共用 `TransitionEngine`）
+    pub fn process_key_with_context(
+        &mut self,
+        ch: char,
+        lexicon: Option<&crate::lexicon::LexiconManager>,
+        transitions: Option<&mut TransitionEngine>,
     ) -> EngineResponse {
         match ch {
             // 1. 空白鍵 (Space)
@@ -243,12 +300,13 @@ impl CangjieEngine {
                     };
                 }
 
-                // 若有候選，空白鍵提交第 1 候選（漢字或英文）
-                let commit_text = if !self.candidates.is_empty() {
-                    self.candidates[0].clone()
-                } else {
-                    self.buffer.clone()
-                };
+                // 若有候選，空白鍵提交當前高亮（預設第 1）候選
+                let commit_text = self
+                    .candidates
+                    .get(self.candidate_idx)
+                    .or_else(|| self.candidates.first())
+                    .cloned()
+                    .unwrap_or_else(|| self.buffer.clone());
 
                 self.record_committed(&commit_text);
                 self.reset();
@@ -336,22 +394,8 @@ impl CangjieEngine {
                     };
                 }
 
-                self.update_candidates_with_lexicon(lexicon);
-                let preedit = self.make_preedit();
-                let active = self.candidates.first().cloned().unwrap_or_default();
-                let cursor_pos = active.chars().count();
-                EngineResponse {
-                    action: "compose".to_string(),
-                    mode: if self.is_english_forced { "cangjie_en".to_string() } else { "cangjie".to_string() },
-                    preedit,
-                    composed: active.clone(),
-                    candidates: self.candidates.clone(),
-                    active_candidate: active,
-                    candidate_idx: 0,
-                    cursor_pos,
-                    q_press_count: 0,
-                    committed_chunk: String::new(),
-                }
+                self.update_candidates_with_context(lexicon, transitions);
+                self.build_compose_response()
             }
 
             // 4. Escape 鍵 (\x1b) —— 放棄輸入並重設
@@ -371,11 +415,13 @@ impl CangjieEngine {
                 }
             }
 
-            // 5. 數字鍵 1~9：若在組字中，選取對應序號候選字
+            // 5. 數字鍵 1~9：若在組字中，依目前候選頁選取對應序號候選字
             '1'..='9' if !self.buffer.is_empty() => {
                 let digit_idx = (ch as u8 - b'1') as usize;
-                if digit_idx < self.candidates.len() {
-                    let commit_text = self.candidates[digit_idx].clone();
+                let page_base = (self.candidate_idx / 9) * 9;
+                let pick_idx = page_base + digit_idx;
+                if pick_idx < self.candidates.len() {
+                    let commit_text = self.candidates[pick_idx].clone();
                     self.record_committed(&commit_text);
                     self.reset();
                     EngineResponse {
@@ -392,21 +438,7 @@ impl CangjieEngine {
                     }
                 } else {
                     // 超出候選範圍，保持組字
-                    let preedit = self.make_preedit();
-                    let active = self.candidates.first().cloned().unwrap_or_default();
-                    let cursor_pos = active.chars().count();
-                    EngineResponse {
-                        action: "compose".to_string(),
-                        mode: if self.is_english_forced { "cangjie_en".to_string() } else { "cangjie".to_string() },
-                        preedit,
-                        composed: active.clone(),
-                        candidates: self.candidates.clone(),
-                        active_candidate: active,
-                        candidate_idx: 0,
-                        cursor_pos,
-                        q_press_count: 0,
-                        committed_chunk: String::new(),
-                    }
+                    self.build_compose_response()
                 }
             }
 
@@ -416,21 +448,7 @@ impl CangjieEngine {
                     self.is_english_forced = true;
                 }
                 if !self.enable_mixed_english && self.buffer.len() >= 5 {
-                    let preedit = self.make_preedit();
-                    let active = self.candidates.first().cloned().unwrap_or_default();
-                    let cursor_pos = active.chars().count();
-                    return EngineResponse {
-                        action: "compose".to_string(),
-                        mode: "cangjie".to_string(),
-                        preedit,
-                        composed: active.clone(),
-                        candidates: self.candidates.clone(),
-                        active_candidate: active,
-                        candidate_idx: 0,
-                        cursor_pos,
-                        q_press_count: 0,
-                        committed_chunk: String::new(),
-                    };
+                    return self.build_compose_response();
                 }
                 let push_ch = if self.enable_mixed_english {
                     c
@@ -438,23 +456,8 @@ impl CangjieEngine {
                     c.to_ascii_lowercase()
                 };
                 self.buffer.push(push_ch);
-                self.update_candidates_with_lexicon(lexicon);
-
-                let preedit = self.make_preedit();
-                let active = self.candidates.first().cloned().unwrap_or_default();
-                let cursor_pos = active.chars().count();
-                EngineResponse {
-                    action: "compose".to_string(),
-                    mode: if self.is_english_forced { "cangjie_en".to_string() } else { "cangjie".to_string() },
-                    preedit,
-                    composed: active.clone(),
-                    candidates: self.candidates.clone(),
-                    active_candidate: active,
-                    candidate_idx: 0,
-                    cursor_pos,
-                    q_press_count: 0,
-                    committed_chunk: String::new(),
-                }
+                self.update_candidates_with_context(lexicon, transitions);
+                self.build_compose_response()
             }
 
             // 7. 其他按鍵（阿拉伯數字直通、標點符號、底線等）
@@ -479,27 +482,16 @@ impl CangjieEngine {
                     if ch == '_' || ch == '-' {
                         self.is_english_forced = true;
                         self.buffer.push(ch);
-                        self.update_candidates();
-                        let preedit = self.make_preedit();
-                        EngineResponse {
-                            action: "compose".to_string(),
-                            mode: "cangjie_en".to_string(),
-                            preedit,
-                            composed: self.buffer.clone(),
-                            candidates: self.candidates.clone(),
-                            active_candidate: self.buffer.clone(),
-                            candidate_idx: 0,
-                            cursor_pos: self.buffer.len(),
-                            q_press_count: 0,
-                            committed_chunk: String::new(),
-                        }
+                        self.update_candidates_with_context(lexicon, transitions);
+                        self.build_compose_response()
                     } else {
-                        // 遇到標點符號或數字，先自動提交第一候選，再放行該字元並記錄脈絡
-                        let commit_text = if !self.candidates.is_empty() {
-                            self.candidates[0].clone()
-                        } else {
-                            self.buffer.clone()
-                        };
+                        // 遇到標點符號或數字，先自動提交當前高亮（預設第 1）候選，再放行該字元並記錄脈絡
+                        let commit_text = self
+                            .candidates
+                            .get(self.candidate_idx)
+                            .or_else(|| self.candidates.first())
+                            .cloned()
+                            .unwrap_or_else(|| self.buffer.clone());
                         let full_committed = format!("{}{}", commit_text, ch);
                         self.record_committed(&full_committed);
                         self.reset();
@@ -526,10 +518,9 @@ impl CangjieEngine {
         match key_str {
             "Space" => self.process_key(' '),
             "Return" | "Enter" => self.process_key('\n'),
-            "BackSpace" => self.process_key('\x08'),
+            "BackSpace" | "backspace" => self.process_key('\x08'),
             "Shift+BackSpace" | "Shift+backspace" | "Ctrl+BackSpace" | "Ctrl+backspace" => {
-                self.buffer.clear();
-                self.candidates.clear();
+                self.reset();
                 EngineResponse {
                     action: "update_preedit".to_string(),
                     mode: "cangjie".to_string(),
@@ -543,6 +534,26 @@ impl CangjieEngine {
                     committed_chunk: String::new(),
                 }
             }
+            "Down" | "down" if !self.candidates.is_empty() => {
+                self.candidate_idx = (self.candidate_idx + 1) % self.candidates.len();
+                self.build_compose_response()
+            }
+            "Up" | "up" if !self.candidates.is_empty() => {
+                self.candidate_idx =
+                    (self.candidate_idx + self.candidates.len() - 1) % self.candidates.len();
+                self.build_compose_response()
+            }
+            "PageDown" | "pagedown" | "Next" | "next" if !self.candidates.is_empty() => {
+                let step = 9.min(self.candidates.len());
+                self.candidate_idx = (self.candidate_idx + step) % self.candidates.len();
+                self.build_compose_response()
+            }
+            "PageUp" | "pageup" | "Prior" | "prior" if !self.candidates.is_empty() => {
+                let step = 9 % self.candidates.len();
+                self.candidate_idx =
+                    (self.candidate_idx + self.candidates.len() - step) % self.candidates.len();
+                self.build_compose_response()
+            }
             "Escape" => self.process_key('\x1b'),
             s if s.len() == 1 => {
                 let ch = s.chars().next().unwrap();
@@ -552,10 +563,20 @@ impl CangjieEngine {
                 action: "pass".to_string(),
                 mode: "cangjie".to_string(),
                 preedit: self.make_preedit(),
-                composed: self.candidates.first().cloned().unwrap_or_default(),
+                composed: self
+                    .candidates
+                    .get(self.candidate_idx)
+                    .or_else(|| self.candidates.first())
+                    .cloned()
+                    .unwrap_or_default(),
                 candidates: self.candidates.clone(),
-                active_candidate: self.candidates.first().cloned().unwrap_or_default(),
-                candidate_idx: 0,
+                active_candidate: self
+                    .candidates
+                    .get(self.candidate_idx)
+                    .or_else(|| self.candidates.first())
+                    .cloned()
+                    .unwrap_or_default(),
+                candidate_idx: self.candidate_idx,
                 cursor_pos: self.buffer.len(),
                 q_press_count: 0,
                 committed_chunk: String::new(),
@@ -738,5 +759,52 @@ mod tests {
             "度",
             "數字 37 後字形重碼必自動將溫度單位『度』排上第 1 順位（勝過『渡』）"
         );
+    }
+
+    #[test]
+    fn test_cangjie_shared_transitions_and_candidate_paging() {
+        let mut engine = CangjieEngine::new();
+        let mut shared_tr = TransitionEngine::new();
+        shared_tr
+            .transitions
+            .insert(("測試".to_string(), "冐".to_string()), 45.0);
+        shared_tr.rebuild_bigram_firsts();
+        engine.record_committed("測試");
+
+        engine.process_key_with_context('a', None, Some(&mut shared_tr));
+        let r = engine.process_key_with_context('b', None, Some(&mut shared_tr));
+        assert_eq!(
+            r.candidates[0],
+            "冐",
+            "倉頡應使用傳入之共用 TransitionEngine 規則（而非孤島私有實例）調整重碼首位"
+        );
+
+        // 驗證 Down / Up / PageDown 導覽與空白鍵上屏
+        let r_down = engine.process_key_str("Down");
+        assert_eq!(r_down.candidate_idx, 1);
+        assert_eq!(r_down.composed, r_down.candidates[1]);
+        let r_up = engine.process_key_str("Up");
+        assert_eq!(r_up.candidate_idx, 0);
+        assert_eq!(r_up.composed, "冐");
+        let r_commit = engine.process_key(' ');
+        assert_eq!(r_commit.committed_chunk, "冐");
+
+        // 驗證多頁候選（超過 9 筆）之 PageDown 與跨頁數字鍵選擇
+        engine.reset();
+        engine.last_committed_word.clear();
+        for ch in (0..12).map(|i| char::from_u32(0x4E00 + i).unwrap().to_string()) {
+            engine.table.map.entry("zzztest".to_string()).or_default().push(
+                crate::cangjie::table::CangjieEntry { hanzi: ch, weight: 100 },
+            );
+        }
+        engine.enable_mixed_english = false;
+        engine.buffer = "zzztest".to_string();
+        engine.update_candidates_with_context(None, Some(&mut shared_tr));
+        assert_eq!(engine.candidates.len(), 12);
+        let p2 = engine.process_key_str("PageDown");
+        assert_eq!(p2.candidate_idx, 9);
+        let pick_p2_2 = engine.process_key('2');
+        assert_eq!(pick_p2_2.action, "commit");
+        assert_eq!(pick_p2_2.committed_chunk, char::from_u32(0x4E00 + 10).unwrap().to_string());
     }
 }

@@ -147,7 +147,7 @@ impl Array30Engine {
 
     /// 處理單一按鍵輸入（無外部詞庫版本）
     pub fn process_key(&mut self, ch: char) -> EngineResponse {
-        self.process_key_with_lexicon(ch, None)
+        self.process_key_with_context(ch, None, None)
     }
 
     /// 處理單一按鍵輸入（結合如喜上下文語境與詞庫進行重碼字消歧與多字詞首碼展開）
@@ -155,6 +155,16 @@ impl Array30Engine {
         &mut self,
         ch: char,
         lexicon: Option<&crate::lexicon::LexiconManager>,
+    ) -> EngineResponse {
+        self.process_key_with_context(ch, lexicon, None)
+    }
+
+    /// 處理單一按鍵輸入（支援傳入外部詞庫與共用 `TransitionEngine`，維持預覽與上屏完全一致）
+    pub fn process_key_with_context(
+        &mut self,
+        ch: char,
+        lexicon: Option<&crate::lexicon::LexiconManager>,
+        mut transitions: Option<&mut TransitionEngine>,
     ) -> EngineResponse {
         // 1. Backspace ('\x08')：退格刪除一碼
         if ch == '\x08' {
@@ -177,8 +187,8 @@ impl Array30Engine {
                     committed_chunk: String::new(),
                 };
             }
-            self.update_candidates_with_lexicon(lexicon);
-            return self.build_compose_response();
+            let ranked_top = self.update_candidates_with_context(lexicon, transitions);
+            return self.build_compose_response_with_active(ranked_top);
         }
 
         // 2. Escape ('\x1b')：清空組字緩衝區
@@ -210,7 +220,7 @@ impl Array30Engine {
             return Self::commit_response(raw);
         }
 
-        // 4. Space (' ')：確認組字，輸出最佳行列候選字（或英文直通單字）
+        // 4. Space (' ')：確認組字，輸出最佳行列候選字（或使用者切換選中候選／英文直通單字）
         if ch == ' ' {
             if self.buffer.is_empty() {
                 return Self::pass_response(" ");
@@ -222,7 +232,14 @@ impl Array30Engine {
                 return Self::commit_response(word);
             }
 
-            let committed = self.resolve_space_commit(lexicon);
+            let committed = if self.candidate_idx > 0 {
+                self.candidates
+                    .get(self.candidate_idx)
+                    .cloned()
+                    .unwrap_or_else(|| self.resolve_space_commit_with_context(lexicon, transitions))
+            } else {
+                self.resolve_space_commit_with_context(lexicon, transitions)
+            };
             self.record_committed(&committed);
             self.reset();
             return Self::commit_response(committed);
@@ -243,8 +260,8 @@ impl Array30Engine {
                     || (lower_buf == "hg" && matches!(ch, '1' | '2' | '8'))
                 {
                     self.buffer.push(ch);
-                    self.update_candidates_with_lexicon(lexicon);
-                    return self.build_compose_response();
+                    let ranked_top = self.update_candidates_with_context(lexicon, transitions);
+                    return self.build_compose_response_with_active(ranked_top);
                 }
 
                 // 選字索引：'1'..'9' -> 0..8, '0' -> 9 (第 10 個候選字)
@@ -253,6 +270,18 @@ impl Array30Engine {
                 } else {
                     (ch as usize) - ('1' as usize)
                 };
+
+                if self.candidate_idx >= 10 {
+                    let page_base = (self.candidate_idx / 10) * 10;
+                    let pick_idx = page_base + idx;
+                    if pick_idx < self.candidates.len() {
+                        let chosen = self.candidates[pick_idx].clone();
+                        self.record_committed(&chosen);
+                        self.reset();
+                        return Self::commit_response(chosen);
+                    }
+                    return self.build_compose_response();
+                }
 
                 // 若為 1 碼或 2 碼，優先檢查一級/二級簡碼對應槽位（遵循 ar30hw.txt 1..0 定位規則）
                 if lower_buf.len() == 1 {
@@ -284,15 +313,15 @@ impl Array30Engine {
 
             // 若為英文直通模式，將數字併入英文緩衝區
             self.buffer.push(ch);
-            self.update_candidates_with_lexicon(lexicon);
-            return self.build_compose_response();
+            let ranked_top = self.update_candidates_with_context(lexicon, transitions);
+            return self.build_compose_response_with_active(ranked_top);
         }
 
         // 6. 萬用字元 `?` 與 `*`（僅在緩衝區非空且非英文直通模式時作為行列萬用查詢鍵）
         if (ch == '?' || ch == '*') && !self.buffer.is_empty() && !self.is_english_forced {
             self.buffer.push(ch);
-            self.update_candidates_with_lexicon(lexicon);
-            return self.build_compose_response();
+            let ranked_top = self.update_candidates_with_context(lexicon, transitions);
+            return self.build_compose_response_with_active(ranked_top);
         }
 
         // 7. 行列 30 標準字根鍵 ('a'..'z', ',', '.', '/', ';') 或大寫英文字母 ('A'..'Z')
@@ -306,8 +335,8 @@ impl Array30Engine {
                 ch.to_ascii_lowercase()
             };
             self.buffer.push(push_ch);
-            self.update_candidates_with_lexicon(lexicon);
-            return self.build_compose_response();
+            let ranked_top = self.update_candidates_with_context(lexicon, transitions);
+            return self.build_compose_response_with_active(ranked_top);
         }
 
         // 8. 其他按鍵（底線、連字號或外部標點符號）
@@ -318,13 +347,18 @@ impl Array30Engine {
         } else if ch == '_' || ch == '-' {
             self.is_english_forced = true;
             self.buffer.push(ch);
-            self.update_candidates_with_lexicon(lexicon);
-            self.build_compose_response()
+            let ranked_top = self.update_candidates_with_context(lexicon, transitions);
+            self.build_compose_response_with_active(ranked_top)
         } else {
             let committed = if self.is_english_forced {
                 self.buffer.clone()
+            } else if self.candidate_idx > 0 {
+                self.candidates
+                    .get(self.candidate_idx)
+                    .cloned()
+                    .unwrap_or_else(|| self.resolve_space_commit_with_context(lexicon, transitions.as_deref_mut()))
             } else {
-                self.resolve_space_commit(lexicon)
+                self.resolve_space_commit_with_context(lexicon, transitions.as_deref_mut())
             };
             let full_committed = format!("{}{}", committed, ch);
             self.record_committed(&full_committed);
@@ -354,6 +388,26 @@ impl Array30Engine {
                     committed_chunk: String::new(),
                 }
             }
+            "Down" | "down" if !self.candidates.is_empty() => {
+                self.candidate_idx = (self.candidate_idx + 1) % self.candidates.len();
+                self.build_compose_response()
+            }
+            "Up" | "up" if !self.candidates.is_empty() => {
+                self.candidate_idx =
+                    (self.candidate_idx + self.candidates.len() - 1) % self.candidates.len();
+                self.build_compose_response()
+            }
+            "PageDown" | "pagedown" | "Next" | "next" if !self.candidates.is_empty() => {
+                let step = 10.min(self.candidates.len());
+                self.candidate_idx = (self.candidate_idx + step) % self.candidates.len();
+                self.build_compose_response()
+            }
+            "PageUp" | "pageup" | "Prior" | "prior" if !self.candidates.is_empty() => {
+                let step = 10 % self.candidates.len();
+                self.candidate_idx =
+                    (self.candidate_idx + self.candidates.len() - step) % self.candidates.len();
+                self.build_compose_response()
+            }
             "Escape" => self.process_key('\x1b'),
             s if s.chars().count() == 1 => {
                 let ch = s.chars().next().unwrap();
@@ -361,7 +415,12 @@ impl Array30Engine {
             }
             _ => {
                 let preedit = self.make_preedit();
-                let active = self.candidates.first().cloned().unwrap_or_default();
+                let active = self
+                    .candidates
+                    .get(self.candidate_idx)
+                    .or_else(|| self.candidates.first())
+                    .cloned()
+                    .unwrap_or_default();
                 EngineResponse {
                     action: "pass".to_string(),
                     mode: "array30".to_string(),
@@ -385,6 +444,15 @@ impl Array30Engine {
         &mut self,
         lexicon: Option<&crate::lexicon::LexiconManager>,
     ) -> String {
+        self.resolve_space_commit_with_context(lexicon, None)
+    }
+
+    /// 解析空白鍵上屏目標（支援傳入共用 `TransitionEngine`）
+    pub fn resolve_space_commit_with_context(
+        &mut self,
+        lexicon: Option<&crate::lexicon::LexiconManager>,
+        transitions: Option<&mut TransitionEngine>,
+    ) -> String {
         let lower = self.buffer.to_ascii_lowercase();
         let mut exact_matches = self.table.lookup(&lower);
 
@@ -395,7 +463,11 @@ impl Array30Engine {
         }
 
         if !exact_matches.is_empty() {
-            self.rank_candidates_by_context(&mut exact_matches, lexicon);
+            self.rank_candidates_by_context_with_transitions(
+                &mut exact_matches,
+                lexicon,
+                transitions,
+            );
             return exact_matches.remove(0);
         }
 
@@ -410,11 +482,20 @@ impl Array30Engine {
         &mut self,
         lexicon: Option<&crate::lexicon::LexiconManager>,
     ) {
+        let _ = self.update_candidates_with_context(lexicon, None);
+    }
+
+    /// 重新計算組字狀態、英文直通判定與候選字排序（支援共用 `TransitionEngine`，並回傳語境排序後之空白鍵首選字）
+    pub fn update_candidates_with_context(
+        &mut self,
+        lexicon: Option<&crate::lexicon::LexiconManager>,
+        mut transitions: Option<&mut TransitionEngine>,
+    ) -> Option<String> {
         self.candidates.clear();
         self.candidate_idx = 0;
 
         if self.buffer.is_empty() {
-            return;
+            return None;
         }
 
         let has_uppercase = self.buffer.chars().any(|c| c.is_ascii_uppercase());
@@ -431,7 +512,7 @@ impl Array30Engine {
         {
             self.is_english_forced = true;
             self.candidates = vec![self.buffer.clone()];
-            return;
+            return None;
         }
 
         let lower = self.buffer.to_ascii_lowercase();
@@ -440,21 +521,28 @@ impl Array30Engine {
         if self.is_symbol_menu_active() {
             self.is_english_forced = false;
             self.candidates = self.table.lookup_symbols(&lower);
-            return;
+            return None;
         }
 
         // 若含 ? 或 * 萬用字元，執行萬用字元查詢
         if lower.contains('?') || lower.contains('*') {
             self.is_english_forced = false;
             self.candidates = self.table.lookup_wildcard(&lower);
-            return;
+            return None;
         }
 
         // 1 碼時：優先顯示一級簡碼 1..10 供數字鍵快選，並附加全碼字（如 t -> 的）
         if lower.len() == 1 {
             self.is_english_forced = false;
+            let mut exact_cands = self.table.lookup(&lower);
+            self.rank_candidates_by_context_with_transitions(
+                &mut exact_cands,
+                lexicon,
+                transitions.as_deref_mut(),
+            );
+            let ranked_exact_top = exact_cands.first().cloned();
             let mut cands = self.table.lookup_short1(&lower);
-            for exact in self.table.lookup(&lower) {
+            for exact in exact_cands {
                 if !cands.contains(&exact) {
                     cands.push(exact);
                 }
@@ -463,13 +551,18 @@ impl Array30Engine {
                 cands.push(self.buffer.clone());
             }
             self.candidates = cands;
-            return;
+            return ranked_exact_top;
         }
 
         // 2 碼時：優先維持二級簡碼 1..10 槽位對齊供數字鍵快選，並整合二鍵全碼/特別碼與前綴聯想
         if lower.len() == 2 {
             let mut exact_cands = self.table.lookup(&lower);
-            self.rank_candidates_by_context(&mut exact_cands, lexicon);
+            self.rank_candidates_by_context_with_transitions(
+                &mut exact_cands,
+                lexicon,
+                transitions.as_deref_mut(),
+            );
+            let mut ranked_top = exact_cands.first().cloned();
             let s2 = self.table.lookup_short2(&lower);
             let mut cands = if !s2.is_empty() {
                 let mut list = s2;
@@ -484,6 +577,9 @@ impl Array30Engine {
             };
             if let Some(lex) = lexicon {
                 for phrase in self.table.lookup_phrase_headcode(&lower, lex) {
+                    if ranked_top.is_none() {
+                        ranked_top = Some(phrase.clone());
+                    }
                     if !cands.contains(&phrase) {
                         cands.push(phrase);
                     }
@@ -503,17 +599,25 @@ impl Array30Engine {
             } else {
                 self.candidates = vec![self.buffer.clone()];
             }
-            return;
+            return ranked_top;
         }
 
         // 3~5 碼：精確全碼（結合語境排序）+ 多字詞首碼 + 前綴聯想
         let mut exact_cands = self.table.lookup(&lower);
-        self.rank_candidates_by_context(&mut exact_cands, lexicon);
+        self.rank_candidates_by_context_with_transitions(
+            &mut exact_cands,
+            lexicon,
+            transitions.as_deref_mut(),
+        );
+        let mut ranked_top = exact_cands.first().cloned();
 
         let mut cands = exact_cands;
         if cands.is_empty() {
             if let Some(lex) = lexicon {
                 for phrase in self.table.lookup_phrase_headcode(&lower, lex) {
+                    if ranked_top.is_none() {
+                        ranked_top = Some(phrase.clone());
+                    }
                     if !cands.contains(&phrase) {
                         cands.push(phrase);
                     }
@@ -535,13 +639,25 @@ impl Array30Engine {
             }
             self.candidates = cands;
         }
+        ranked_top
     }
 
     /// 根據上文語境 (`last_committed_word`) 對同碼重碼候選字進行智慧消歧排序
+    #[allow(dead_code)]
     fn rank_candidates_by_context(
         &mut self,
         candidates: &mut Vec<String>,
         lexicon: Option<&crate::lexicon::LexiconManager>,
+    ) {
+        self.rank_candidates_by_context_with_transitions(candidates, lexicon, None);
+    }
+
+    /// 根據上文語境 (`last_committed_word`) 與傳入或內建 `TransitionEngine` 對同碼重碼候選字排序
+    fn rank_candidates_by_context_with_transitions(
+        &mut self,
+        candidates: &mut Vec<String>,
+        lexicon: Option<&crate::lexicon::LexiconManager>,
+        transitions: Option<&mut TransitionEngine>,
     ) {
         if candidates.len() <= 1 || self.last_committed_word.is_empty() {
             return;
@@ -555,6 +671,7 @@ impl Array30Engine {
         if prev_tail.is_empty() {
             return;
         }
+        let tr = transitions.unwrap_or(&mut self.transitions);
 
         let mut scored: Vec<(String, f64, usize)> = candidates
             .iter()
@@ -562,12 +679,9 @@ impl Array30Engine {
             .map(|(idx, cand)| {
                 // 強烈保護廖明德先生官方首選字位階（非強語境搭配不隨意翻轉第 1 字）
                 let base_rank_score = -(idx as f64) * 35.0;
-                let mut trans_bonus =
-                    self.transitions.calculate_transition_bonus(prev, "", cand, "");
+                let mut trans_bonus = tr.calculate_transition_bonus(prev, "", cand, "");
                 if trans_bonus == 0.0 && !prev_tail.is_empty() && prev_tail != prev {
-                    trans_bonus = self
-                        .transitions
-                        .calculate_transition_bonus(&prev_tail, "", cand, "");
+                    trans_bonus = tr.calculate_transition_bonus(&prev_tail, "", cand, "");
                 }
 
                 let mut lex_bonus = 0.0;
@@ -594,12 +708,23 @@ impl Array30Engine {
     }
 
     fn build_compose_response(&self) -> EngineResponse {
+        self.build_compose_response_with_active(None)
+    }
+
+    fn build_compose_response_with_active(&self, ranked_exact_top: Option<String>) -> EngineResponse {
         let preedit = self.make_preedit();
         let lower = self.buffer.to_ascii_lowercase();
         let active = if self.is_english_forced {
             self.buffer.clone()
         } else if self.is_symbol_menu_active() {
             preedit.clone()
+        } else if self.candidate_idx > 0 {
+            self.candidates
+                .get(self.candidate_idx)
+                .cloned()
+                .unwrap_or_else(|| self.buffer.clone())
+        } else if let Some(top) = ranked_exact_top {
+            top
         } else if let Some(exact) = self.table.lookup(&lower).into_iter().next() {
             exact
         } else {
@@ -778,5 +903,43 @@ mod tests {
             "『行』的反查教練提示應包含 .AAD 與 98=.，實際：{}",
             coach_hang
         );
+    }
+
+    #[test]
+    fn test_array30_shared_transitions_wysiwyg_preview_and_paging() {
+        let mut engine = Array30Engine::new();
+        let mut shared_tr = TransitionEngine::new();
+        // 行列 30 "if" 預設順序為 ["針", "羊", "并"]，透過外部共享轉移將「羊」提升至首位
+        shared_tr
+            .transitions
+            .insert(("山".to_string(), "羊".to_string()), 45.0);
+        shared_tr.rebuild_bigram_firsts();
+        engine.record_committed("山");
+
+        engine.process_key_with_context('i', None, Some(&mut shared_tr));
+        let compose_resp = engine.process_key_with_context('f', None, Some(&mut shared_tr));
+        assert_eq!(
+            compose_resp.composed,
+            "羊",
+            "預覽組字應與語境排序後之空白鍵上屏目標一致，實得：{}",
+            compose_resp.composed
+        );
+        assert_eq!(compose_resp.active_candidate, "羊");
+
+        // 測試空白鍵實際上屏文字須 100% 等於預覽之 composed
+        let commit_resp = engine.process_key_with_context(' ', None, Some(&mut shared_tr));
+        assert_eq!(commit_resp.committed_chunk, "羊");
+
+        // 測試 Down / PageDown 導覽切換與所選字上屏
+        engine.record_committed("");
+        engine.last_committed_word.clear();
+        engine.process_key_with_context('i', None, Some(&mut shared_tr));
+        engine.process_key_with_context('f', None, Some(&mut shared_tr));
+        let nav = engine.process_key_str("Down");
+        assert_eq!(nav.candidate_idx, 1);
+        assert_eq!(nav.composed, nav.candidates[1]);
+        let expected_second = nav.candidates[1].clone();
+        let commit_nav = engine.process_key_with_context(' ', None, Some(&mut shared_tr));
+        assert_eq!(commit_nav.committed_chunk, expected_second);
     }
 }
