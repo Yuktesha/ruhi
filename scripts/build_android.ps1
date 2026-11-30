@@ -44,8 +44,22 @@ $env:ANDROID_NDK_HOME = $NdkDir
 Write-Host "[Android SDK] $SdkDir" -ForegroundColor Cyan
 Write-Host "[Android NDK] $NdkDir" -ForegroundColor Cyan
 
-# 2. 同步 RLNG0002 統計 N-gram 語言模型與精簡核心詞庫（Phase 1 暫排除龍龕、倉頡、行列、四角、日韓）
+# 2. 同步 RLNG0002 統計 N-gram 語言模型與唯讀 mmap 核心詞庫（含正本 TSV 回退；暫排除龍龕、倉頡、行列、四角、日韓）
+$coreTsv = Join-Path $SrcDataDir "lexicon_core.tsv"
+$coreBin = Join-Path $SrcDataDir "lexicon_core.bin"
+if ((Test-Path $coreTsv) -and (
+    (-not (Test-Path $coreBin)) -or
+    ((Get-Item $coreTsv).LastWriteTimeUtc -gt (Get-Item $coreBin).LastWriteTimeUtc)
+)) {
+    Write-Host "[Lexicon Bin] 正在由 lexicon_core.tsv 重建 lexicon_core.bin..." -ForegroundColor Cyan
+    & cargo run --release --manifest-path (Join-Path $RepoRoot "ruhi-core\Cargo.toml") --bin ruhi_lexbin -- $coreTsv $coreBin
+    if ($LASTEXITCODE -ne 0) {
+        throw "ruhi_lexbin 建置失敗 (ExitCode=$LASTEXITCODE)"
+    }
+}
+
 $curatedFiles = @(
+    "lexicon_core.bin",
     "lexicon_core.tsv",
     "lexicon_english.tsv",
     "transitions_user.tsv",

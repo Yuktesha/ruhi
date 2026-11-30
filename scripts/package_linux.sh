@@ -93,6 +93,11 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
         cargo run --release --manifest-path "$ROOT/ruhi-core/Cargo.toml" --bin ruhi_lkbin -- \
             "$ROOT/ruhi_lexicon/data/longkan.tsv" "$ROOT/ruhi_lexicon/data/longkan.bin"
     fi
+    if [ -f "$ROOT/ruhi_lexicon/data/lexicon_core.tsv" ] && { [ ! -f "$ROOT/ruhi_lexicon/data/lexicon_core.bin" ] || [ "$ROOT/ruhi_lexicon/data/lexicon_core.tsv" -nt "$ROOT/ruhi_lexicon/data/lexicon_core.bin" ]; }; then
+        echo "[*] 正在由 lexicon_core.tsv 即時編譯 lexicon_core.bin..."
+        cargo run --release --manifest-path "$ROOT/ruhi-core/Cargo.toml" --bin ruhi_lexbin -- \
+            "$ROOT/ruhi_lexicon/data/lexicon_core.tsv" "$ROOT/ruhi_lexicon/data/lexicon_core.bin"
+    fi
 
     if [ -f "$ROOT/ruhi-settings/Cargo.toml" ]; then
         echo "[*] 3/4 嘗試編譯選配偏好設定中心 (ruhi-settings)..."
@@ -172,7 +177,7 @@ else
         ! -name "morpheme_ontology.json" ! -name "tailcat_official_feed.json" -delete
 fi
 
-for bin_name in ngram_zh_tw.bin rlnm_zh_tw.bin rlnm_zh_tw_r2l.bin longkan.bin; do
+for bin_name in lexicon_core.bin ngram_zh_tw.bin rlnm_zh_tw.bin rlnm_zh_tw_r2l.bin longkan.bin; do
     src_bin="$ROOT/ruhi_lexicon/data/$bin_name"
     if [ -f "$src_bin" ]; then
         cp -p "$src_bin" "$STAGE_DIR/data/$bin_name"

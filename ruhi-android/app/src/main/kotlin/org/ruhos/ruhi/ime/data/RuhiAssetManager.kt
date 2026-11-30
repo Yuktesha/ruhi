@@ -2,6 +2,7 @@ package org.ruhos.ruhi.ime.data
 
 import android.content.Context
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.FileOutputStream
 
 object RuhiAssetManager {
@@ -17,11 +18,14 @@ object RuhiAssetManager {
       "transitions_user.tsv",
       "patterns_user.jsonl",
       "feature_weights.tsv",
+      "morpheme_ontology.json",
       "ngram_zh_tw.bin",
       "symbols.tsv",
       "symbol_tree.tsv",
       "packs/pack_western_sanskrit.tsv",
     )
+
+  private val OPTIONAL_ASSET_FILES = listOf("lexicon_core.bin")
 
   private const val DEFAULT_USER_DICT_CONTENT =
     "# 如喜個人自訂詞庫（Tab 分隔：詞彙\\t注音[\\t權重][\\t自訂縮略碼]）\n"
@@ -51,6 +55,12 @@ object RuhiAssetManager {
     if (needsSync) {
       for (rel in CORE_ASSET_FILES) {
         copyAssetAtomic(context, "$ASSET_ROOT/$rel", File(targetDir, rel))
+      }
+      for (rel in OPTIONAL_ASSET_FILES) {
+        try {
+          copyAssetAtomic(context, "$ASSET_ROOT/$rel", File(targetDir, rel))
+        } catch (_: FileNotFoundException) {
+        }
       }
       if (assetManifest.isNotEmpty()) {
         val tmpManifest = File(targetDir, "$MANIFEST_LOCAL.tmp")

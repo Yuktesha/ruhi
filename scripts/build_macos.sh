@@ -3,6 +3,8 @@
 # RuhI (如喜) 通用智慧型輸入法 - macOS Universal Binary (.app / .zip / .pkg) 建置與封裝腳本
 set -euo pipefail
 
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
@@ -217,13 +219,18 @@ else
 fi
 chmod 0755 "$FINAL_RERANKER_BIN"
 
-# 3. 建置主機架構 ruhi_lkbin，若缺少 longkan.bin 則自正本 longkan.tsv 即時重建
-echo "[*] 建置 ruhi_lkbin 並確認 longkan.bin 狀態..."
-cargo build --release --manifest-path "$ROOT/ruhi-core/Cargo.toml" --bin ruhi_lkbin
+# 3. 建置主機架構 ruhi_lkbin／ruhi_lexbin，若缺少或過期則自正本 TSV 即時重建
+echo "[*] 建置 ruhi_lkbin 與 ruhi_lexbin 並確認二進位索引狀態..."
+cargo build --release --manifest-path "$ROOT/ruhi-core/Cargo.toml" --bin ruhi_lkbin --bin ruhi_lexbin
 if [ -f "$ROOT/ruhi_lexicon/data/longkan.tsv" ] && [ ! -f "$ROOT/ruhi_lexicon/data/longkan.bin" ]; then
     echo "[*] 偵測到缺少 longkan.bin，由 longkan.tsv 即時重建..."
     cargo run --release --manifest-path "$ROOT/ruhi-core/Cargo.toml" --bin ruhi_lkbin -- \
         "$ROOT/ruhi_lexicon/data/longkan.tsv" "$ROOT/ruhi_lexicon/data/longkan.bin"
+fi
+if [ -f "$ROOT/ruhi_lexicon/data/lexicon_core.tsv" ] && { [ ! -f "$ROOT/ruhi_lexicon/data/lexicon_core.bin" ] || [ "$ROOT/ruhi_lexicon/data/lexicon_core.tsv" -nt "$ROOT/ruhi_lexicon/data/lexicon_core.bin" ]; }; then
+    echo "[*] 正在由 lexicon_core.tsv 即時編譯 lexicon_core.bin..."
+    cargo run --release --manifest-path "$ROOT/ruhi-core/Cargo.toml" --bin ruhi_lexbin -- \
+        "$ROOT/ruhi_lexicon/data/lexicon_core.tsv" "$ROOT/ruhi_lexicon/data/lexicon_core.bin"
 fi
 
 # 4. 執行自動化單元與 C-ABI 橋接整合測試
@@ -238,11 +245,11 @@ if [ "$SKIP_TESTS" -eq 0 ]; then
     case "$HOST_ARCH" in
         arm64)
             HOST_RUST_TARGET="aarch64-apple-darwin"
-            HOST_SWIFT_TARGET="arm64-apple-macos13.0"
+            HOST_SWIFT_TARGET="arm64-apple-macos12.0"
             ;;
         x86_64)
             HOST_RUST_TARGET="x86_64-apple-darwin"
-            HOST_SWIFT_TARGET="x86_64-apple-macos13.0"
+            HOST_SWIFT_TARGET="x86_64-apple-macos12.0"
             ;;
         *)
             echo "[錯誤] 無法辨識的主機架構: $HOST_ARCH" >&2
@@ -335,14 +342,14 @@ compile_swift_arch() {
 
 FINAL_RUHI_BIN="$WORK_DIR/RuhI"
 if [ "$ARCH" = "universal" ]; then
-    compile_swift_arch "arm64-apple-macos13.0" "$ARM64_SESSION_LIB" "$WORK_DIR/RuhI-arm64"
-    compile_swift_arch "x86_64-apple-macos13.0" "$X86_64_SESSION_LIB" "$WORK_DIR/RuhI-x86_64"
+    compile_swift_arch "arm64-apple-macos12.0" "$ARM64_SESSION_LIB" "$WORK_DIR/RuhI-arm64"
+    compile_swift_arch "x86_64-apple-macos12.0" "$X86_64_SESSION_LIB" "$WORK_DIR/RuhI-x86_64"
     echo "[*] 使用 lipo 合併 Universal Binary (RuhI)..."
     lipo -create "$WORK_DIR/RuhI-arm64" "$WORK_DIR/RuhI-x86_64" -output "$FINAL_RUHI_BIN"
 elif [ "$ARCH" = "arm64" ]; then
-    compile_swift_arch "arm64-apple-macos13.0" "$ARM64_SESSION_LIB" "$FINAL_RUHI_BIN"
+    compile_swift_arch "arm64-apple-macos12.0" "$ARM64_SESSION_LIB" "$FINAL_RUHI_BIN"
 else
-    compile_swift_arch "x86_64-apple-macos13.0" "$X86_64_SESSION_LIB" "$FINAL_RUHI_BIN"
+    compile_swift_arch "x86_64-apple-macos12.0" "$X86_64_SESSION_LIB" "$FINAL_RUHI_BIN"
 fi
 chmod 0755 "$FINAL_RUHI_BIN"
 
@@ -446,7 +453,7 @@ else
         ! -name "morpheme_ontology.json" ! -name "tailcat_official_feed.json" -delete
 fi
 
-for bin_name in longkan.bin ngram_zh_tw.bin rlnm_zh_tw.bin rlnm_zh_tw_r2l.bin; do
+for bin_name in lexicon_core.bin longkan.bin ngram_zh_tw.bin rlnm_zh_tw.bin rlnm_zh_tw_r2l.bin; do
     src_bin=""
     if [ -n "$EXTRA_DATA_DIR" ] && [ -f "$EXTRA_DATA_DIR/$bin_name" ]; then
         src_bin="$EXTRA_DATA_DIR/$bin_name"

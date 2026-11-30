@@ -127,7 +127,9 @@ public struct RuhiPreferencesView: View {
                 Section("雙向神經重排與資料維護") {
                     Toggle("啟用雙向輕量神經語意重排 (RLNM)", isOn: $config.enable_neural_reranker)
 
-                    LabeledContent("模型偵測狀態") {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("模型偵測狀態")
+                        Spacer(minLength: 12)
                         if modelPathDetected.isEmpty {
                             Text("未偵測到 rlnm_zh_tw.bin（將靜默回退至核心 Viterbi）")
                                 .foregroundStyle(.secondary)
@@ -139,7 +141,9 @@ public struct RuhiPreferencesView: View {
                         }
                     }
 
-                    LabeledContent("重排服務程式") {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("重排服務程式")
+                        Spacer(minLength: 12)
                         if rerankerExeDetected.isEmpty {
                             Text("未偵測到獨立 ruhi_reranker 執行檔")
                                 .foregroundStyle(.secondary)
@@ -162,7 +166,7 @@ public struct RuhiPreferencesView: View {
                     }
                 }
             }
-            .formStyle(.grouped)
+            .ruhiGroupedFormStyle()
 
             Divider()
 
@@ -274,5 +278,16 @@ public final class RuhiPreferencesWindowController: NSObject, NSWindowDelegate {
 
         NSApp.activate(ignoringOtherApps: true)
         win.makeKeyAndOrderFront(nil)
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func ruhiGroupedFormStyle() -> some View {
+        if #available(macOS 13.0, *) {
+            self.formStyle(.grouped)
+        } else {
+            self.padding(16)
+        }
     }
 }

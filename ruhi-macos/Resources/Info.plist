@@ -23,7 +23,7 @@
 	<key>LSBackgroundOnly</key>
 	<true/>
 	<key>LSMinimumSystemVersion</key>
-	<string>13.0</string>
+	<string>12.0</string>
 	<key>InputMethodConnectionName</key>
 	<string>RuhI_1_Connection</string>
 	<key>InputMethodServerControllerClass</key>
