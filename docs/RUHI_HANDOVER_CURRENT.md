@@ -1,4 +1,4 @@
-# RuhI 現況交接書（v0.9.7.11.29 跨平台預發佈版，2026-11-29；目標 2026-12-03 釋出 v1.0.0 正式版）
+# RuhI 現況交接書（v0.9.7.11.29 跨平台預發佈版｜2026-11-30 核心精進與 mmap 索引里程碑；目標 2026-12-03 釋出 v1.0.0 正式版）
 
 > 本文件為每次新對話啟動時應優先閱讀的單一權威實況摘要，取代過時之過渡期筆記。  
 > 更早期歷程仍留存於 [`CHANGELOG.md`](../CHANGELOG.md) 與 [`RUHI_V1_BENCHMARK_REPORT.md`](RUHI_V1_BENCHMARK_REPORT.md)，使用者操作手冊請見 [`USER_MANUAL.md`](USER_MANUAL.md)。
@@ -7,13 +7,14 @@
 
 ## 一、目前穩定基準點（Milestone Snapshot）
 
-- **目前釋出版本**：**`RuhI v0.9.7.11.29` 跨平台預發佈版**（2026-11-29；目標 `2026-12-03` 釋出 `v1.0.0` 正式版）
+- **目前釋出版本**：**`RuhI v0.9.7.11.29` 跨平台預發佈版**（含 `2026-11-30` 核心準確率突破、唯讀 `mmap` 詞庫索引與 Android／CI 精進；目標 `2026-12-03` 釋出 `v1.0.0` 正式版）
 - **活躍雙向神經模型組合（定案保留 `C6`）**：
   - **正向 (L2R)**：[`rlnm_zh_tw.bin`](../ruhi_lexicon/data/rlnm_zh_tw.bin)（`C6-L2R-32k`，`22,847,208` 位元組、`payload_fnv64 = 0x6901f0ff1187b536`、SHA-256 `e95b54d166e89e5853eea3949ebc0f3b4966416579a3c79f59bf8b7eef250eb6`）
   - **逆向 (R2L)**：[`rlnm_zh_tw_r2l.bin`](../ruhi_lexicon/data/rlnm_zh_tw_r2l.bin)（`C6-R2L-32k`，`22,847,208` 位元組、`payload_fnv64 = 0xae811525a1c68037`、SHA-256 `a53fb9ecff2258b4e06e939b0fe7e3f59ca078c0a1c21d8459e2c0eff3c6b6da`）
 - **核心詞庫、本體論與統計底盤校驗碼**：
-  - **核心詞庫**：[`lexicon_core.tsv`](../ruhi_lexicon/data/lexicon_core.tsv)（`8,192,020` 位元組、SHA-256 `361fdda16613685a6b2010f63d38917babb1fe3d749e4e23f5690c5a837b3670`）
-  - **詞素本體論**：[`morpheme_ontology.json`](../ruhi_lexicon/data/morpheme_ontology.json)（`65,647` 位元組、SHA-256 `6db6da44d45d7dc0b9c901f27f4a54f7468117fdf3cc553f66c54d4de190d15d`）
+  - **核心詞庫正本**：[`lexicon_core.tsv`](../ruhi_lexicon/data/lexicon_core.tsv)（`8,193,807` 位元組、SHA-256 `a10d9953a6a0e9457bf3b494824abe5b5cdc1fb84179c4664869506a830afa2c`）
+  - **核心詞庫 `mmap` 索引（`RLXC0001`）**：`lexicon_core.bin`（由 `ruhi_lexbin` 自正本編譯產出，不入 Git 版控；`28,783,580` 位元組／`27.45 MB`、`228,143` 筆詞條、SHA-256 `f26b0b6654bbc88c6592bf26f9e68c3c990c44faf2537bf73d06926a9caff26f`）
+  - **詞素本體論**：[`morpheme_ontology.json`](../ruhi_lexicon/data/morpheme_ontology.json)（`65,929` 位元組、SHA-256 `e70c3ad095fb37e76a6a2984e479b46ac4ceb75e21a8c82827c227aaf7f752eb`）
   - **詞三元統計模型**：[`ngram_zh_tw.bin`](../ruhi_lexicon/data/ngram_zh_tw.bin)（`52,783,272` 位元組、SHA-256 `da032b2087c024f6b0b5dfddc583c6e6d1c838a0b9169dcf1fb345e2842905ca`）
   - **四處資料鏡像同步**：[`ruhi_lexicon/data/`](../ruhi_lexicon/data/)、[`data/`](../data/)、[`scripts/data/`](../scripts/data/) 與 [`dist/data/`](../dist/data/) 全數檔案位元組完全一致，且通過 `lint_scoring_rules.py --full` 零違規檢核。
 - **預設線上參數**：
@@ -22,23 +23,23 @@
 
 ---
 
-## 二、量化評測指標（`v0.9.7.11.29` 預發佈凍結基準實測）
+## 二、量化評測指標（`2026-11-30` `dev.tsv` 實測暨 `v0.9.7.11.29` 凍結盲測基準）
 
 | 資料集與規模 | 模式 | CER | 總字錯數 | 整句完全命中率 | 關鍵說明 |
 |---|---|---:|---:|---:|---|
-| **`dev.tsv`**（3,640 句／44,855 字） | 離線閘門 | `3.30%` | `1,478` | `75.08%` (`2,733 / 3,640`) | `--gate PASS`、`unreachable = 0 (0.00%)`；`p50 = 7.544 ms / p95 = 20.320 ms / p99 = 34.570 ms`；分項：`civic_public 2.25% (228)` / `daily_dialogue 2.71% (247)` / `literary_narrative 3.53% (287)` / `moe_idiom_context 2.23% (220)` / `tech_doc 6.49% (496)` |
-| **`dev.tsv`**（3,640 句／44,855 字） | **雙向神經 (`λ=4.5`)** | **`2.02%`** | **`907`** | **`83.79%` (`3,050 / 3,640`)** | 較離線淨減 `-571` 字錯（相對降幅 `38.63%`），較 `v0.9.6.11.26` 再減 `-42` 字錯；`p50 = 82.206 ms / p95 = 186.660 ms / p99 = 245.572 ms`；分項：`civic_public 1.43% (145)` / `daily_dialogue 1.64% (149)` / `literary_narrative 2.05% (167)` / `moe_idiom_context 1.24% (122)` / `tech_doc 4.24% (324)` |
-| **`test.tsv`**（1,560 句／19,058 字） | 離線盲測 | `4.30%` | `819` | `68.53%` (`1,069 / 1,560`) | 凍結後單次盲測終檢；`p50 = 7.298 ms / p95 = 18.859 ms / p99 = 36.045 ms`；分項：`civic_public 2.73% (115)` / `daily_dialogue 3.40% (137)` / `literary_narrative 6.01% (208)` / `moe_idiom_context 3.26% (134)` / `tech_doc 6.91% (225)` |
-| **`test.tsv`**（1,560 句／19,058 字） | **雙向神經 (`λ=4.5`)** | **`2.58%`** | **`492`** | **`79.42%` (`1,239 / 1,560`)** | 相對離線 **`-39.93%`**（`-327` 字錯），較 `v0.9.6.11.26` 再減 `-3` 字錯；`p50 = 75.057 ms / p95 = 169.243 ms / p99 = 202.982 ms`；分項：`civic_public 1.26% (53)` / `daily_dialogue 1.86% (75)` / `literary_narrative 3.30% (114)` / `moe_idiom_context 1.95% (80)` / `tech_doc 5.22% (170)` |
-| **`typing_tw.tsv`**（4,256 句／48,911 字） | 離線盲測 | `9.01%` | `4,406` | `45.47%` (`1,935 / 4,256`) | 凍結後單次盲測終檢；分項：`wikilivres 9.52% (1,074)` / `wikipedia 7.33% (1,763)` / `wikisource 11.57% (1,569)` |
-| **`typing_tw.tsv`**（4,256 句／48,911 字） | **雙向神經 (`λ=4.5`)** | **`6.10%`** | **`2,982`** | **`58.06%` (`2,471 / 4,256`)** | 相對離線 **`-32.32%`**（`-1,424` 字錯）；分項：`wikilivres 6.81% (768)` / `wikipedia 4.28% (1,029)` / `wikisource 8.74% (1,185)` |
+| **`dev.tsv`**（3,640 句／44,855 字） | 離線閘門（`2026-11-30`） | **`3.09%`** | **`1,387`** | **`76.46%` (`2,783 / 3,640`)** | `--gate PASS`、`broken = 0`、`unreachable = 0 (0.00%)`；`p50 = 7.140 ms / p95 = 19.784 ms / p99 = 32.181 ms`；分項：`civic_public 2.18% (221)` / `daily_dialogue 2.65% (241)` / `literary_narrative 3.38% (275)` / `moe_idiom_context 2.16% (213)` / `tech_doc 5.72% (437)`（`lexicon_core.bin` `mmap` 與 TSV 模式 0 字錯差異等價） |
+| **`dev.tsv`**（3,640 句／44,855 字） | **雙向神經 (`λ=4.5`，`2026-11-30`)** | **`1.81%`** | **`814`** | **`85.58%` (`3,115 / 3,640`)** | 較離線淨減 `-573` 字錯（相對降幅 `41.31%`），較 `v0.9.7.11.29`（`2.02%`／`907`）再減 `-93` 字錯；`p50 = 73.446 ms / p95 = 169.182 ms / p99 = 200.292 ms`；分項：`civic_public 1.24% (126)` / `daily_dialogue 1.56% (142)` / `literary_narrative 1.94% (158)` / `moe_idiom_context 1.17% (115)` / `tech_doc 3.57% (273)` |
+| **`test.tsv`**（1,560 句／19,058 字） | 離線盲測（`v0.9.7.11.29` 凍結基準） | `4.30%` | `819` | `68.53%` (`1,069 / 1,560`) | 凍結基準（`2026-11-30` 本次未觸碰盲測集，待 `v1.0.0` 凍結終檢）；`p50 = 7.298 ms / p95 = 18.859 ms / p99 = 36.045 ms`；分項：`civic_public 2.73% (115)` / `daily_dialogue 3.40% (137)` / `literary_narrative 6.01% (208)` / `moe_idiom_context 3.26% (134)` / `tech_doc 6.91% (225)` |
+| **`test.tsv`**（1,560 句／19,058 字） | **雙向神經 (`λ=4.5`，`v0.9.7.11.29` 凍結基準)** | **`2.58%`** | **`492`** | **`79.42%` (`1,239 / 1,560`)** | 相對離線 `-39.93%`（`-327` 字錯）（`2026-11-30` 本次未觸碰盲測集，待 `v1.0.0` 凍結終檢）；`p50 = 75.057 ms / p95 = 169.243 ms / p99 = 202.982 ms`；分項：`civic_public 1.26% (53)` / `daily_dialogue 1.86% (75)` / `literary_narrative 3.30% (114)` / `moe_idiom_context 1.95% (80)` / `tech_doc 5.22% (170)` |
+| **`typing_tw.tsv`**（4,256 句／48,911 字） | 離線盲測（`v0.9.7.11.29` 凍結基準） | `9.01%` | `4,406` | `45.47%` (`1,935 / 4,256`) | 凍結基準（`2026-11-30` 本次未觸碰盲測集，待 `v1.0.0` 凍結終檢）；分項：`wikilivres 9.52% (1,074)` / `wikipedia 7.33% (1,763)` / `wikisource 11.57% (1,569)` |
+| **`typing_tw.tsv`**（4,256 句／48,911 字） | **雙向神經 (`λ=4.5`，`v0.9.7.11.29` 凍結基準)** | **`6.10%`** | **`2,982`** | **`58.06%` (`2,471 / 4,256`)** | 相對離線 `-32.32%`（`-1,424` 字錯）（`2026-11-30` 本次未觸碰盲測集，待 `v1.0.0` 凍結終檢）；分項：`wikilivres 6.81% (768)` / `wikipedia 4.28% (1,029)` / `wikisource 8.74% (1,185)` |
 
 - **雙向側車延遲基準（`ruhi_reranker --bench --threads 8`）**：`mode = bidirectional`、`max_trie_nodes = 200`、`workers = 8`、`n = 14` 測得 **`p50 = 12.55 ms`｜`p95 = 31.27 ms`｜`max = 31.27 ms`**；`#8 prefix-kv-cache`（`prefix_chars = 27`）實測 `cold_miss = 14.09 ms` ➔ `warm_hit = 11.20 ms`（`speedup = 1.26x`、`max_drift = 0.00e0`、`它(-25.596) vs 他(-27.329)`）。
-- **自動化測試與規範檢核**：`lint_scoring_rules.py --full` **`0` 違規**（70,109 行）、`ruhi-core --release --lib` **`317 passed; 0 failed; 9 ignored`**、`ruhi-tsf --lib` **`33 passed; 0 failed`**、`ruhi-android-jni` **`16 passed; 0 failed`**、`ruhi-settings` **`10 + 2 passed; 0 failed`**、`atg_lib` **`26 passed; 0 failed`**。
+- **自動化測試與規範檢核（`2026-11-30`）**：`lint_scoring_rules.py --full` **`0` 違規**（`70,257` 行）、`ruhi-core --release --lib` **`321 passed; 0 failed; 9 ignored`**、`ruhi-tsf --lib` **`33 passed; 0 failed`**、`ruhi-session` **`22 passed; 0 failed`**、`ruhi-settings` **`10 + 2 passed; 0 failed`**、`ruhi-android-jni` **`cargo check` 0 錯誤**（外加模擬無未追蹤 `.bin` 模型檔之純淨 CI 環境通過 `test_wave_a_v0961_topic_cross_sentence_and_cache_protection_e2e`）。
 
 ---
 
-## 三、`v0.9.7.11.29` 跨平台預發佈版核心能力摘要
+## 三、`v0.9.7.11.29` 暨 `2026-11-30` 核心能力摘要
 
 1. **異體雙寫自動記憶與歐文偏好學習（[`variant_prefs.rs`](../ruhi-core/src/router/variant_prefs.rs) ＋ `user_western_prefs.json`）**：
    - 以 `OnceLock` 旁表索引 `cache_lm_key()` 嚴守零 COM ABI 結構變動，支援 `general`、`official_tw`（中華民國公文書正寫偏好）與 `custom` 異體雙寫自動記憶，並具備姓氏／人名保護與神經重排後覆寫防護。
@@ -61,6 +62,10 @@
    - **Phase 0（[`ruhi-session/`](../ruhi-session/)）**：完成統一跨平台輸入工作階段核心與 C-ABI（[`ruhi_session.h`](../ruhi-session/include/ruhi_session.h)、[`RuhiSessionBridge.swift`](../ruhi-session/include/RuhiSessionBridge.swift)），並供 `ruhi-android-jni`、Linux 與 macOS 共用。
    - **Phase 1（Linux [`ruhi-linux/`](../ruhi-linux/)）**：完成 `fcitx5-ruhi` 原生模組 `ruhi.so`（[`ruhi_fcitx5.cpp`](../ruhi-linux/src/ruhi_fcitx5.cpp)）、Unix Domain Socket `ruhi_reranker` 側車橋接、`CMakeLists.txt` 與 `PKGBUILD` 打包定義（預發佈版本 `0.9.7`／`0.9.7.11.29`）。
    - **Phase 2（macOS [`ruhi-macos/`](../ruhi-macos/) ＋ [`scripts/build_macos.sh`](../scripts/build_macos.sh)）**：完成基於 `InputMethodKit` 與 SwiftUI 之 `RuhI.app` 原生輸入法（`CFBundleShortVersionString = 0.9.7.11.29`），與 Universal Binary（`arm64` + `x86_64`）`.app`／`.zip`／`.pkg` 建置封裝腳本。
+8. **`2026-11-30` 核心精進、`RLXC0001` 唯讀 `mmap` 索引、CI 綠燈與 Android 邊界修補**：
+   - **`dev.tsv` 雙向神經 CER 突破 `< 2.00%`**：補齊 52 筆缺失詞條與 20 筆偏低權重詞條，擴充詞素本體論第 78–80 類與 [`constructions.rs`](../ruhi-core/src/router/constructions.rs)／[`discourse_reranker.rs`](../ruhi-core/src/router/discourse_reranker.rs)，將 `dev.tsv` 雙向神經 CER 降至 **`1.81%`**（`814` 字錯，`tech_doc` 降至 `3.57%`）。
+   - **唯讀 `mmap` 核心詞庫索引（[`mmap_core.rs`](../ruhi-core/src/lexicon/mmap_core.rs) ＋ [`ruhi_lexbin.rs`](../ruhi-core/src/bin/ruhi_lexbin.rs)）**：建置支援 Windows 與 Unix（macOS／Linux／Android／iOS）之 `RLXC0001` `lexicon_core.bin`，大幅降低 Dirty RAM 與冷啟動延遲，且維持離線與神經評估與 TSV 模式 0 字錯差異等價。
+   - **CI 清理與 Android 導覽列避讓修補**：修補 `test_wave_a_v0961_topic_cross_sentence_and_cache_protection_e2e` 與 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 在無未追蹤 `.bin` 模型檔下穩定通過；並修正 [`SoftKeyboardView.kt`](../ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/ui/SoftKeyboardView.kt) 與 [`RuhiInputMethodService.kt`](../ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/service/RuhiInputMethodService.kt) 於 Edge-to-Edge 初始化時底排按鍵遭導覽列裁切之 `WindowInsets` 同步問題。
 
 ---
 
