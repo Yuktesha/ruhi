@@ -98,6 +98,7 @@ pub struct RlnmModel {
     rope_cos: Vec<f32>,
     rope_sin: Vec<f32>,
     has_avx2_fma: bool,
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     has_avx512f: bool,
 }
 
@@ -394,6 +395,12 @@ impl RlnmModel {
             // SAFETY: 已於執行期驗證支援 AVX2 與 FMA 指令集，且函式內部完整處理任何尾數長度。
             return unsafe { dot_i8_f32_avx2_fma(q, x) };
         }
+        #[cfg(target_arch = "aarch64")]
+        {
+            // SAFETY: AArch64 固定內建 NEON (ASIMD) 指令集，且函式內部完整處理任何尾數長度。
+            return unsafe { dot_i8_f32_neon(q, x) };
+        }
+        #[cfg(not(target_arch = "aarch64"))]
         dot_i8_f32_scalar(q, x)
     }
 
@@ -625,6 +632,11 @@ impl RlnmModel {
         if self.has_avx2_fma {
             return unsafe { dot_f32_avx2_fma(a, b) };
         }
+        #[cfg(target_arch = "aarch64")]
+        {
+            return unsafe { dot_f32_neon(a, b) };
+        }
+        #[cfg(not(target_arch = "aarch64"))]
         dot_f32_scalar(a, b)
     }
 
@@ -635,6 +647,12 @@ impl RlnmModel {
             unsafe { axpy_f32_avx2_fma(alpha, x, y) };
             return;
         }
+        #[cfg(target_arch = "aarch64")]
+        {
+            unsafe { axpy_f32_neon(alpha, x, y) };
+            return;
+        }
+        #[cfg(not(target_arch = "aarch64"))]
         for (yv, &xv) in y.iter_mut().zip(x.iter()) {
             *yv += alpha * xv;
         }
@@ -647,6 +665,12 @@ impl RlnmModel {
             unsafe { dequant_i8_row_avx2(q_row, scale, dst) };
             return;
         }
+        #[cfg(target_arch = "aarch64")]
+        {
+            unsafe { dequant_i8_row_neon(q_row, scale, dst) };
+            return;
+        }
+        #[cfg(not(target_arch = "aarch64"))]
         for (d, &qv) in dst.iter_mut().zip(q_row.iter()) {
             *d = (qv as f32) * scale;
         }
@@ -716,7 +740,11 @@ impl RlnmModel {
                         gemm_4x4_f32_scalar(w0, w1, w2, w3, x0, x1, x2, x3, &mut out_tile);
                     }
                 }
-                #[cfg(not(target_arch = "x86_64"))]
+                #[cfg(target_arch = "aarch64")]
+                unsafe {
+                    gemm_4x4_f32_neon(w0, w1, w2, w3, x0, x1, x2, x3, &mut out_tile);
+                }
+                #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
                 gemm_4x4_f32_scalar(w0, w1, w2, w3, x0, x1, x2, x3, &mut out_tile);
 
                 for ri in 0..4 {
@@ -742,7 +770,11 @@ impl RlnmModel {
                         col4[3] = dot_f32_scalar(w3, x0);
                     }
                 }
-                #[cfg(not(target_arch = "x86_64"))]
+                #[cfg(target_arch = "aarch64")]
+                unsafe {
+                    gemm_4x1_f32_neon(w0, w1, w2, w3, x0, &mut col4);
+                }
+                #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
                 {
                     col4[0] = dot_f32_scalar(w0, x0);
                     col4[1] = dot_f32_scalar(w1, x0);
@@ -2192,6 +2224,7 @@ impl Drop for RlnmThreadPool {
 }
 
 #[inline]
+#[cfg_attr(not(test), allow(dead_code))]
 fn dot_f32_scalar(a: &[f32], b: &[f32]) -> f32 {
     let n = a.len();
     let mut s0 = 0.0f32;
@@ -2216,6 +2249,7 @@ fn dot_f32_scalar(a: &[f32], b: &[f32]) -> f32 {
 
 #[inline]
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(test), allow(dead_code))]
 fn gemm_4x4_f32_scalar(
     w0: &[f32],
     w1: &[f32],
@@ -2619,6 +2653,7 @@ unsafe fn gemm_4x1_f32_avx512f(
 }
 
 #[inline]
+#[cfg_attr(not(test), allow(dead_code))]
 fn dot_i8_f32_scalar(q: &[i8], x: &[f32]) -> f32 {
     let mut s0 = 0.0f32;
     let mut s1 = 0.0f32;
@@ -2693,6 +2728,287 @@ unsafe fn dot_i8_f32_avx2_fma(q: &[i8], x: &[f32]) -> f32 {
         i += 1;
     }
     sum
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn dequant_i8_row_neon(q_row: &[i8], scale: f32, dst: &mut [f32]) {
+    use std::arch::aarch64::*;
+    let n = q_row.len().min(dst.len());
+    let qp = q_row.as_ptr();
+    let dp = dst.as_mut_ptr();
+    let vs = vdupq_n_f32(scale);
+    let mut i = 0usize;
+
+    while i + 16 <= n {
+        let q16 = vld1q_s8(qp.add(i));
+        let lo16 = vmovl_s8(vget_low_s8(q16));
+        let hi16 = vmovl_s8(vget_high_s8(q16));
+
+        let f0 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(lo16))), vs);
+        let f1 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(lo16))), vs);
+        let f2 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(hi16))), vs);
+        let f3 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(hi16))), vs);
+
+        vst1q_f32(dp.add(i), f0);
+        vst1q_f32(dp.add(i + 4), f1);
+        vst1q_f32(dp.add(i + 8), f2);
+        vst1q_f32(dp.add(i + 12), f3);
+        i += 16;
+    }
+    while i + 8 <= n {
+        let lo16 = vmovl_s8(vld1_s8(qp.add(i)));
+        let f0 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(lo16))), vs);
+        let f1 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(lo16))), vs);
+        vst1q_f32(dp.add(i), f0);
+        vst1q_f32(dp.add(i + 4), f1);
+        i += 8;
+    }
+    while i < n {
+        *dp.add(i) = (*qp.add(i) as f32) * scale;
+        i += 1;
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn dot_i8_f32_neon(q: &[i8], x: &[f32]) -> f32 {
+    use std::arch::aarch64::*;
+    let n = q.len().min(x.len());
+    let qp = q.as_ptr();
+    let xp = x.as_ptr();
+    let mut acc0 = vdupq_n_f32(0.0);
+    let mut acc1 = vdupq_n_f32(0.0);
+    let mut acc2 = vdupq_n_f32(0.0);
+    let mut acc3 = vdupq_n_f32(0.0);
+    let mut i = 0usize;
+
+    while i + 16 <= n {
+        let q16 = vld1q_s8(qp.add(i));
+        let lo16 = vmovl_s8(vget_low_s8(q16));
+        let hi16 = vmovl_s8(vget_high_s8(q16));
+
+        let w0 = vcvtq_f32_s32(vmovl_s16(vget_low_s16(lo16)));
+        let w1 = vcvtq_f32_s32(vmovl_s16(vget_high_s16(lo16)));
+        let w2 = vcvtq_f32_s32(vmovl_s16(vget_low_s16(hi16)));
+        let w3 = vcvtq_f32_s32(vmovl_s16(vget_high_s16(hi16)));
+
+        acc0 = vfmaq_f32(acc0, w0, vld1q_f32(xp.add(i)));
+        acc1 = vfmaq_f32(acc1, w1, vld1q_f32(xp.add(i + 4)));
+        acc2 = vfmaq_f32(acc2, w2, vld1q_f32(xp.add(i + 8)));
+        acc3 = vfmaq_f32(acc3, w3, vld1q_f32(xp.add(i + 12)));
+        i += 16;
+    }
+    while i + 8 <= n {
+        let lo16 = vmovl_s8(vld1_s8(qp.add(i)));
+        let w0 = vcvtq_f32_s32(vmovl_s16(vget_low_s16(lo16)));
+        let w1 = vcvtq_f32_s32(vmovl_s16(vget_high_s16(lo16)));
+        acc0 = vfmaq_f32(acc0, w0, vld1q_f32(xp.add(i)));
+        acc1 = vfmaq_f32(acc1, w1, vld1q_f32(xp.add(i + 4)));
+        i += 8;
+    }
+    let sum4 = vaddq_f32(vaddq_f32(acc0, acc1), vaddq_f32(acc2, acc3));
+    let mut sum = vaddvq_f32(sum4);
+    while i < n {
+        sum += (*qp.add(i) as f32) * (*xp.add(i));
+        i += 1;
+    }
+    sum
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn dot_f32_neon(a: &[f32], b: &[f32]) -> f32 {
+    use std::arch::aarch64::*;
+    let n = a.len().min(b.len());
+    let ap = a.as_ptr();
+    let bp = b.as_ptr();
+    let mut acc0 = vdupq_n_f32(0.0);
+    let mut acc1 = vdupq_n_f32(0.0);
+    let mut acc2 = vdupq_n_f32(0.0);
+    let mut acc3 = vdupq_n_f32(0.0);
+    let mut i = 0usize;
+
+    while i + 16 <= n {
+        acc0 = vfmaq_f32(acc0, vld1q_f32(ap.add(i)), vld1q_f32(bp.add(i)));
+        acc1 = vfmaq_f32(acc1, vld1q_f32(ap.add(i + 4)), vld1q_f32(bp.add(i + 4)));
+        acc2 = vfmaq_f32(acc2, vld1q_f32(ap.add(i + 8)), vld1q_f32(bp.add(i + 8)));
+        acc3 = vfmaq_f32(acc3, vld1q_f32(ap.add(i + 12)), vld1q_f32(bp.add(i + 12)));
+        i += 16;
+    }
+    while i + 4 <= n {
+        acc0 = vfmaq_f32(acc0, vld1q_f32(ap.add(i)), vld1q_f32(bp.add(i)));
+        i += 4;
+    }
+    let sum4 = vaddq_f32(vaddq_f32(acc0, acc1), vaddq_f32(acc2, acc3));
+    let mut sum = vaddvq_f32(sum4);
+    while i < n {
+        sum += (*ap.add(i)) * (*bp.add(i));
+        i += 1;
+    }
+    sum
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn axpy_f32_neon(alpha: f32, x: &[f32], y: &mut [f32]) {
+    use std::arch::aarch64::*;
+    let n = x.len().min(y.len());
+    let xp = x.as_ptr();
+    let yp = y.as_mut_ptr();
+    let va = vdupq_n_f32(alpha);
+    let mut i = 0usize;
+
+    while i + 16 <= n {
+        let r0 = vfmaq_f32(vld1q_f32(yp.add(i)), va, vld1q_f32(xp.add(i)));
+        let r1 = vfmaq_f32(vld1q_f32(yp.add(i + 4)), va, vld1q_f32(xp.add(i + 4)));
+        let r2 = vfmaq_f32(vld1q_f32(yp.add(i + 8)), va, vld1q_f32(xp.add(i + 8)));
+        let r3 = vfmaq_f32(vld1q_f32(yp.add(i + 12)), va, vld1q_f32(xp.add(i + 12)));
+        vst1q_f32(yp.add(i), r0);
+        vst1q_f32(yp.add(i + 4), r1);
+        vst1q_f32(yp.add(i + 8), r2);
+        vst1q_f32(yp.add(i + 12), r3);
+        i += 16;
+    }
+    while i + 4 <= n {
+        let r0 = vfmaq_f32(vld1q_f32(yp.add(i)), va, vld1q_f32(xp.add(i)));
+        vst1q_f32(yp.add(i), r0);
+        i += 4;
+    }
+    while i < n {
+        *yp.add(i) += alpha * (*xp.add(i));
+        i += 1;
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn gemm_4x4_f32_neon(
+    w0: &[f32],
+    w1: &[f32],
+    w2: &[f32],
+    w3: &[f32],
+    x0: &[f32],
+    x1: &[f32],
+    x2: &[f32],
+    x3: &[f32],
+    out16: &mut [f32; 16],
+) {
+    use std::arch::aarch64::*;
+    let n = w0.len();
+    let (p0, p1, p2, p3) = (w0.as_ptr(), w1.as_ptr(), w2.as_ptr(), w3.as_ptr());
+    let (q0, q1, q2, q3) = (x0.as_ptr(), x1.as_ptr(), x2.as_ptr(), x3.as_ptr());
+
+    let mut c00 = vdupq_n_f32(0.0);
+    let mut c01 = vdupq_n_f32(0.0);
+    let mut c02 = vdupq_n_f32(0.0);
+    let mut c03 = vdupq_n_f32(0.0);
+    let mut c10 = vdupq_n_f32(0.0);
+    let mut c11 = vdupq_n_f32(0.0);
+    let mut c12 = vdupq_n_f32(0.0);
+    let mut c13 = vdupq_n_f32(0.0);
+    let mut c20 = vdupq_n_f32(0.0);
+    let mut c21 = vdupq_n_f32(0.0);
+    let mut c22 = vdupq_n_f32(0.0);
+    let mut c23 = vdupq_n_f32(0.0);
+    let mut c30 = vdupq_n_f32(0.0);
+    let mut c31 = vdupq_n_f32(0.0);
+    let mut c32 = vdupq_n_f32(0.0);
+    let mut c33 = vdupq_n_f32(0.0);
+
+    let mut k = 0usize;
+    while k + 4 <= n {
+        let vw0 = vld1q_f32(p0.add(k));
+        let vw1 = vld1q_f32(p1.add(k));
+        let vw2 = vld1q_f32(p2.add(k));
+        let vw3 = vld1q_f32(p3.add(k));
+
+        let vx0 = vld1q_f32(q0.add(k));
+        c00 = vfmaq_f32(c00, vw0, vx0);
+        c10 = vfmaq_f32(c10, vw1, vx0);
+        c20 = vfmaq_f32(c20, vw2, vx0);
+        c30 = vfmaq_f32(c30, vw3, vx0);
+
+        let vx1 = vld1q_f32(q1.add(k));
+        c01 = vfmaq_f32(c01, vw0, vx1);
+        c11 = vfmaq_f32(c11, vw1, vx1);
+        c21 = vfmaq_f32(c21, vw2, vx1);
+        c31 = vfmaq_f32(c31, vw3, vx1);
+
+        let vx2 = vld1q_f32(q2.add(k));
+        c02 = vfmaq_f32(c02, vw0, vx2);
+        c12 = vfmaq_f32(c12, vw1, vx2);
+        c22 = vfmaq_f32(c22, vw2, vx2);
+        c32 = vfmaq_f32(c32, vw3, vx2);
+
+        let vx3 = vld1q_f32(q3.add(k));
+        c03 = vfmaq_f32(c03, vw0, vx3);
+        c13 = vfmaq_f32(c13, vw1, vx3);
+        c23 = vfmaq_f32(c23, vw2, vx3);
+        c33 = vfmaq_f32(c33, vw3, vx3);
+
+        k += 4;
+    }
+
+    let mut s = [
+        vaddvq_f32(c00), vaddvq_f32(c01), vaddvq_f32(c02), vaddvq_f32(c03),
+        vaddvq_f32(c10), vaddvq_f32(c11), vaddvq_f32(c12), vaddvq_f32(c13),
+        vaddvq_f32(c20), vaddvq_f32(c21), vaddvq_f32(c22), vaddvq_f32(c23),
+        vaddvq_f32(c30), vaddvq_f32(c31), vaddvq_f32(c32), vaddvq_f32(c33),
+    ];
+
+    while k < n {
+        let rw = [*p0.add(k), *p1.add(k), *p2.add(k), *p3.add(k)];
+        let rx = [*q0.add(k), *q1.add(k), *q2.add(k), *q3.add(k)];
+        for ri in 0..4 {
+            for bi in 0..4 {
+                s[ri * 4 + bi] += rw[ri] * rx[bi];
+            }
+        }
+        k += 1;
+    }
+
+    *out16 = s;
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn gemm_4x1_f32_neon(
+    w0: &[f32],
+    w1: &[f32],
+    w2: &[f32],
+    w3: &[f32],
+    x0: &[f32],
+    out4: &mut [f32; 4],
+) {
+    use std::arch::aarch64::*;
+    let n = w0.len();
+    let (p0, p1, p2, p3) = (w0.as_ptr(), w1.as_ptr(), w2.as_ptr(), w3.as_ptr());
+    let xp = x0.as_ptr();
+    let mut c0 = vdupq_n_f32(0.0);
+    let mut c1 = vdupq_n_f32(0.0);
+    let mut c2 = vdupq_n_f32(0.0);
+    let mut c3 = vdupq_n_f32(0.0);
+    let mut k = 0usize;
+    while k + 4 <= n {
+        let vx = vld1q_f32(xp.add(k));
+        c0 = vfmaq_f32(c0, vld1q_f32(p0.add(k)), vx);
+        c1 = vfmaq_f32(c1, vld1q_f32(p1.add(k)), vx);
+        c2 = vfmaq_f32(c2, vld1q_f32(p2.add(k)), vx);
+        c3 = vfmaq_f32(c3, vld1q_f32(p3.add(k)), vx);
+        k += 4;
+    }
+    let mut s0 = vaddvq_f32(c0);
+    let mut s1 = vaddvq_f32(c1);
+    let mut s2 = vaddvq_f32(c2);
+    let mut s3 = vaddvq_f32(c3);
+    while k < n {
+        let rx = *xp.add(k);
+        s0 += (*p0.add(k)) * rx;
+        s1 += (*p1.add(k)) * rx;
+        s2 += (*p2.add(k)) * rx;
+        s3 += (*p3.add(k)) * rx;
+        k += 1;
+    }
+    out4[0] = s0;
+    out4[1] = s1;
+    out4[2] = s2;
+    out4[3] = s3;
 }
 
 #[cfg(test)]
@@ -3100,6 +3416,117 @@ mod tests {
                         "real model fast_hit drift pref=`{}` idx={}: {} vs {}",
                         pref, i, rel_fast_hit, rel_exact
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_rlnm_simd_kernels_parity_all_lengths() {
+        let lengths = [0usize, 1, 3, 4, 7, 8, 15, 16, 17, 31, 32, 63, 129, 256];
+        #[cfg(target_arch = "x86_64")]
+        let has_avx2 =
+            std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma");
+        for &n in &lengths {
+            let mut q = Vec::with_capacity(n);
+            let mut x0 = Vec::with_capacity(n);
+            let mut x1 = Vec::with_capacity(n);
+            let mut x2 = Vec::with_capacity(n);
+            let mut x3 = Vec::with_capacity(n);
+            let mut w0 = Vec::with_capacity(n);
+            let mut w1 = Vec::with_capacity(n);
+            let mut w2 = Vec::with_capacity(n);
+            let mut w3 = Vec::with_capacity(n);
+            for i in 0..n {
+                q.push((((i * 37 + 13) % 251) as i32 - 125) as i8);
+                let base = ((i % 19) as f32 - 9.0) * 0.13;
+                x0.push(base + 0.05);
+                x1.push(base * 0.8 - 0.11);
+                x2.push(-base * 1.1 + 0.03);
+                x3.push(base * 0.4 + 0.19);
+                w0.push(((i % 23) as f32 - 11.0) * 0.07);
+                w1.push(((i % 17) as f32 - 8.0) * 0.09);
+                w2.push(((i % 29) as f32 - 14.0) * 0.05);
+                w3.push(((i % 13) as f32 - 6.0) * 0.11);
+            }
+            let scale = 0.03125f32;
+            let expected_dequant: Vec<f32> = q.iter().map(|&v| (v as f32) * scale).collect();
+            let expected_dot_i8 = dot_i8_f32_scalar(&q, &x0);
+            let expected_dot_f32 = dot_f32_scalar(&w0, &x0);
+            let alpha = 0.375f32;
+            let mut expected_y = x1.clone();
+            for (yv, &xv) in expected_y.iter_mut().zip(x0.iter()) {
+                *yv += alpha * xv;
+            }
+            let mut expected_tile = [0.0f32; 16];
+            gemm_4x4_f32_scalar(&w0, &w1, &w2, &w3, &x0, &x1, &x2, &x3, &mut expected_tile);
+            let expected_col4 = [
+                dot_f32_scalar(&w0, &x0),
+                dot_f32_scalar(&w1, &x0),
+                dot_f32_scalar(&w2, &x0),
+                dot_f32_scalar(&w3, &x0),
+            ];
+
+            let within_tol = |got: f32, exp: f32| -> bool {
+                (got - exp).abs() <= 1e-4 + 1e-5 * exp.abs()
+            };
+
+            #[cfg(target_arch = "x86_64")]
+            if has_avx2 {
+                let mut got_dequant = vec![0.0f32; n];
+                unsafe { dequant_i8_row_avx2(&q, scale, &mut got_dequant) };
+                for i in 0..n {
+                    assert!(within_tol(got_dequant[i], expected_dequant[i]), "n={n} dequant[{i}]: {} vs {}", got_dequant[i], expected_dequant[i]);
+                }
+                let got_dot_i8 = unsafe { dot_i8_f32_avx2_fma(&q, &x0) };
+                assert!(within_tol(got_dot_i8, expected_dot_i8), "n={n} dot_i8: {} vs {}", got_dot_i8, expected_dot_i8);
+                let got_dot_f32 = unsafe { dot_f32_avx2_fma(&w0, &x0) };
+                assert!(within_tol(got_dot_f32, expected_dot_f32), "n={n} dot_f32: {} vs {}", got_dot_f32, expected_dot_f32);
+                let mut got_y = x1.clone();
+                unsafe { axpy_f32_avx2_fma(alpha, &x0, &mut got_y) };
+                for i in 0..n {
+                    assert!(within_tol(got_y[i], expected_y[i]), "n={n} axpy[{i}]: {} vs {}", got_y[i], expected_y[i]);
+                }
+                let mut got_tile = [0.0f32; 16];
+                unsafe {
+                    gemm_2x4_f32_avx2_fma(&w0, &w1, &x0, &x1, &x2, &x3, &mut got_tile[0..8]);
+                    gemm_2x4_f32_avx2_fma(&w2, &w3, &x0, &x1, &x2, &x3, &mut got_tile[8..16]);
+                }
+                for i in 0..16 {
+                    assert!(within_tol(got_tile[i], expected_tile[i]), "n={n} gemm4x4[{i}]: {} vs {}", got_tile[i], expected_tile[i]);
+                }
+                let mut got_col4 = [0.0f32; 4];
+                unsafe { gemm_4x1_f32_avx2_fma(&w0, &w1, &w2, &w3, &x0, &mut got_col4) };
+                for i in 0..4 {
+                    assert!(within_tol(got_col4[i], expected_col4[i]), "n={n} gemm4x1[{i}]: {} vs {}", got_col4[i], expected_col4[i]);
+                }
+            }
+
+            #[cfg(target_arch = "aarch64")]
+            {
+                let mut got_dequant = vec![0.0f32; n];
+                unsafe { dequant_i8_row_neon(&q, scale, &mut got_dequant) };
+                for i in 0..n {
+                    assert!(within_tol(got_dequant[i], expected_dequant[i]), "n={n} dequant[{i}]: {} vs {}", got_dequant[i], expected_dequant[i]);
+                }
+                let got_dot_i8 = unsafe { dot_i8_f32_neon(&q, &x0) };
+                assert!(within_tol(got_dot_i8, expected_dot_i8), "n={n} dot_i8: {} vs {}", got_dot_i8, expected_dot_i8);
+                let got_dot_f32 = unsafe { dot_f32_neon(&w0, &x0) };
+                assert!(within_tol(got_dot_f32, expected_dot_f32), "n={n} dot_f32: {} vs {}", got_dot_f32, expected_dot_f32);
+                let mut got_y = x1.clone();
+                unsafe { axpy_f32_neon(alpha, &x0, &mut got_y) };
+                for i in 0..n {
+                    assert!(within_tol(got_y[i], expected_y[i]), "n={n} axpy[{i}]: {} vs {}", got_y[i], expected_y[i]);
+                }
+                let mut got_tile = [0.0f32; 16];
+                unsafe { gemm_4x4_f32_neon(&w0, &w1, &w2, &w3, &x0, &x1, &x2, &x3, &mut got_tile) };
+                for i in 0..16 {
+                    assert!(within_tol(got_tile[i], expected_tile[i]), "n={n} gemm4x4[{i}]: {} vs {}", got_tile[i], expected_tile[i]);
+                }
+                let mut got_col4 = [0.0f32; 4];
+                unsafe { gemm_4x1_f32_neon(&w0, &w1, &w2, &w3, &x0, &mut got_col4) };
+                for i in 0..4 {
+                    assert!(within_tol(got_col4[i], expected_col4[i]), "n={n} gemm4x1[{i}]: {} vs {}", got_col4[i], expected_col4[i]);
                 }
             }
         }
