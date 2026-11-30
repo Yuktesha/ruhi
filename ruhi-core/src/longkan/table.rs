@@ -449,6 +449,10 @@ impl LongkanTable {
         self.configured_data_dir = Some(dir.as_ref().to_path_buf());
     }
 
+    pub fn configured_data_dir(&self) -> Option<&Path> {
+        self.configured_data_dir.as_deref()
+    }
+
     /// 是否已完成主碼表映射或載入
     pub fn is_loaded(&self) -> bool {
         self.mmap_cell.get().is_some() || !self.sorted_overlay.is_empty()

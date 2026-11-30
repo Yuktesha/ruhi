@@ -140,7 +140,16 @@ impl ReverseLookupProvider for FourCornerCoachProvider {
     }
 
     fn inspect_char(&self, ch: char, engine: &RuhiEngine) -> Option<CharBreakdown> {
-        let codes = engine.four_corner.table.char_to_codes.get(&ch)?;
+        let shared_fc;
+        let fc_table = if engine.four_corner.table.char_to_codes.len() > 200 {
+            &engine.four_corner.table
+        } else if let Some(arc) = engine.shared_four_corner_table() {
+            shared_fc = arc;
+            &*shared_fc
+        } else {
+            &engine.four_corner.table
+        };
+        let codes = fc_table.char_to_codes.get(&ch)?;
         let primary = codes.first()?.clone();
         let alt_codes: Vec<String> = codes.iter().skip(1).cloned().collect();
         let digits: Vec<char> = primary.chars().collect();
@@ -156,9 +165,7 @@ impl ReverseLookupProvider for FourCornerCoachProvider {
                 role: roles.get(i).copied().unwrap_or("角碼").to_string(),
             });
         }
-        let summary_badge = engine
-            .four_corner
-            .table
+        let summary_badge = fc_table
             .format_char_coach(ch)
             .unwrap_or_else(|| primary.clone());
         Some(CharBreakdown {
@@ -173,9 +180,18 @@ impl ReverseLookupProvider for FourCornerCoachProvider {
     }
 
     fn inspect_text(&self, text: &str, engine: &RuhiEngine) -> Option<PhraseBreakdown> {
+        let shared_fc;
+        let fc_table = if engine.four_corner.table.char_to_codes.len() > 200 {
+            &engine.four_corner.table
+        } else if let Some(arc) = engine.shared_four_corner_table() {
+            shared_fc = arc;
+            &*shared_fc
+        } else {
+            &engine.four_corner.table
+        };
         let cjk_chars: Vec<char> = text
             .chars()
-            .filter(|&c| engine.four_corner.table.char_to_codes.contains_key(&c))
+            .filter(|&c| fc_table.char_to_codes.contains_key(&c))
             .collect();
         if cjk_chars.is_empty() {
             return None;
@@ -187,7 +203,7 @@ impl ReverseLookupProvider for FourCornerCoachProvider {
             }
         }
         let clean_word: String = cjk_chars.iter().collect();
-        let coach_detail = engine.four_corner.table.format_text_coach(&clean_word)?;
+        let coach_detail = fc_table.format_text_coach(&clean_word)?;
         let phrase_code = if cjk_chars.len() >= 2 {
             coach_detail
                 .split_whitespace()
@@ -245,8 +261,17 @@ impl ReverseLookupProvider for Array30CoachProvider {
     }
 
     fn inspect_char(&self, ch: char, engine: &RuhiEngine) -> Option<CharBreakdown> {
-        let summary_badge = engine.array30.table.format_char_coach(ch)?;
-        let rev = engine.array30.table.reverse_lookup(ch)?;
+        let shared_a30;
+        let a30_table = if engine.array30.table.is_tsv_loaded() {
+            &engine.array30.table
+        } else if let Some(arc) = engine.shared_array30_table() {
+            shared_a30 = arc;
+            &*shared_a30
+        } else {
+            &engine.array30.table
+        };
+        let summary_badge = a30_table.format_char_coach(ch)?;
+        let rev = a30_table.reverse_lookup(ch)?;
         let primary = rev
             .full_codes
             .first()
@@ -285,7 +310,16 @@ impl ReverseLookupProvider for Array30CoachProvider {
     }
 
     fn inspect_text(&self, text: &str, engine: &RuhiEngine) -> Option<PhraseBreakdown> {
-        let hint = engine.array30.table.format_text_coach(text);
+        let shared_a30;
+        let a30_table = if engine.array30.table.is_tsv_loaded() {
+            &engine.array30.table
+        } else if let Some(arc) = engine.shared_array30_table() {
+            shared_a30 = arc;
+            &*shared_a30
+        } else {
+            &engine.array30.table
+        };
+        let hint = a30_table.format_text_coach(text);
         if hint.is_empty() {
             return None;
         }
@@ -330,8 +364,17 @@ impl ReverseLookupProvider for CangjieCoachProvider {
     }
 
     fn inspect_char(&self, ch: char, engine: &RuhiEngine) -> Option<CharBreakdown> {
-        let summary_badge = engine.cangjie.table.format_char_coach(ch)?;
-        let codes = engine.cangjie.table.char_to_codes.get(&ch)?;
+        let shared_cj;
+        let cj_table = if engine.cangjie.table.char_to_codes.len() > 200 {
+            &engine.cangjie.table
+        } else if let Some(arc) = engine.shared_cangjie_table() {
+            shared_cj = arc;
+            &*shared_cj
+        } else {
+            &engine.cangjie.table
+        };
+        let summary_badge = cj_table.format_char_coach(ch)?;
+        let codes = cj_table.char_to_codes.get(&ch)?;
         let mut sorted = codes.clone();
         sorted.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         let primary = sorted.first()?.clone();

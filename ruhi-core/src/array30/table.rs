@@ -517,6 +517,11 @@ impl Array30Table {
         self.symbol_table.get(&lower).cloned().unwrap_or_default()
     }
 
+    /// 是否已載入完整外部 `array30.tsv`（區分僅含內建精簡保底表之延遲初始狀態）
+    pub fn is_tsv_loaded(&self) -> bool {
+        self.reverse_table.len() > 1000
+    }
+
     /// 組字過程中的綜合即時預覽候選清單：
     /// - 若為 `w0`..`w9` 或 `hg1`..`hg8`：直接回傳符號清單
     /// - 若包含 `?` 或 `*`：回傳萬用字元匹配結果

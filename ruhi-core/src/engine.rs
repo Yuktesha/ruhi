@@ -494,33 +494,9 @@ impl RuhiEngine {
             }
         }
 
-        let cj_path = p.join("cangjie.tsv");
-        if cj_path.exists() {
-            let _ = engine.cangjie.table.load_tsv(&cj_path);
-        }
-
-        let ar30_path = p.join("array30.tsv");
-        if ar30_path.exists() {
-            let _ = engine.array30.table.load_tsv(&ar30_path);
-        }
-
-        let fc_path = p.join("four_corner.tsv");
-        if fc_path.exists() {
-            let _ = engine.four_corner.load_tsv(&fc_path);
-        }
-
-        // 龍龕形音碼表採用延遲載入 (Lazy Mmap)：僅記錄資料目錄路徑，待首次切入龍龕或反查時才映射 `longkan.bin`
+        // 龍龕形音碼表與五組冷門／多語輸入碼表（倉頡、行列 30、四角號碼、日文、韓文）皆採延遲載入：
+        // 建構時僅記錄資料目錄路徑，僅當切換至對應模式或跨輸入法反查／教練查表時方自共享快取載入。
         engine.longkan.table.configure_data_dir(p);
-
-        let jp_path = p.join("japanese.tsv");
-        if jp_path.exists() {
-            let _ = engine.japanese.load_tsv(&jp_path);
-        }
-
-        let kr_path = p.join("korean.tsv");
-        if kr_path.exists() {
-            let _ = engine.korean.load_tsv(&kr_path);
-        }
 
         let en_path = p.join("lexicon_english.tsv");
         if en_path.exists() {
@@ -530,6 +506,193 @@ impl RuhiEngine {
         }
         
         engine
+    }
+
+    fn cold_table_tsv_path(&self, file_name: &str) -> Option<std::path::PathBuf> {
+        if let Some(ref d) = self.data_dir {
+            let p = std::path::Path::new(d).join(file_name);
+            if p.is_file() {
+                return Some(p);
+            }
+            return None;
+        }
+        if let Some(d) = self.longkan.table.configured_data_dir() {
+            let p = d.join(file_name);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        None
+    }
+
+    fn cached_cold_table<T>(
+        cell: &'static std::sync::OnceLock<
+            std::sync::RwLock<std::collections::HashMap<std::path::PathBuf, std::sync::Arc<T>>>,
+        >,
+        path: &std::path::Path,
+        loader: fn(&std::path::Path) -> Option<T>,
+    ) -> Option<std::sync::Arc<T>> {
+        let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let map = cell.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()));
+        if let Ok(guard) = map.read() {
+            if let Some(cached) = guard.get(&key) {
+                return Some(std::sync::Arc::clone(cached));
+            }
+        }
+        let built = std::sync::Arc::new(loader(path)?);
+        if let Ok(mut guard) = map.write() {
+            let entry = guard
+                .entry(key)
+                .or_insert_with(|| std::sync::Arc::clone(&built));
+            return Some(std::sync::Arc::clone(entry));
+        }
+        Some(built)
+    }
+
+    /// 延遲載入並取得共享唯讀之倉頡完整碼表（未實際切換至倉頡前零 Parse 成本）
+    pub fn shared_cangjie_table(&self) -> Option<std::sync::Arc<crate::cangjie::table::CangjieTable>> {
+        static CACHE: std::sync::OnceLock<
+            std::sync::RwLock<
+                std::collections::HashMap<
+                    std::path::PathBuf,
+                    std::sync::Arc<crate::cangjie::table::CangjieTable>,
+                >,
+            >,
+        > = std::sync::OnceLock::new();
+        let path = self.cold_table_tsv_path("cangjie.tsv")?;
+        Self::cached_cold_table(&CACHE, &path, |p| {
+            let mut t = crate::cangjie::table::CangjieTable::new();
+            t.load_tsv(p).ok()?;
+            Some(t)
+        })
+    }
+
+    /// 延遲載入並取得共享唯讀之行列 30 完整碼表
+    pub fn shared_array30_table(&self) -> Option<std::sync::Arc<crate::array30::table::Array30Table>> {
+        static CACHE: std::sync::OnceLock<
+            std::sync::RwLock<
+                std::collections::HashMap<
+                    std::path::PathBuf,
+                    std::sync::Arc<crate::array30::table::Array30Table>,
+                >,
+            >,
+        > = std::sync::OnceLock::new();
+        let path = self.cold_table_tsv_path("array30.tsv")?;
+        Self::cached_cold_table(&CACHE, &path, |p| {
+            let mut t = crate::array30::table::Array30Table::new();
+            t.load_tsv(p).ok()?;
+            Some(t)
+        })
+    }
+
+    /// 延遲載入並取得共享唯讀之四角號碼完整碼表
+    pub fn shared_four_corner_table(&self) -> Option<std::sync::Arc<crate::four_corner::FourCornerTable>> {
+        static CACHE: std::sync::OnceLock<
+            std::sync::RwLock<
+                std::collections::HashMap<
+                    std::path::PathBuf,
+                    std::sync::Arc<crate::four_corner::FourCornerTable>,
+                >,
+            >,
+        > = std::sync::OnceLock::new();
+        let path = self.cold_table_tsv_path("four_corner.tsv")?;
+        Self::cached_cold_table(&CACHE, &path, |p| {
+            let mut t = crate::four_corner::FourCornerTable::new();
+            t.load_tsv(p).ok()?;
+            Some(t)
+        })
+    }
+
+    /// 延遲載入並取得共享唯讀之日文詞彙表引擎
+    pub fn shared_japanese_engine(&self) -> Option<std::sync::Arc<crate::japanese::JapaneseEngine>> {
+        static CACHE: std::sync::OnceLock<
+            std::sync::RwLock<
+                std::collections::HashMap<
+                    std::path::PathBuf,
+                    std::sync::Arc<crate::japanese::JapaneseEngine>,
+                >,
+            >,
+        > = std::sync::OnceLock::new();
+        let path = self.cold_table_tsv_path("japanese.tsv")?;
+        Self::cached_cold_table(&CACHE, &path, |p| {
+            let mut eng = crate::japanese::JapaneseEngine::new();
+            eng.load_tsv(p).ok()?;
+            Some(eng)
+        })
+    }
+
+    /// 延遲載入並取得共享唯讀之韓文詞彙表引擎
+    pub fn shared_korean_engine(&self) -> Option<std::sync::Arc<crate::korean::KoreanEngine>> {
+        static CACHE: std::sync::OnceLock<
+            std::sync::RwLock<
+                std::collections::HashMap<
+                    std::path::PathBuf,
+                    std::sync::Arc<crate::korean::KoreanEngine>,
+                >,
+            >,
+        > = std::sync::OnceLock::new();
+        let path = self.cold_table_tsv_path("korean.tsv")?;
+        Self::cached_cold_table(&CACHE, &path, |p| {
+            let mut eng = crate::korean::KoreanEngine::new();
+            eng.load_tsv(p).ok()?;
+            Some(eng)
+        })
+    }
+
+    /// 若目標冷門輸入模式之本體碼表尚未自外部 TSV 水合，立即自程序級共享快取補全載入
+    pub fn ensure_mode_table_loaded(&mut self, mode: &str) {
+        let norm = Self::normalize_keyboard_mode(mode);
+        match norm.as_str() {
+            "cangjie" => {
+                if self.cangjie.table.char_to_codes.len() <= 200 {
+                    if let Some(shared) = self.shared_cangjie_table() {
+                        self.cangjie.table = (*shared).clone();
+                    }
+                }
+            }
+            "array30" => {
+                if !self.array30.table.is_tsv_loaded() {
+                    if let Some(shared) = self.shared_array30_table() {
+                        self.array30.table = (*shared).clone();
+                    }
+                }
+            }
+            "four_corner" => {
+                if self.four_corner.table.char_to_codes.len() <= 200 {
+                    if let Some(shared) = self.shared_four_corner_table() {
+                        self.four_corner.table = (*shared).clone();
+                    }
+                }
+            }
+            "japanese" => {
+                let total_entries: usize = self.japanese.lexicon.values().map(Vec::len).sum();
+                if total_entries <= 500 {
+                    if let Some(shared) = self.shared_japanese_engine() {
+                        self.japanese.lexicon = shared.lexicon.clone();
+                        self.japanese.skeleton_index = shared.skeleton_index.clone();
+                    }
+                }
+            }
+            "korean" => {
+                if self.korean.lexicon.entries.len() <= 150 {
+                    if let Some(shared) = self.shared_korean_engine() {
+                        self.korean.lexicon = shared.lexicon.clone();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[inline]
+    fn ensure_active_mode_table_loaded(&mut self) {
+        if !matches!(
+            self.keyboard_mode.as_str(),
+            "hsu" | "standard" | "et26" | "english" | "longkan"
+        ) {
+            let mode = self.keyboard_mode.clone();
+            self.ensure_mode_table_loaded(&mode);
+        }
     }
 
     pub fn new() -> Self {
@@ -1372,37 +1535,46 @@ impl RuhiEngine {
 
         match norm_target.as_str() {
             "array30" => {
-                if let Some(rev) = self.array30.table.reverse_lookup(ch) {
+                let shared_a30;
+                let a30_table = if self.array30.table.is_tsv_loaded() {
+                    &self.array30.table
+                } else if let Some(arc) = self.shared_array30_table() {
+                    shared_a30 = arc;
+                    &*shared_a30
+                } else {
+                    &self.array30.table
+                };
+                if let Some(rev) = a30_table.reverse_lookup(ch) {
                     if let Some(ref sp) = rev.special_code {
-                        for e in self.array30.table.lookup(sp) {
+                        for e in a30_table.lookup(sp) {
                             if seen.insert(e.clone()) {
                                 cands.push(e);
                             }
                         }
                     }
                     for fc in &rev.full_codes {
-                        for e in self.array30.table.lookup(fc) {
+                        for e in a30_table.lookup(fc) {
                             if seen.insert(e.clone()) {
                                 cands.push(e);
                             }
                         }
                     }
                     if let Some((ref s2, _)) = rev.short2 {
-                        for e in self.array30.table.lookup(s2) {
+                        for e in a30_table.lookup(s2) {
                             if seen.insert(e.clone()) {
                                 cands.push(e);
                             }
                         }
                     }
                     if let Some((ref s1, _)) = rev.short1 {
-                        for e in self.array30.table.lookup(s1) {
+                        for e in a30_table.lookup(s1) {
                             if seen.insert(e.clone()) {
                                 cands.push(e);
                             }
                         }
                     }
                     if let Some(fc) = rev.full_codes.first() {
-                        for e in self.array30.table.lookup_with_prefix(fc, 24) {
+                        for e in a30_table.lookup_with_prefix(fc, 24) {
                             if seen.insert(e.clone()) {
                                 cands.push(e);
                                 if cands.len() >= 24 {
@@ -1411,7 +1583,7 @@ impl RuhiEngine {
                             }
                         }
                         if fc.len() >= 2 && cands.len() < 24 {
-                            for e in self.array30.table.lookup_with_prefix(&fc[..2], 24) {
+                            for e in a30_table.lookup_with_prefix(&fc[..2], 24) {
                                 if seen.insert(e.clone()) {
                                     cands.push(e);
                                     if cands.len() >= 24 {
@@ -1424,9 +1596,18 @@ impl RuhiEngine {
                 }
             }
             "cangjie" => {
-                if let Some(codes) = self.cangjie.table.char_to_codes.get(&ch) {
+                let shared_cj;
+                let cj_table = if self.cangjie.table.char_to_codes.len() > 200 {
+                    &self.cangjie.table
+                } else if let Some(arc) = self.shared_cangjie_table() {
+                    shared_cj = arc;
+                    &*shared_cj
+                } else {
+                    &self.cangjie.table
+                };
+                if let Some(codes) = cj_table.char_to_codes.get(&ch) {
                     for code in codes {
-                        if let Some(list) = self.cangjie.table.map.get(code) {
+                        if let Some(list) = cj_table.map.get(code) {
                             for e in list {
                                 if seen.insert(e.hanzi.clone()) {
                                     cands.push(e.hanzi.clone());
@@ -1438,7 +1619,7 @@ impl RuhiEngine {
                         for plen in [3usize, 2usize] {
                             if primary.len() >= plen && cands.len() < 24 {
                                 let pfx = &primary[..plen];
-                                for (k, list) in &self.cangjie.table.map {
+                                for (k, list) in &cj_table.map {
                                     if k.starts_with(pfx) {
                                         for e in list {
                                             if seen.insert(e.hanzi.clone()) {
@@ -1459,16 +1640,25 @@ impl RuhiEngine {
                 }
             }
             "four_corner" => {
-                if let Some(codes) = self.four_corner.table.char_to_codes.get(&ch) {
+                let shared_fc;
+                let fc_table = if self.four_corner.table.char_to_codes.len() > 200 {
+                    &self.four_corner.table
+                } else if let Some(arc) = self.shared_four_corner_table() {
+                    shared_fc = arc;
+                    &*shared_fc
+                } else {
+                    &self.four_corner.table
+                };
+                if let Some(codes) = fc_table.char_to_codes.get(&ch) {
                     for code in codes {
-                        for e in self.four_corner.table.lookup_exact(code) {
+                        for e in fc_table.lookup_exact(code) {
                             if seen.insert(e.text.clone()) {
                                 cands.push(e.text.clone());
                             }
                         }
                         if code.len() >= 4 {
                             let c4 = &code[..4];
-                            for e in self.four_corner.table.lookup_exact(c4) {
+                            for e in fc_table.lookup_exact(c4) {
                                 if seen.insert(e.text.clone()) {
                                     cands.push(e.text.clone());
                                     if cands.len() >= 24 {
@@ -1480,7 +1670,7 @@ impl RuhiEngine {
                     }
                     if let Some(primary) = codes.first() {
                         let pfx = &primary[..primary.len().min(4)];
-                        for e in self.four_corner.table.lookup_with_prefix(pfx, 24) {
+                        for e in fc_table.lookup_with_prefix(pfx, 24) {
                             if seen.insert(e.text.clone()) {
                                 cands.push(e.text.clone());
                                 if cands.len() >= 28 {
@@ -1520,8 +1710,17 @@ impl RuhiEngine {
                 }
             }
             "japanese" => {
+                let shared_jp;
+                let jp_lex = if self.japanese.lexicon.values().map(Vec::len).sum::<usize>() > 500 {
+                    &self.japanese.lexicon
+                } else if let Some(arc) = self.shared_japanese_engine() {
+                    shared_jp = arc;
+                    &shared_jp.lexicon
+                } else {
+                    &self.japanese.lexicon
+                };
                 let mut matched_readings = Vec::new();
-                for (reading, list) in &self.japanese.lexicon {
+                for (reading, list) in jp_lex {
                     if list.iter().any(|e| e.surface.contains(ch)) {
                         matched_readings.push(reading.clone());
                         for e in list {
@@ -1544,7 +1743,16 @@ impl RuhiEngine {
                 }
             }
             "korean" => {
-                for entry in &self.korean.lexicon.entries {
+                let shared_kr;
+                let kr_lex = if self.korean.lexicon.entries.len() > 150 {
+                    &self.korean.lexicon
+                } else if let Some(arc) = self.shared_korean_engine() {
+                    shared_kr = arc;
+                    &shared_kr.lexicon
+                } else {
+                    &self.korean.lexicon
+                };
+                for entry in &kr_lex.entries {
                     if entry.surface.contains(ch) && seen.insert(entry.surface.clone()) {
                         cands.push(entry.surface.clone());
                         if cands.len() >= 20 {
@@ -3485,7 +3693,8 @@ impl RuhiEngine {
         if !cur_norm.is_empty() && !next_norm.is_empty() && cur_norm != next_norm {
             self.last_keyboard_mode = cur_norm;
         }
-        self.keyboard_mode = next_norm;
+        self.keyboard_mode = next_norm.clone();
+        self.ensure_mode_table_loaded(&next_norm);
         self.tilde_return_mode = None;
         self.tilde_pre_double_mode = None;
         self.tilde_just_switched = false;
@@ -3655,7 +3864,8 @@ impl RuhiEngine {
                     .first()
                     .cloned()
                     .unwrap_or_else(|| "hsu".to_string());
-                self.keyboard_mode = fallback;
+                self.keyboard_mode = fallback.clone();
+                self.ensure_mode_table_loaded(&fallback);
                 self.reset_buffer();
             }
             if Self::normalize_keyboard_mode(&self.last_keyboard_mode) == norm_id {
@@ -5861,6 +6071,7 @@ impl RuhiEngine {
         if self.mode == EngineMode::SymbolTree {
             return self.handle_symbol_tree_process_key_str(key_str);
         }
+        self.ensure_active_mode_table_loaded();
 
         // 0A. 跨輸入法通用特殊選單模式（文字範本 `` `` ``、數字快打 `~~`、專業詞庫切換 `~~~`）
         if matches!(
@@ -6514,6 +6725,7 @@ impl RuhiEngine {
                 return self.build_response("update_preedit", "");
             }
         }
+        self.ensure_active_mode_table_loaded();
 
         // 0. 跨輸入法通用 `Shift + ↓` 候選視窗／同模式衝突選單快捷操作（支援數字選字、Tab 循環切換跨查模式、Space/Enter 選取、Esc 關閉）
         if self.mode == EngineMode::CandidatePopup
@@ -7642,7 +7854,8 @@ impl RuhiEngine {
                 aux
             };
             self.tilde_pre_double_mode = Some(origin_mode);
-            self.keyboard_mode = target_mode;
+            self.keyboard_mode = target_mode.clone();
+            self.ensure_mode_table_loaded(&target_mode);
             self.tilde_just_switched = true;
             self.tilde_press_count = 1;
             return self.build_response("switch_keyboard_mode", &committed);
@@ -7665,6 +7878,8 @@ impl RuhiEngine {
             self.backtick_press_count = 1;
             self.inline_longkan_active = true;
             self.inline_target_mode = self.resolve_non_self_aux_mode(&self.backtick_inline_mode);
+            let inline_mode_copy = self.inline_target_mode.clone();
+            self.ensure_mode_table_loaded(&inline_mode_copy);
             self.reset_inline_sub_engine();
             if self.inline_target_mode == "user_abbrev" {
                 self.lexicon.maybe_reload_dynamic_lexicons();
@@ -26620,5 +26835,54 @@ mod tests {
             (vec!["ㄨㄢˊ", "ㄑㄩㄢˊ", "ㄔㄥˊ", "ㄈㄨˊ"], "完全誠服"),
         ];
         assert_bopomofo_dual_mode_cases(&cases);
+    }
+
+    #[test]
+    fn test_cold_input_tables_lazy_load_and_reverse_coach_parity() {
+        use crate::reverse_coach::ReverseLookupProvider;
+        let root_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let data_dir = if root_dir.join("ruhi_lexicon").join("data").join("cangjie.tsv").is_file() {
+            root_dir.join("ruhi_lexicon").join("data")
+        } else {
+            root_dir.join("data")
+        };
+        if !data_dir.join("cangjie.tsv").is_file() {
+            return;
+        }
+        let mut engine = RuhiEngine::new_with_data_dir(data_dir.to_str().unwrap());
+
+        // 1. 剛初始化時，五大冷門輸入表皆維持輕量內建保底狀態，未觸發全量解析
+        assert!(engine.cangjie.table.char_to_codes.len() <= 200);
+        assert!(!engine.array30.table.is_tsv_loaded());
+        assert!(engine.four_corner.table.char_to_codes.len() <= 200);
+        assert!(engine.japanese.lexicon.values().map(Vec::len).sum::<usize>() <= 500);
+        assert!(engine.korean.lexicon.entries.len() <= 150);
+
+        // 2. 未切換模式前，跨輸入法反查教練與同碼家族查詢仍透過共享延遲快取正常運作
+        let fc_phrase = crate::reverse_coach::FourCornerCoachProvider
+            .inspect_text("繁體", &engine)
+            .expect("four_corner coach should inspect 繁體 via lazy shared cache");
+        assert!(!fc_phrase.chars.is_empty());
+        let a30_char = crate::reverse_coach::Array30CoachProvider
+            .inspect_char('繁', &engine)
+            .expect("array30 coach should inspect 繁 via lazy shared cache");
+        assert!(!a30_char.primary_code.is_empty());
+        let cj_char = crate::reverse_coach::CangjieCoachProvider
+            .inspect_char('繁', &engine)
+            .expect("cangjie coach should inspect 繁 via lazy shared cache");
+        assert!(!cj_char.primary_code.is_empty());
+        assert!(!engine.lookup_char_family_for_mode('繁', "cangjie").is_empty());
+        assert!(!engine.lookup_char_family_for_mode('繁', "array30").is_empty());
+        assert!(!engine.lookup_char_family_for_mode('繁', "four_corner").is_empty());
+
+        // 3. 切換至各冷門模式時自動水合完整碼表
+        for mode in ["cangjie", "array30", "four_corner", "japanese", "korean"] {
+            engine.set_keyboard_mode(mode);
+        }
+        assert!(engine.cangjie.table.char_to_codes.len() > 200);
+        assert!(engine.array30.table.is_tsv_loaded());
+        assert!(engine.four_corner.table.char_to_codes.len() > 200);
+        assert!(engine.japanese.lexicon.values().map(Vec::len).sum::<usize>() > 500);
+        assert!(engine.korean.lexicon.entries.len() > 150);
     }
 }
