@@ -157,9 +157,15 @@ impl CangjieTable {
         }
     }
 
-    /// 將倉頡碼字串轉為字根提示文字，例如 "ab" -> "日月"
+    /// 將倉頡碼字串轉為字根提示文字，例如 "ab" -> "日月"、"a*b" -> "日＊月"
     pub fn code_to_radicals(code: &str) -> String {
-        code.chars().filter_map(Self::radical_name).collect()
+        code.chars()
+            .filter_map(|c| match c {
+                '*' => Some("＊"),
+                '?' => Some("？"),
+                other => Self::radical_name(other),
+            })
+            .collect()
     }
 
     /// 前綴補全查詢：找出符合或延伸 `prefix` 之倉頡漢字候選（供組字期按 Tab 展開前綴候選）
@@ -212,6 +218,71 @@ impl CangjieTable {
     /// 查詢指定倉頡碼的漢字候選列表
     pub fn lookup(&self, code: &str) -> Option<&Vec<CangjieEntry>> {
         self.map.get(code)
+    }
+
+    /// 萬用字元／速成查詢：支援 `*`（零或多個任意字根）與 `?`（單一任意字根）
+    pub fn lookup_wildcard(&self, pattern: &str, max_results: usize) -> Vec<CangjieEntry> {
+        let pat = pattern.trim().to_ascii_lowercase();
+        if pat.is_empty() || max_results == 0 || (!pat.contains('*') && !pat.contains('?')) {
+            return Vec::new();
+        }
+
+        let mut matched: Vec<(usize, u32, &str, &str)> = Vec::new();
+        for (code, entries) in &self.map {
+            let code_lower = code.to_ascii_lowercase();
+            if Self::wildcard_match(&pat, &code_lower) {
+                for e in entries {
+                    matched.push((code_lower.len(), e.weight, code.as_str(), e.hanzi.as_str()));
+                }
+            }
+        }
+
+        matched.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| a.2.cmp(b.2))
+                .then_with(|| a.3.cmp(b.3))
+        });
+
+        let mut results = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (_, weight, _, hanzi) in matched {
+            if seen.insert(hanzi) {
+                results.push(CangjieEntry {
+                    hanzi: hanzi.to_string(),
+                    weight,
+                });
+                if results.len() >= max_results {
+                    break;
+                }
+            }
+        }
+        results
+    }
+
+    fn wildcard_match(pattern: &str, text: &str) -> bool {
+        let p: Vec<char> = pattern.chars().collect();
+        let t: Vec<char> = text.chars().collect();
+        let (m, n) = (p.len(), t.len());
+        let mut dp = vec![vec![false; n + 1]; m + 1];
+        dp[0][0] = true;
+
+        for i in 1..=m {
+            if p[i - 1] == '*' {
+                dp[i][0] = dp[i - 1][0];
+            }
+        }
+
+        for i in 1..=m {
+            for j in 1..=n {
+                if p[i - 1] == '*' {
+                    dp[i][j] = dp[i - 1][j] || dp[i][j - 1];
+                } else if p[i - 1] == '?' || p[i - 1] == t[j - 1] {
+                    dp[i][j] = dp[i - 1][j - 1];
+                }
+            }
+        }
+        dp[m][n]
     }
 
     /// 從 TSV 檔案讀取倉頡碼表 (CODE\tCHAR\tWEIGHT 或 CODE\tCHAR)

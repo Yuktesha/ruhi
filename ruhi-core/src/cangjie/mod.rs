@@ -116,6 +116,60 @@ impl CangjieEngine {
         self.update_candidates_with_context(lexicon, None);
     }
 
+    fn rank_entries_by_context(
+        last_committed_word: &str,
+        entries: &[crate::cangjie::table::CangjieEntry],
+        lexicon: Option<&crate::lexicon::LexiconManager>,
+        tr: &mut TransitionEngine,
+    ) -> Vec<String> {
+        if entries.len() <= 1 || last_committed_word.is_empty() {
+            return entries.iter().map(|e| e.hanzi.clone()).collect();
+        }
+        // 當存在 2 個以上重碼字且具備前文脈絡時，啟動共用 TransitionEngine 語意消歧：
+        // 唯一碼 100% 維持確定性直出；重碼組則依「靜態字頻基準 + 語法構式/二階轉移 + 詞庫雙字凝聚力」智慧排序
+        let prev = last_committed_word;
+        let prev_tail: String = prev
+            .chars()
+            .rev()
+            .take(1)
+            .collect::<Vec<char>>()
+            .into_iter()
+            .rev()
+            .collect();
+
+        let mut scored: Vec<(usize, String, f64)> = entries
+            .iter()
+            .enumerate()
+            .map(|(idx, entry)| {
+                let base_score = (entry.weight as f64) / 25.0;
+                let mut trans_bonus =
+                    tr.calculate_transition_bonus(prev, "", &entry.hanzi, "");
+                if trans_bonus == 0.0 && !prev_tail.is_empty() && prev_tail != prev {
+                    trans_bonus =
+                        tr.calculate_transition_bonus(&prev_tail, "", &entry.hanzi, "");
+                }
+                let mut lex_bonus = 0.0;
+                if let Some(lex) = lexicon {
+                    let cand_word = format!("{}{}", prev, entry.hanzi);
+                    let tail_word = format!("{}{}", prev_tail, entry.hanzi);
+                    if lex.has_word(&cand_word)
+                        || (!prev_tail.is_empty() && lex.has_word(&tail_word))
+                    {
+                        lex_bonus = 28.0;
+                    }
+                }
+                (idx, entry.hanzi.clone(), base_score + trans_bonus + lex_bonus)
+            })
+            .collect();
+
+        scored.sort_by(|a, b| {
+            b.2.partial_cmp(&a.2)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        scored.into_iter().map(|(_, hanzi, _)| hanzi).collect()
+    }
+
     /// 支援傳入外部詞庫與共用 `TransitionEngine`，對倉頡重碼候選進行 O(1)/mmap 雙字詞凝聚與語境排序
     pub fn update_candidates_with_context(
         &mut self,
@@ -129,70 +183,41 @@ impl CangjieEngine {
             return;
         }
 
-        // 若啟用歐亞智慧混打，當長度大於 5 碼或含有大寫字母時，自動判定為英文模式
+        let has_wildcard = self.buffer.contains('*') || self.buffer.contains('?');
+
+        // 若啟用歐亞智慧混打，當長度大於 5 碼或含有大寫字母時，自動判定為英文模式（萬用字元查詢除外）
         let has_uppercase = self.buffer.chars().any(|c| c.is_ascii_uppercase());
-        if self.enable_mixed_english && (self.buffer.len() > 5 || has_uppercase || self.is_english_forced) {
+        if self.enable_mixed_english
+            && !has_wildcard
+            && (self.buffer.len() > 5 || has_uppercase || self.is_english_forced)
+        {
             self.is_english_forced = true;
             self.candidates.push(self.buffer.clone());
             return;
         }
 
         let tr = transitions.unwrap_or(&mut self.transitions);
+        let code = self.buffer.to_ascii_lowercase();
+
+        if has_wildcard {
+            let entries = self.table.lookup_wildcard(&code, 45);
+            if !entries.is_empty() {
+                self.candidates = Self::rank_entries_by_context(
+                    &self.last_committed_word,
+                    &entries,
+                    lexicon,
+                    tr,
+                );
+            } else {
+                self.candidates.push(self.buffer.clone());
+            }
+            return;
+        }
 
         // 倉頡／字形碼表查詢 (1~5 碼全小寫)
-        let code = self.buffer.to_ascii_lowercase();
         if let Some(entries) = self.table.lookup(&code) {
-            if entries.len() <= 1 || self.last_committed_word.is_empty() {
-                for entry in entries {
-                    self.candidates.push(entry.hanzi.clone());
-                }
-            } else {
-                // 當該字形碼存在 2 個以上重碼字且具備前文脈絡時，啟動共用 TransitionEngine 語意消歧：
-                // 唯一碼 100% 維持確定性直出；重碼組則依「靜態字頻基準 + 語法構式/二階轉移 + 詞庫雙字凝聚力」智慧排序
-                let prev = self.last_committed_word.as_str();
-                let prev_tail: String = prev
-                    .chars()
-                    .rev()
-                    .take(1)
-                    .collect::<Vec<char>>()
-                    .into_iter()
-                    .rev()
-                    .collect();
-
-                let mut scored: Vec<(usize, String, f64)> = entries
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, entry)| {
-                        let base_score = (entry.weight as f64) / 25.0;
-                        let mut trans_bonus =
-                            tr.calculate_transition_bonus(prev, "", &entry.hanzi, "");
-                        if trans_bonus == 0.0 && !prev_tail.is_empty() && prev_tail != prev {
-                            trans_bonus =
-                                tr.calculate_transition_bonus(&prev_tail, "", &entry.hanzi, "");
-                        }
-                        let mut lex_bonus = 0.0;
-                        if let Some(lex) = lexicon {
-                            let cand_word = format!("{}{}", prev, entry.hanzi);
-                            let tail_word = format!("{}{}", prev_tail, entry.hanzi);
-                            if lex.has_word(&cand_word)
-                                || (!prev_tail.is_empty() && lex.has_word(&tail_word))
-                            {
-                                lex_bonus = 28.0;
-                            }
-                        }
-                        (idx, entry.hanzi.clone(), base_score + trans_bonus + lex_bonus)
-                    })
-                    .collect();
-
-                scored.sort_by(|a, b| {
-                    b.2.partial_cmp(&a.2)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| a.0.cmp(&b.0))
-                });
-                for (_, hanzi, _) in scored {
-                    self.candidates.push(hanzi);
-                }
-            }
+            self.candidates =
+                Self::rank_entries_by_context(&self.last_committed_word, entries, lexicon, tr);
             // 英文免切換候選：在末尾自動附帶原始英文字串
             if self.enable_mixed_english && !self.candidates.contains(&self.buffer) {
                 self.candidates.push(self.buffer.clone());
@@ -442,7 +467,14 @@ impl CangjieEngine {
                 }
             }
 
-            // 6. 英文字母 a~z / A~Z
+            // 6. 萬用字元／速成查字 `*` 與 `?`（僅於組字緩衝區非空且非英文直通模式時啟用）
+            '*' | '?' if !self.buffer.is_empty() && !self.is_english_forced => {
+                self.buffer.push(ch);
+                self.update_candidates_with_context(lexicon, transitions);
+                self.build_compose_response()
+            }
+
+            // 7. 英文字母 a~z / A~Z
             c if c.is_ascii_alphabetic() => {
                 if c.is_ascii_uppercase() && self.enable_mixed_english {
                     self.is_english_forced = true;
@@ -806,5 +838,32 @@ mod tests {
         let pick_p2_2 = engine.process_key('2');
         assert_eq!(pick_p2_2.action, "commit");
         assert_eq!(pick_p2_2.committed_chunk, char::from_u32(0x4E00 + 10).unwrap().to_string());
+    }
+
+    #[test]
+    fn test_cangjie_wildcard_quick_sucheng_lookup() {
+        let mut engine = CangjieEngine::new();
+
+        // 1. 速成式首尾萬用字元查詢 `a*b` -> preedit 顯示 `a*b [日＊月]`，可查出 "明" (ab) 等 a 開頭 b 結尾之漢字
+        engine.process_key('a');
+        engine.process_key('*');
+        let r = engine.process_key('b');
+        assert_eq!(r.action, "compose");
+        assert_eq!(r.preedit, "a*b [日＊月]");
+        assert!(!engine.is_english_forced);
+        assert!(r.candidates.contains(&"明".to_string()));
+        assert!(!r.candidates.contains(&"a*b".to_string()));
+
+        // 空白鍵提交第 1 候選（"明"）
+        let commit_star = engine.process_key(' ');
+        assert_eq!(commit_star.action, "commit");
+        assert_eq!(commit_star.committed_chunk, "明");
+
+        // 2. 單字元佔位 `?`：例如 `w?` 應能匹配 2 碼字 "wg"（「理」、「裡」）
+        engine.process_key('w');
+        let r_q = engine.process_key('?');
+        assert_eq!(r_q.preedit, "w? [田？]");
+        assert!(r_q.candidates.contains(&"理".to_string()));
+        assert!(r_q.candidates.contains(&"裡".to_string()));
     }
 }
