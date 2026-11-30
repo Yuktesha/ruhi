@@ -435,4 +435,13 @@ class SoftKeyboardLayoutsTest {
     assertEquals(5, InputDeskView.adjustRawOffsetForCursorPipe(6, 3))
     assertEquals(4, InputDeskView.adjustRawOffsetForCursorPipe(4, -1))
   }
+
+  @Test
+  fun resolveBottomInsetUsesStableNavInsetWhenVisibleInsetIsTransientlyZero() {
+    assertEquals(144, SoftKeyboardMetricsCalculator.resolveBottomInsetPx(0, 144, 0))
+    assertEquals(144, SoftKeyboardMetricsCalculator.resolveBottomInsetPx(144, 144, 0))
+    assertEquals(0, SoftKeyboardMetricsCalculator.resolveBottomInsetPx(0, 0, 0))
+    assertEquals(84, SoftKeyboardMetricsCalculator.resolveBottomInsetPx(60, 60, 84))
+    assertEquals(0, SoftKeyboardMetricsCalculator.resolveBottomInsetPx(-10, 0, 0))
+  }
 }

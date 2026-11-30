@@ -250,9 +250,7 @@ class InputDeskView(
 
     // 底部避讓系統手勢導覽列（Galaxy Z Flip 5）
     ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
-      val nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
-      lastNavBottomInset = nav.bottom
-      applyContentPadding()
+      applyWindowInsetsCompat(insets)
       insets
     }
 
@@ -553,6 +551,31 @@ class InputDeskView(
     applyContentPadding()
     updateBandVisibility()
     requestLayout()
+  }
+
+  override fun onAttachedToWindow() {
+    super.onAttachedToWindow()
+    syncWindowInsetsNow()
+  }
+
+  fun syncWindowInsetsNow() {
+    applyWindowInsetsCompat(ViewCompat.getRootWindowInsets(this))
+    if (isAttachedToWindow) {
+      ViewCompat.requestApplyInsets(this)
+    }
+  }
+
+  private fun applyWindowInsetsCompat(insets: WindowInsetsCompat?) {
+    if (insets == null) return
+    val visibleNav = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+    val stableNav = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars()).bottom
+    val cutoutBottom = insets.getInsets(WindowInsetsCompat.Type.displayCutout()).bottom
+    val targetBottom = SoftKeyboardMetricsCalculator.resolveBottomInsetPx(visibleNav, stableNav, cutoutBottom)
+    if (lastNavBottomInset != targetBottom) {
+      lastNavBottomInset = targetBottom
+      applyContentPadding()
+      requestLayout()
+    }
   }
 
   private fun applyContentPadding() {

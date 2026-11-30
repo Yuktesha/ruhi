@@ -86,6 +86,7 @@ class RuhiInputMethodService : InputMethodService() {
   private var softKeyboardVisible: Boolean = false
   private var lastHasHardKeyboard: Boolean = false
   private var autoOpenedNumpad: Boolean = false
+  private var pendingComputeInsetsPost: Boolean = false
 
   private lateinit var clipboardStore: ClipboardHistoryStore
   private lateinit var emojiStore: EmojiHistoryStore
@@ -200,6 +201,7 @@ class RuhiInputMethodService : InputMethodService() {
           setClipboardData(clipboardStore.loadEntries(), currentSettings.clipboardHistoryEnabled)
         }
         onEmojiPick = { emoji -> handleEmojiPick(emoji) }
+        onBottomInsetChanged = { requestComputeInsets() }
         setClipboardData(clipboardStore.loadEntries(), currentSettings.clipboardHistoryEnabled)
         setRecentEmojis(emojiStore.loadRecent())
       }
@@ -318,6 +320,12 @@ class RuhiInputMethodService : InputMethodService() {
       softKeyboardView?.setPanelMode(SoftPanelMode.ALPHA)
     }
     requestCursorTracking()
+    syncWindowInsetsAndRelayout()
+  }
+
+  override fun onWindowShown() {
+    super.onWindowShown()
+    syncWindowInsetsAndRelayout()
   }
 
   override fun onUpdateCursorAnchorInfo(cursorAnchorInfo: CursorAnchorInfo?) {
@@ -376,7 +384,15 @@ class RuhiInputMethodService : InputMethodService() {
     } else {
       val dock = dockedContainer?.takeIf { it.visibility == View.VISIBLE } ?: card
       val topOfDock =
-        if (root.height > 0 && dock.height > 0) (root.height - dock.height).coerceAtLeast(0) else 0
+        if (dock.isAttachedToWindow && dock.height > 0) {
+          val loc = IntArray(2)
+          dock.getLocationInWindow(loc)
+          loc[1].coerceAtLeast(0)
+        } else if (root.height > 0 && dock.height > 0) {
+          (root.height - dock.height).coerceAtLeast(0)
+        } else {
+          0
+        }
       outInsets.contentTopInsets = topOfDock
       outInsets.visibleTopInsets = topOfDock
       outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_VISIBLE
@@ -1128,9 +1144,37 @@ class RuhiInputMethodService : InputMethodService() {
     }
   }
 
+  private fun syncWindowInsetsAndRelayout() {
+    overlayRoot?.let { ViewCompat.requestApplyInsets(it) }
+    softKeyboardView?.syncWindowInsetsNow()
+    deskView?.syncWindowInsetsNow()
+    requestComputeInsets()
+    mainHandler.post {
+      val root = overlayRoot ?: return@post
+      if (!root.isAttachedToWindow) return@post
+      ViewCompat.requestApplyInsets(root)
+      softKeyboardView?.syncWindowInsetsNow()
+      deskView?.syncWindowInsetsNow()
+      requestComputeInsets()
+    }
+  }
+
   private fun requestComputeInsets() {
-    overlayRoot?.requestLayout()
-    window?.window?.decorView?.requestLayout()
+    val root = overlayRoot
+    val decor = window?.window?.decorView
+    if (root?.isInLayout == true || decor?.isInLayout == true) {
+      if (!pendingComputeInsetsPost) {
+        pendingComputeInsetsPost = true
+        mainHandler.post {
+          pendingComputeInsetsPost = false
+          overlayRoot?.requestLayout()
+          window?.window?.decorView?.requestLayout()
+        }
+      }
+      return
+    }
+    root?.requestLayout()
+    decor?.requestLayout()
   }
 
   private fun dp(value: Int): Int {

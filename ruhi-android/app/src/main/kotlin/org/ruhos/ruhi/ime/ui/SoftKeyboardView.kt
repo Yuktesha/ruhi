@@ -39,6 +39,7 @@ class SoftKeyboardView(
   var onClipboardToggleEnabled: () -> Unit = {}
   var onClipboardPanelOpened: () -> Unit = {}
   var onEmojiPick: (String) -> Unit = {}
+  var onBottomInsetChanged: () -> Unit = {}
 
   private data class ThemePalette(
     val boardBg: Int,
@@ -150,12 +151,34 @@ class SoftKeyboardView(
     applyBoardPadding(computeCurrentMetrics())
 
     ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
-      val nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
-      if (lastNavBottomInset != nav.bottom) {
-        lastNavBottomInset = nav.bottom
-        applyBoardPadding(computeCurrentMetrics())
-      }
+      applyWindowInsetsCompat(insets)
       insets
+    }
+  }
+
+  override fun onAttachedToWindow() {
+    super.onAttachedToWindow()
+    syncWindowInsetsNow()
+  }
+
+  fun syncWindowInsetsNow() {
+    applyWindowInsetsCompat(ViewCompat.getRootWindowInsets(this))
+    if (isAttachedToWindow) {
+      ViewCompat.requestApplyInsets(this)
+    }
+  }
+
+  private fun applyWindowInsetsCompat(insets: WindowInsetsCompat?) {
+    if (insets == null) return
+    val visibleNav = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+    val stableNav = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars()).bottom
+    val cutoutBottom = insets.getInsets(WindowInsetsCompat.Type.displayCutout()).bottom
+    val targetBottom = SoftKeyboardMetricsCalculator.resolveBottomInsetPx(visibleNav, stableNav, cutoutBottom)
+    if (lastNavBottomInset != targetBottom) {
+      lastNavBottomInset = targetBottom
+      applyBoardPadding(computeCurrentMetrics())
+      requestLayout()
+      onBottomInsetChanged()
     }
   }
 

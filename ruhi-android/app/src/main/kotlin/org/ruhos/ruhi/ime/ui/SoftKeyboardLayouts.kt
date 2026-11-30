@@ -203,6 +203,17 @@ object SoftKeyboardMetricsCalculator {
       totalEstimatedHeightDp = totalEstimatedHeightDp,
     )
   }
+
+  fun resolveBottomInsetPx(
+    visibleNavBottomPx: Int,
+    stableNavBottomPx: Int,
+    displayCutoutBottomPx: Int,
+  ): Int =
+    maxOf(
+      visibleNavBottomPx.coerceAtLeast(0),
+      stableNavBottomPx.coerceAtLeast(0),
+      displayCutoutBottomPx.coerceAtLeast(0),
+    )
 }
 
 object SoftKeyboardLayouts {
