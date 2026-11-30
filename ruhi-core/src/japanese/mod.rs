@@ -6,6 +6,15 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+
+const JAPANESE_PREFS_MAX_ENGINES: usize = 256;
+const JAPANESE_PREFS_MAX_KEYS_PER_ENGINE: usize = 512;
+
+fn japanese_session_prefs_store() -> &'static Mutex<HashMap<usize, HashMap<String, String>>> {
+    static STORE: OnceLock<Mutex<HashMap<usize, HashMap<String, String>>>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 #[derive(Debug, Clone)]
 pub struct JapaneseEntry {
@@ -67,6 +76,41 @@ impl JapaneseEngine {
 
     pub fn has_buffer(&self) -> bool {
         !self.raw_romaji.is_empty()
+    }
+
+    fn record_user_choice(&self, full_hira: &str, chosen: &str) {
+        let key = full_hira.trim();
+        let val = chosen.trim();
+        if self.is_english_forced || key.is_empty() || val.is_empty() || val == self.raw_romaji {
+            return;
+        }
+        let eng_id = self as *const Self as usize;
+        if let Ok(mut guard) = japanese_session_prefs_store().lock() {
+            if !guard.contains_key(&eng_id) && guard.len() >= JAPANESE_PREFS_MAX_ENGINES {
+                if let Some(&evict) = guard.keys().next() {
+                    guard.remove(&evict);
+                }
+            }
+            let map = guard.entry(eng_id).or_default();
+            if !map.contains_key(key) && map.len() >= JAPANESE_PREFS_MAX_KEYS_PER_ENGINE {
+                if let Some(evict_k) = map.keys().next().cloned() {
+                    map.remove(&evict_k);
+                }
+            }
+            map.insert(key.to_string(), val.to_string());
+        }
+    }
+
+    fn preferred_choice(&self, full_hira: &str) -> Option<String> {
+        let key = full_hira.trim();
+        if key.is_empty() {
+            return None;
+        }
+        let eng_id = self as *const Self as usize;
+        japanese_session_prefs_store()
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&eng_id).and_then(|m| m.get(key).cloned()))
     }
 
     pub fn add_lexicon_entry(&mut self, reading_hira: &str, surface: &str, weight: u32) {
@@ -1377,6 +1421,7 @@ impl JapaneseEngine {
         }
 
         // 3. 平假名、片假名、原始羅馬字保底候選
+        let learn_key_hira = full_hira.clone();
         if !full_hira.is_empty() && !self.candidates.contains(&full_hira) {
             self.candidates.push(full_hira);
         }
@@ -1385,6 +1430,14 @@ impl JapaneseEngine {
         }
         if !self.candidates.contains(&self.raw_romaji) {
             self.candidates.push(self.raw_romaji.clone());
+        }
+        if let Some(pref) = self.preferred_choice(&learn_key_hira) {
+            if let Some(pos) = self.candidates.iter().position(|c| c == &pref) {
+                if pos != 0 {
+                    let chosen = self.candidates.remove(pos);
+                    self.candidates.insert(0, chosen);
+                }
+            }
         }
     }
 
@@ -1465,6 +1518,7 @@ impl JapaneseEngine {
                 cands.push(hira_ha_str);
             }
         }
+        let learn_key_hira = full_hira.clone();
         if !full_hira.is_empty() && !cands.contains(&full_hira) {
             cands.push(full_hira);
         }
@@ -1473,6 +1527,14 @@ impl JapaneseEngine {
         }
         if !cands.contains(&romaji.to_string()) {
             cands.push(romaji.to_string());
+        }
+        if let Some(pref) = self.preferred_choice(&learn_key_hira) {
+            if let Some(pos) = cands.iter().position(|c| c == &pref) {
+                if pos != 0 {
+                    let chosen = cands.remove(pos);
+                    cands.insert(0, chosen);
+                }
+            }
         }
         cands
     }
@@ -1906,12 +1968,17 @@ impl JapaneseEngine {
                         committed_chunk: " ".to_string(),
                     };
                 }
-                self.update_candidates();
+                if self.candidates.is_empty() {
+                    self.update_candidates();
+                }
                 let commit_text = self
                     .candidates
                     .get(self.candidate_idx)
                     .cloned()
                     .unwrap_or_else(|| self.finalized_hira());
+                if self.candidate_idx > 0 {
+                    self.record_user_choice(&self.finalized_hira(), &commit_text);
+                }
                 self.reset();
                 EngineResponse {
                     action: "commit".to_string(),
@@ -1941,7 +2008,9 @@ impl JapaneseEngine {
                         committed_chunk: String::new(),
                     };
                 }
-                self.update_candidates();
+                if self.candidates.is_empty() {
+                    self.update_candidates();
+                }
                 let commit_text = if self.is_english_forced {
                     self.raw_romaji.clone()
                 } else {
@@ -1950,6 +2019,9 @@ impl JapaneseEngine {
                         .cloned()
                         .unwrap_or_else(|| self.finalized_hira())
                 };
+                if !self.is_english_forced && self.candidate_idx > 0 {
+                    self.record_user_choice(&self.finalized_hira(), &commit_text);
+                }
                 self.reset();
                 EngineResponse {
                     action: "commit".to_string(),
@@ -2029,8 +2101,11 @@ impl JapaneseEngine {
             }
             '1'..='9' if !self.raw_romaji.is_empty() => {
                 let idx = (ch as u8 - b'1') as usize;
-                if idx < self.candidates.len() {
-                    let commit_text = self.candidates[idx].clone();
+                let page_base = (self.candidate_idx / 9) * 9;
+                let pick_idx = page_base + idx;
+                if pick_idx < self.candidates.len() {
+                    let commit_text = self.candidates[pick_idx].clone();
+                    self.record_user_choice(&self.finalized_hira(), &commit_text);
                     self.reset();
                     EngineResponse {
                         action: "commit".to_string(),
@@ -2114,7 +2189,9 @@ impl JapaneseEngine {
                         committed_chunk: out,
                     }
                 } else {
-                    self.update_candidates();
+                    if self.candidates.is_empty() {
+                        self.update_candidates();
+                    }
                     let mut base = self
                         .candidates
                         .get(self.candidate_idx)
@@ -2138,6 +2215,9 @@ impl JapaneseEngine {
                             base.truncate(base.len() - "ましだが".len());
                             base.push_str("ましたか");
                         }
+                    }
+                    if self.candidate_idx > 0 {
+                        self.record_user_choice(&self.finalized_hira(), &base);
                     }
                     let tail = if !punct.is_empty() { punct.to_string() } else { ch.to_string() };
                     self.reset();
@@ -2228,6 +2308,43 @@ impl JapaneseEngine {
                     active_candidate: String::new(),
                     candidate_idx: 0,
                     cursor_pos: 0,
+                    q_press_count: 0,
+                    committed_chunk: String::new(),
+                }
+            }
+            "PageDown" | "pagedown" | "Next" | "next" if !self.candidates.is_empty() => {
+                let step = 9.min(self.candidates.len());
+                self.candidate_idx = (self.candidate_idx + step) % self.candidates.len();
+                let active = self.candidates[self.candidate_idx].clone();
+                let cur_len = active.chars().count();
+                EngineResponse {
+                    action: "show_candidate_popup".to_string(),
+                    mode: "candidates".to_string(),
+                    preedit: self.make_preedit(),
+                    composed: active.clone(),
+                    candidates: self.candidates.clone(),
+                    active_candidate: active,
+                    candidate_idx: self.candidate_idx,
+                    cursor_pos: cur_len,
+                    q_press_count: 0,
+                    committed_chunk: String::new(),
+                }
+            }
+            "PageUp" | "pageup" | "Prior" | "prior" if !self.candidates.is_empty() => {
+                let step = 9 % self.candidates.len();
+                self.candidate_idx =
+                    (self.candidate_idx + self.candidates.len() - step) % self.candidates.len();
+                let active = self.candidates[self.candidate_idx].clone();
+                let cur_len = active.chars().count();
+                EngineResponse {
+                    action: "show_candidate_popup".to_string(),
+                    mode: "candidates".to_string(),
+                    preedit: self.make_preedit(),
+                    composed: active.clone(),
+                    candidates: self.candidates.clone(),
+                    active_candidate: active,
+                    candidate_idx: self.candidate_idx,
+                    cursor_pos: cur_len,
                     q_press_count: 0,
                     committed_chunk: String::new(),
                 }
@@ -2847,6 +2964,104 @@ mod tests {
         let r_ctrl = jp.process_key_str("Ctrl+BackSpace");
         assert_eq!(r_ctrl.action, "reset");
         assert!(!jp.has_buffer());
+    }
+
+    #[test]
+    fn test_japanese_up_prediction_commit_paging_and_session_learning() {
+        let mut jp = JapaneseEngine::new();
+
+        // 1. Up 上箭頭前綴預測後直接按 Space，必須送出高亮預測詞「ありがとうございます」（不得退回 "ありが"）
+        for ch in "ariga".chars() {
+            jp.process_key(ch);
+        }
+        let up_resp = jp.process_key_str("Up");
+        assert_eq!(
+            up_resp.candidates.first().map(|s| s.as_str()),
+            Some("ありがとうございます")
+        );
+        let commit_up = jp.process_key(' ');
+        assert_eq!(commit_up.committed_chunk, "ありがとうございます");
+
+        // 2. 加入足夠同音詞驗證 PageDown 翻頁與選字記憶學習
+        jp.add_lexicon_entry("はし", "箸", 1650);
+        jp.add_lexicon_entry("はし", "橋", 1600);
+        jp.add_lexicon_entry("はし", "端", 1550);
+        for i in 0..8 {
+            jp.add_lexicon_entry("はし", &format!("橋詞{}", i), 1000 - i as u32);
+        }
+
+        for ch in "hashi".chars() {
+            jp.process_key(ch);
+        }
+        let pd = jp.process_key_str("PageDown");
+        assert_eq!(pd.candidate_idx, 9);
+        assert_eq!(pd.composed, jp.candidates[9]);
+        let pu = jp.process_key_str("PageUp");
+        assert_eq!(pu.candidate_idx, 0);
+
+        // 用數字鍵選擇「橋」，觸發學習記憶
+        let bridge_idx = jp
+            .candidates
+            .iter()
+            .position(|c| c == "橋")
+            .expect("應包含同音詞『橋』");
+        assert!(bridge_idx >= 1);
+        let key_digit = char::from_digit((bridge_idx + 1) as u32, 10).unwrap();
+        let picked = jp.process_key(key_digit);
+        assert_eq!(picked.committed_chunk, "橋");
+
+        // 下次鍵入 "hashi" 時，「橋」自動躍升為首位
+        for ch in "hashi".chars() {
+            jp.process_key(ch);
+        }
+        assert_eq!(jp.candidates[0], "橋");
+    }
+
+    #[test]
+    fn test_japanese_tsv_integrity_and_expanded_coverage() {
+        let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let tsv_path = manifest_dir
+            .join("..")
+            .join("ruhi_lexicon")
+            .join("data")
+            .join("japanese.tsv");
+        if !tsv_path.is_file() {
+            return;
+        }
+        let content = std::fs::read_to_string(&tsv_path).expect("read japanese.tsv");
+        let mut row_count = 0usize;
+        for (idx, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let parts: Vec<&str> = trimmed.split('\t').collect();
+            assert!(
+                parts.len() == 3,
+                "japanese.tsv line {} expected 3 columns: {}",
+                idx + 1,
+                trimmed
+            );
+            assert!(!parts[0].trim().is_empty());
+            assert!(!parts[1].trim().is_empty());
+            let _w: u32 = parts[2]
+                .trim()
+                .parse()
+                .unwrap_or_else(|_| panic!("japanese.tsv line {} invalid weight", idx + 1));
+            row_count += 1;
+        }
+        assert!(
+            row_count > 1500,
+            "expanded japanese.tsv should have > 1500 entries, got {}",
+            row_count
+        );
+        let mut jp = JapaneseEngine::new();
+        let loaded = jp.load_tsv(&tsv_path).expect("load_tsv japanese.tsv");
+        assert_eq!(loaded, row_count);
+        for ch in "sofutowea".chars() {
+            jp.process_key(ch);
+        }
+        assert_eq!(jp.candidates[0], "ソフトウェア");
     }
 }
 
