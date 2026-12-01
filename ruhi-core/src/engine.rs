@@ -71,7 +71,7 @@ pub const ALL_MODES: &[ModeDescriptor] = &[
         id: "korean",
         display_name: "韓文漢字",
         short_badge: "韓",
-        aliases: &["korean", "ko", "hangul", "romaja"],
+        aliases: &["korean", "ko", "hangul", "romaja", "korean_2set", "dubeolsik", "2set"],
     },
     ModeDescriptor {
         id: "english",
@@ -3696,8 +3696,14 @@ impl RuhiEngine {
     }
 
     pub fn set_keyboard_mode(&mut self, mode: &str) {
+        let raw_low = mode.trim().to_ascii_lowercase();
         let cur_norm = Self::normalize_keyboard_mode(&self.keyboard_mode);
         let next_norm = Self::normalize_keyboard_mode(mode);
+        if matches!(raw_low.as_str(), "korean_2set" | "dubeolsik" | "2set" | "ko_2set") {
+            self.korean.set_dubeolsik_mode(true);
+        } else if matches!(raw_low.as_str(), "korean" | "ko" | "hangul" | "romaja" | "korean_rr") {
+            self.korean.set_dubeolsik_mode(false);
+        }
         if !cur_norm.is_empty() && !next_norm.is_empty() && cur_norm != next_norm {
             self.last_keyboard_mode = cur_norm;
         }
@@ -26955,5 +26961,31 @@ mod tests {
         assert_eq!(a30_resp.active_candidate, "羊");
         let a30_commit = engine.process_key(' ');
         assert_eq!(a30_commit.committed_chunk, "羊");
+    }
+
+    #[test]
+    fn test_engine_korean_dubeolsik_mode_switch_and_hanja() {
+        let mut engine = RuhiEngine::new();
+        assert_eq!(ALL_MODES.len(), 10, "ALL_MODES 須維持既有 10 模式不相容破壞");
+
+        engine.set_keyboard_mode("dubeolsik");
+        assert_eq!(engine.keyboard_mode, "korean");
+        assert!(engine.korean.is_dubeolsik_mode());
+
+        for ch in "gksrnr".chars() {
+            engine.process_key(ch);
+        }
+        assert_eq!(engine.korean.make_preedit(), "한국");
+        assert!(engine.korean.candidates.contains(&"韓國".to_string()));
+        let r_commit = engine.process_key('\n');
+        assert_eq!(r_commit.committed_chunk, "한국");
+
+        // 切回預設 RR 韓語模式
+        engine.set_keyboard_mode("korean");
+        assert!(!engine.korean.is_dubeolsik_mode());
+        for ch in "hanguk".chars() {
+            engine.process_key(ch);
+        }
+        assert_eq!(engine.korean.make_preedit(), "한국");
     }
 }

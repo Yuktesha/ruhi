@@ -1,6 +1,7 @@
 /// RuhI (如喜) Input Method Framework - Pure Rust Core
 /// src/korean/mod.rs - 韓語標準羅馬拼音（RR）諺文組字模組與狀態機
 
+pub mod dubeolsik;
 pub mod hanja;
 pub mod jamo;
 pub mod lexicon;
@@ -21,6 +22,11 @@ const KOREAN_PREFS_MAX_KEYS_PER_ENGINE: usize = 512;
 fn korean_session_prefs_store() -> &'static Mutex<HashMap<usize, HashMap<String, String>>> {
     static STORE: OnceLock<Mutex<HashMap<usize, HashMap<String, String>>>> = OnceLock::new();
     STORE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn korean_dubeolsik_mode_store() -> &'static Mutex<HashMap<usize, bool>> {
+    static DUBEOLSIK_MODE_STORE: OnceLock<Mutex<HashMap<usize, bool>>> = OnceLock::new();
+    DUBEOLSIK_MODE_STORE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 #[derive(Debug, Clone)]
@@ -64,6 +70,40 @@ impl KoreanEngine {
         !self.raw_romaja.is_empty()
     }
 
+    /// 切換韓語標準二套式鍵盤 (KS X 5002 / 두벌식) 與羅馬拼音 (RR) 模式（零結構體 ABI 變動）
+    pub fn set_dubeolsik_mode(&mut self, enabled: bool) {
+        if self.is_dubeolsik_mode() != enabled {
+            self.reset();
+        }
+        let eng_id = self as *const Self as usize;
+        if let Ok(mut guard) = korean_dubeolsik_mode_store().lock() {
+            if !guard.contains_key(&eng_id) && guard.len() >= KOREAN_PREFS_MAX_ENGINES {
+                if let Some(&evict) = guard.keys().next() {
+                    guard.remove(&evict);
+                }
+            }
+            guard.insert(eng_id, enabled);
+        }
+    }
+
+    /// 是否目前處於韓語標準二套式鍵盤模式（預設 `false`，維持 RR 向下相容）
+    pub fn is_dubeolsik_mode(&self) -> bool {
+        let eng_id = self as *const Self as usize;
+        korean_dubeolsik_mode_store()
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&eng_id).copied())
+            .unwrap_or(false)
+    }
+
+    fn active_pref_key(&self) -> String {
+        if self.is_dubeolsik_mode() {
+            dubeolsik::compose_dubeolsik(&self.raw_romaja)
+        } else {
+            self.raw_romaja.clone()
+        }
+    }
+
     /// 零基礎韓文學習者英語意念橋接：當輸入常用英文單字或縮寫（如 tks / thanks / hello / sorry / please）時，直接提供對應韓文常用詞句
     pub fn lookup_english_learner_bridge(raw_lower: &str) -> &'static [&'static str] {
         match raw_lower {
@@ -97,13 +137,16 @@ impl KoreanEngine {
         }
     }
 
-    /// 取得當前組字預覽字串（Preview 模式，搭配常用詞表與英語學習者橋接）
+    /// 取得當前組字預覽字串（Preview 模式，支援二套式鍵盤或 RR 羅馬拼音與英語學習者橋接）
     pub fn make_preedit(&self) -> String {
         if self.raw_romaja.is_empty() {
             return String::new();
         }
         if self.is_english_forced {
             return self.raw_romaja.clone();
+        }
+        if self.is_dubeolsik_mode() {
+            return dubeolsik::compose_dubeolsik(&self.raw_romaja);
         }
         let lower = self.raw_romaja.to_ascii_lowercase();
         if let Some(&bridged) = Self::lookup_english_learner_bridge(&lower).first() {
@@ -235,13 +278,46 @@ impl KoreanEngine {
         cands
     }
 
-    /// 查詢 `↓` 候選清單：N-best 結果去重，最多 9 筆
+    /// 查詢 `↓` 候選清單：N-best / 二套式結果與漢字詞對照，最多 9 筆
     pub fn lookup_down_candidates(&self) -> Vec<String> {
         if self.raw_romaja.is_empty() {
             return Vec::new();
         }
         if self.is_english_forced {
             return vec![self.raw_romaja.clone()];
+        }
+        if self.is_dubeolsik_mode() {
+            let hangul = dubeolsik::compose_dubeolsik(&self.raw_romaja);
+            let mut cands = Vec::new();
+            if !hangul.is_empty() {
+                cands.push(hangul.clone());
+                let mut insert_at = 1;
+                for &hanja_surf in crate::korean::hanja::lookup_hanja(&hangul) {
+                    let hanja_str = hanja_surf.to_string();
+                    if !cands.contains(&hanja_str) {
+                        cands.insert(insert_at.min(cands.len()), hanja_str);
+                        insert_at += 1;
+                    }
+                }
+            }
+            if cands.len() < 9 && !cands.contains(&self.raw_romaja) {
+                cands.push(self.raw_romaja.clone());
+            }
+            if let Some(pref) = self.preferred_choice(&hangul) {
+                if let Some(pos) = cands.iter().position(|c| c == &pref) {
+                    if crate::korean::hanja::is_hanja_str(&pref) {
+                        if cands.len() >= 2 && pos != 1 {
+                            let chosen = cands.remove(pos);
+                            cands.insert(1, chosen);
+                        }
+                    } else if pos != 0 {
+                        let chosen = cands.remove(pos);
+                        cands.insert(0, chosen);
+                    }
+                }
+            }
+            cands.truncate(9);
+            return cands;
         }
         self.lookup_down_candidates_for_romaja(&self.raw_romaja)
     }
@@ -373,6 +449,10 @@ impl KoreanEngine {
         if self.raw_romaja.is_empty() || self.is_english_forced {
             return Vec::new();
         }
+        if self.is_dubeolsik_mode() {
+            let hangul = dubeolsik::compose_dubeolsik(&self.raw_romaja);
+            return self.lookup_up_candidates_for_surface(&hangul);
+        }
         self.lookup_up_candidates_for_romaja(&self.raw_romaja)
     }
 
@@ -389,11 +469,15 @@ impl KoreanEngine {
             .get(self.candidate_idx)
             .cloned()
             .unwrap_or_else(|| {
-                romaja_to_hangul_with_lexicon(
-                    &self.raw_romaja,
-                    ParseMode::Finalize,
-                    Some(&self.lexicon),
-                )
+                if self.is_dubeolsik_mode() {
+                    dubeolsik::compose_dubeolsik(&self.raw_romaja)
+                } else {
+                    romaja_to_hangul_with_lexicon(
+                        &self.raw_romaja,
+                        ParseMode::Finalize,
+                        Some(&self.lexicon),
+                    )
+                }
             })
     }
 
@@ -424,6 +508,44 @@ impl KoreanEngine {
                 active_candidate: String::new(),
                 candidate_idx: 0,
                 cursor_pos: 0,
+                q_press_count: 0,
+                committed_chunk: String::new(),
+            };
+        }
+        if self.is_dubeolsik_mode() {
+            self.raw_romaja = dubeolsik::pop_last_syllable_keys(&self.raw_romaja);
+            if self.raw_romaja.is_empty() {
+                self.reset();
+                return EngineResponse {
+                    action: "reset".to_string(),
+                    mode: "korean".to_string(),
+                    preedit: String::new(),
+                    composed: String::new(),
+                    candidates: Vec::new(),
+                    active_candidate: String::new(),
+                    candidate_idx: 0,
+                    cursor_pos: 0,
+                    q_press_count: 0,
+                    committed_chunk: String::new(),
+                };
+            }
+            self.update_candidates();
+            let preedit = self.make_preedit();
+            let active = self
+                .candidates
+                .first()
+                .cloned()
+                .unwrap_or_else(|| preedit.clone());
+            let cur_len = preedit.chars().count();
+            return EngineResponse {
+                action: "compose".to_string(),
+                mode: "korean".to_string(),
+                preedit: preedit.clone(),
+                composed: preedit,
+                candidates: self.candidates.clone(),
+                active_candidate: active,
+                candidate_idx: 0,
+                cursor_pos: cur_len,
                 q_press_count: 0,
                 committed_chunk: String::new(),
             };
@@ -617,7 +739,8 @@ impl KoreanEngine {
                 }
                 let commit_text = self.finalized_commit_text();
                 if self.candidate_idx > 0 {
-                    self.record_user_choice(&self.raw_romaja, &commit_text);
+                    let pref_key = self.active_pref_key();
+                    self.record_user_choice(&pref_key, &commit_text);
                 }
                 self.reset();
                 EngineResponse {
@@ -653,7 +776,8 @@ impl KoreanEngine {
                 }
                 let commit_text = self.finalized_commit_text();
                 if self.candidate_idx > 0 {
-                    self.record_user_choice(&self.raw_romaja, &commit_text);
+                    let pref_key = self.active_pref_key();
+                    self.record_user_choice(&pref_key, &commit_text);
                 }
                 self.reset();
                 EngineResponse {
@@ -700,7 +824,8 @@ impl KoreanEngine {
                         committed_chunk: String::new(),
                     };
                 }
-                self.is_english_forced = self.raw_romaja.chars().any(|c| c.is_ascii_uppercase());
+                self.is_english_forced =
+                    !self.is_dubeolsik_mode() && self.raw_romaja.chars().any(|c| c.is_ascii_uppercase());
                 self.update_candidates();
                 let preedit = self.make_preedit();
                 let active = self
@@ -743,7 +868,8 @@ impl KoreanEngine {
                 let pick_idx = page_base + idx;
                 if pick_idx < self.candidates.len() {
                     let commit_text = self.candidates[pick_idx].clone();
-                    self.record_user_choice(&self.raw_romaja, &commit_text);
+                    let pref_key = self.active_pref_key();
+                    self.record_user_choice(&pref_key, &commit_text);
                     self.reset();
                     EngineResponse {
                         action: "commit".to_string(),
@@ -779,8 +905,8 @@ impl KoreanEngine {
                     }
                 }
             }
-            c if c.is_ascii_alphabetic() || c == '-' => {
-                if c.is_ascii_uppercase() {
+            c if c.is_ascii_alphabetic() || (c == '-' && !self.is_dubeolsik_mode()) => {
+                if c.is_ascii_uppercase() && !self.is_dubeolsik_mode() {
                     self.is_english_forced = true;
                 }
                 self.raw_romaja.push(c);
@@ -825,7 +951,8 @@ impl KoreanEngine {
                     }
                     let base = self.finalized_commit_text();
                     if self.candidate_idx > 0 {
-                        self.record_user_choice(&self.raw_romaja, &base);
+                        let pref_key = self.active_pref_key();
+                        self.record_user_choice(&pref_key, &base);
                     }
                     self.reset();
                     EngineResponse {
@@ -1492,5 +1619,53 @@ mod tests {
         // 空白鍵不切換時，預設送出仍為標準諺文
         let space_resp = eng.process_key(' ');
         assert_eq!(space_resp.committed_chunk, "수도 ");
+    }
+
+    #[test]
+    fn test_korean_dubeolsik_mode_hanja_and_learning() {
+        let mut eng = KoreanEngine::new();
+        eng.set_dubeolsik_mode(true);
+        assert!(eng.is_dubeolsik_mode());
+
+        // 1. 基本組字 + Shift 緊音不誤判英文 + 漢字詞候選
+        for ch in "tneh".chars() {
+            eng.process_key(ch);
+        }
+        assert_eq!(eng.make_preedit(), "수도");
+        assert_eq!(eng.candidates[0], "수도");
+        assert!(eng.candidates.contains(&"首都".to_string()));
+        assert!(eng.candidates.contains(&"水道".to_string()));
+
+        // 選取 "水道" 觸發學習記憶
+        let su_idx = eng.candidates.iter().position(|c| c == "水道").unwrap();
+        let picked = eng.process_key(char::from_digit((su_idx + 1) as u32, 10).unwrap());
+        assert_eq!(picked.committed_chunk, "水道");
+
+        for ch in "tneh".chars() {
+            eng.process_key(ch);
+        }
+        assert_eq!(eng.candidates[0], "수도");
+        assert_eq!(eng.candidates[1], "水道");
+        let space_resp = eng.process_key(' ');
+        assert_eq!(space_resp.committed_chunk, "수도 ");
+
+        // 2. Shift 緊音 'Qkd' -> "빵" + BackSpace 不誤觸英文直通
+        for ch in "Qkd".chars() {
+            eng.process_key(ch);
+        }
+        assert_eq!(eng.make_preedit(), "빵");
+        assert!(!eng.is_english_forced);
+        let back = eng.process_key('\x08');
+        assert_eq!(back.preedit, "빠");
+        assert!(!eng.is_english_forced);
+        eng.reset();
+
+        // 3. Shift+BackSpace 整音節退字
+        for ch in "gksrmf".chars() {
+            eng.process_key(ch);
+        }
+        assert_eq!(eng.make_preedit(), "한글");
+        let pop = eng.process_key_str("Shift+BackSpace");
+        assert_eq!(pop.preedit, "한");
     }
 }
