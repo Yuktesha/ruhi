@@ -441,11 +441,13 @@ Windows 桌機版多用於文書處理與日常大量英文混打，若預設同
 
 ---
 
-## 附錄：Linux（Fcitx5）與 macOS（12.0+ Universal）跨平台預覽安裝摘要
+## 附錄：Linux（Fcitx5）與 macOS（12.0+ Universal）原始碼自建參考（正式安裝版排程於 `v2.0`）
+
+> **`v1.0.0` 發行範圍說明**：如喜 `v1.0.0` 官方正式安裝版專注提供 **Windows 10/11 安裝版／可攜版** 與 **Android APK 安裝版** 暨完整開源原始碼；**macOS、iOS 與 Linux 正式安裝版預計於 `v2.0` 推出**。儲存庫內亦同步保留 Linux 與 macOS 原生實作原始碼，供進階使用者自行編譯測試：
 
 1. **Linux（Fcitx5 `5.1+` · `x86_64`）**：
-   - 可直接從 GitHub Actions `ruhi-linux-x86_64` 產物下載 `fcitx5-ruhi_<ver>_amd64.deb`（Debian / Ubuntu 以 `sudo apt install ./fcitx5-ruhi_*.deb` 安裝）或解壓 `RuhI_v<ver>_Linux_x86_64.tar.gz` 後執行 `./install.sh --user`（或 `--system`），系統隨附 `lexicon_core.bin` 與 `longkan.bin`。
-   - Arch Linux 使用者可參閱 [`ruhi-linux/packaging/PKGBUILD`](../ruhi-linux/packaging/PKGBUILD)，細節架構與 `ruhi_reranker` 側車說明詳見 [`RUHI_LINUX_FCITX5_ARCHITECTURE.md`](RUHI_LINUX_FCITX5_ARCHITECTURE.md)。
+   - 進階使用者可從 GitHub Actions `ruhi-linux-x86_64` 取得自建產物（`fcitx5-ruhi_<ver>_amd64.deb` 或 `RuhI_v<ver>_Linux_x86_64.tar.gz`，隨附 `lexicon_core.bin` 與 `longkan.bin`），或執行 `./install.sh --user` 安裝體驗。
+   - Arch Linux `PKGBUILD` 與側車架構請參閱 [`ruhi-linux/packaging/PKGBUILD`](../ruhi-linux/packaging/PKGBUILD) 與 [`RUHI_LINUX_FCITX5_ARCHITECTURE.md`](RUHI_LINUX_FCITX5_ARCHITECTURE.md)。
 2. **macOS（`12.0 Monterey+` Universal Binary：`arm64` + `x86_64`）**：
-   - 可從 GitHub Actions `ruhi-macos-universal` 產物下載 `RuhI_v<ver>_macOS_universal.pkg`（或 `.zip`），將 `RuhI.app` 安裝至 `/Library/Input Methods/`（或使用者目錄 `~/Library/Input Methods/`），重新登入後於「系統偏好設定 ➔ 鍵盤 ➔ 輸入法」加入「如喜輸入法」。
+   - 進階使用者可從 GitHub Actions `ruhi-macos-universal` 取得自建產物 `RuhI_v<ver>_macOS_universal.pkg`（或 `.zip`），將 `RuhI.app` 安裝至 `/Library/Input Methods/` 或 `~/Library/Input Methods/` 後於系統鍵盤設定加入。
    - 本機或 CI 封裝細節請參閱 [`scripts/build_macos.sh`](../scripts/build_macos.sh) 與 [`RUHI_MACOS_IMK_ARCHITECTURE.md`](RUHI_MACOS_IMK_ARCHITECTURE.md)。

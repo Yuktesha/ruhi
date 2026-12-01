@@ -85,8 +85,8 @@
 
 ---
 
-## 五、後續演進方向（`v1.0.0` 正式版暨後續迭代）
+## 五、後續演進方向（`v1.0.0` 正式版暨 `v2.0` 長期規劃）
 
-1. **`v1.0.0` 正式版發布準備（目標 `2026-12-03`）與跨平台同步**：完成 Linux `fcitx5-ruhi` 與 macOS `RuhI.app` 預發佈實機驗證，並推進桌機（Windows／Linux／macOS）與 Android 間之 `user_dict.tsv`、`variant_prefs.json` 與 `user_western_prefs.json` 加密／匿名化匯出匯入。
-2. **社群擴充套件生態系（P2-4）**：基於 [`extensions.rs`](../ruhi-core/src/extensions.rs) 與 `vi-telex` / `fr-azerty` / `shape-demo` 範本，持續擴展台語白話字／客語羅馬字與更多專業字形碼套件。
-3. **跨句長窗語料與神經模型迭代（`C8+`）**：在維持 `35 ms` 側車延遲上限與不退步閘門之前提下，評估更長跨句脈絡視窗與高技術文件比例語料對 `tech_doc` 及長句命中率之進一步增益。
+1. **`v1.0.0` 正式版發布策略（目標 `2026-12-03` 定案）**：官方安裝版聚焦 **Windows 10/11 安裝包／可攜版 ＋ Android ARM64 APK 安裝包 ＋ 全專案完整開源原始碼**；封版前完成單次 `test.tsv`／`typing_tw.tsv` 盲測終檢與雙平台正式打包。
+2. **`v2.0` 跨平台擴展（macOS、iOS 與 Linux 正式安裝版）**：既有 [`ruhi-linux/`](../ruhi-linux/)、[`ruhi-macos/`](../ruhi-macos/)、[`ruhi-session/`](../ruhi-session/) 與建置腳本完整保留於原始碼供實驗參考，正式桌面／行動雙系統安裝版與跨裝置詞庫加密同步統一於 `v2.0` 推出。
+3. **社群擴充套件生態系（P2-4）與下一代模型（`C8+`）**：基於 [`extensions.rs`](../ruhi-core/src/extensions.rs) 持續擴展台語白話字／客語羅馬字等擴充套件；在維持 `35 ms` 側車延遲上限與不退步閘門之前提下，評估更長跨句脈絡與高技術文件比例語料。
