@@ -18,9 +18,16 @@ on:
       - "scripts/package_linux.sh"
       - ".github/workflows/linux-build.yml"
   workflow_dispatch:
+    inputs:
+      version:
+        description: "選填發布版本號（預設自 PKGBUILD / ruhi-core 讀取）"
+        required: false
+        default: ""
+        type: string
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target-linux
 
 jobs:
   linux-build-and-test:
@@ -39,7 +46,8 @@ jobs:
             nlohmann-json3-dev \
             cmake \
             extra-cmake-modules \
-            pkg-config
+            pkg-config \
+            patchelf
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -65,7 +73,7 @@ jobs:
         run: |
           cmake -B build-linux -S ruhi-linux \
             -DCMAKE_BUILD_TYPE=Release \
-            -DRUHI_SESSION_LIB_DIR="${{ github.workspace }}/ruhi-session/target/release"
+            -DRUHI_SESSION_LIB_DIR="${{ github.workspace }}/target-linux/release"
           cmake --build build-linux --parallel
 
       - name: Run ruhi-linux CTest C-ABI integration tests
@@ -76,3 +84,33 @@ jobs:
       - name: Verify Fcitx5 addon factory symbol export
         run: |
           nm -D build-linux/ruhi.so | grep -F "fcitx_addon_factory_instance"
+
+      - name: Build binary lexicon artifacts and package Linux archives (.tar.gz + .deb)
+        run: |
+          if [ -f ruhi_lexicon/data/longkan.tsv ]; then
+            cargo run --release --manifest-path ruhi-core/Cargo.toml --bin ruhi_lkbin -- \
+              ruhi_lexicon/data/longkan.tsv ruhi_lexicon/data/longkan.bin
+          fi
+          if [ -f ruhi_lexicon/data/lexicon_core.tsv ]; then
+            cargo run --release --manifest-path ruhi-core/Cargo.toml --bin ruhi_lexbin -- \
+              ruhi_lexicon/data/lexicon_core.tsv ruhi_lexicon/data/lexicon_core.bin
+          fi
+          VERSION="${{ inputs.version }}"
+          if [ -z "$VERSION" ] && [ -f ruhi-linux/packaging/PKGBUILD ]; then
+            VERSION="$(sed -nE 's/^pkgver=([^\r\n]+).*/\1/p' ruhi-linux/packaging/PKGBUILD | head -n1)"
+          fi
+          if [ -z "$VERSION" ]; then
+            VERSION="$(sed -nE 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' ruhi-core/Cargo.toml | head -n1)"
+          fi
+          chmod +x scripts/package_linux.sh
+          RUHI_LINUX_BUILD_DIR="${{ github.workspace }}/build-linux" \
+            ./scripts/package_linux.sh --skip-build --version "$VERSION"
+
+      - name: Upload Linux build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ruhi-linux-x86_64
+          path: |
+            dist/RuhI_v*_Linux_x86_64.tar.gz*
+            dist/fcitx5-ruhi_*_amd64.deb*
+          if-no-files-found: error
