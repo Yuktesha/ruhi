@@ -71,7 +71,7 @@ pub const ALL_MODES: &[ModeDescriptor] = &[
         id: "korean",
         display_name: "韓文漢字",
         short_badge: "韓",
-        aliases: &["korean", "ko", "hangul", "romaja", "korean_2set", "dubeolsik", "2set"],
+        aliases: &["korean", "ko", "hangul", "romaja", "korean_rr", "korean_2set", "dubeolsik", "2set", "ko_2set"],
     },
     ModeDescriptor {
         id: "english",
@@ -3701,7 +3701,7 @@ impl RuhiEngine {
         let next_norm = Self::normalize_keyboard_mode(mode);
         if matches!(raw_low.as_str(), "korean_2set" | "dubeolsik" | "2set" | "ko_2set") {
             self.korean.set_dubeolsik_mode(true);
-        } else if matches!(raw_low.as_str(), "korean" | "ko" | "hangul" | "romaja" | "korean_rr") {
+        } else if matches!(raw_low.as_str(), "korean_rr" | "romaja") {
             self.korean.set_dubeolsik_mode(false);
         }
         if !cur_norm.is_empty() && !next_norm.is_empty() && cur_norm != next_norm {
@@ -26980,8 +26980,13 @@ mod tests {
         let r_commit = engine.process_key('\n');
         assert_eq!(r_commit.committed_chunk, "한국");
 
-        // 切回預設 RR 韓語模式
+        // 切換其他模式再以通用 "korean" 切回時，應保留既有兩式狀態（不因輪替模式被重置）
+        engine.set_keyboard_mode("hsu");
         engine.set_keyboard_mode("korean");
+        assert!(engine.korean.is_dubeolsik_mode());
+
+        // 僅顯式切回羅馬拼音別名時才復位為 RR 韓語模式
+        engine.set_keyboard_mode("korean_rr");
         assert!(!engine.korean.is_dubeolsik_mode());
         for ch in "hanguk".chars() {
             engine.process_key(ch);

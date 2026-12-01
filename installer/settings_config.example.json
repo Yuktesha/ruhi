@@ -35,6 +35,7 @@
     "punctuation_commit_mode": "C",
     "q_cycle_max": 3,
     "enable_array30_coach": false,
+    "korean_layout": "romaja",
     "last_keyboard_mode": "english",
     "western_languages": [
       "en"

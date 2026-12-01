@@ -2029,17 +2029,51 @@ impl RuhiStudioApp {
                 self.render_spectrum_method_node(
                     ui,
                     Some("korean"),
-                    "韓文羅馬拼音輸入（Korean Revised Romanization · 韓）",
-                    "CJK ▸ K (Koreanic) ▸ 羅馬字諺文音節合成",
-                    "專為跨語種使用者設計之文化觀光部標準韓文羅馬拼音組字引擎，自動將聲母 (Choseong)、中聲 (Jungseong)、終聲 (Jongseong) 合成為韓文諺文音節。",
+                    "韓文輸入法（Korean · 羅馬拼音 RR ／ 標準兩式 KS X 5002）",
+                    "CJK ▸ K (Koreanic) ▸ 諺文音節合成與漢字詞轉換",
+                    "同時支援文化觀光部標準羅馬拼音（Revised Romanization）與韓國國家標準 KS X 5002 兩式直打（Dubeolsik），支援連音重組、↓ 漢字詞選取與階段選字記憶。",
                 );
+                ui.add_space(4.0);
+                ui.group(|ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(
+                        egui::RichText::new("↳ 韓文鍵盤配置（Korean Layout）：")
+                            .size(13.0 * scale)
+                            .strong(),
+                    );
+                    ui.add_space(4.0);
+                    let mut kr_changed = false;
+                    if ui
+                        .radio_value(
+                            &mut self.settings.keyboard.korean_layout,
+                            "romaja".to_string(),
+                            "文化觀光部羅馬拼音（Revised Romanization，預設：如 hanguk ➔ 한국，↓ 選漢字詞）",
+                        )
+                        .changed()
+                    {
+                        kr_changed = true;
+                    }
+                    if ui
+                        .radio_value(
+                            &mut self.settings.keyboard.korean_layout,
+                            "dubeolsik".to_string(),
+                            "韓國國家標準兩式直打（KS X 5002 Dubeolsik / 2-Set：如 gksrnr ➔ 한국，Shift 緊音，↓ 選漢字詞）",
+                        )
+                        .changed()
+                    {
+                        kr_changed = true;
+                    }
+                    if kr_changed {
+                        self.auto_save_settings_quiet();
+                    }
+                });
                 ui.add_space(6.0);
                 self.render_spectrum_method_node(
                     ui,
                     None,
-                    "日文 JIS 假名直打 ／ 韓文兩벌式標準鍵盤 (JIS Kana / Dubeolsik 2-Set)",
-                    "CJK ▸ JK ▸ 實體鍵位直打預留槽",
-                    "預留日文 JIS 48 假名鍵位與韓國國家標準 KS X 5002 兩벌式 (Dubeolsik) 實體鍵位直打映射槽位。",
+                    "日文 JIS 假名直打 (JIS Kana Direct)",
+                    "CJK ▸ J ▸ 實體鍵位直打預留槽",
+                    "預留日文 JIS 48 假名實體鍵位直打映射槽位。",
                 );
             });
 

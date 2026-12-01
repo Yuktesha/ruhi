@@ -423,6 +423,24 @@ static CURRENT_DLL_INSTANCES: Mutex<Option<std::collections::HashSet<usize>>> = 
 static INSTANCE_LEX_MTIMES: Mutex<Option<std::collections::HashMap<usize, std::time::SystemTime>>> = Mutex::new(None);
 static TAB_RANGE_POPUP_INSTANCES: std::sync::OnceLock<Mutex<std::collections::HashSet<usize>>> =
     std::sync::OnceLock::new();
+static KOREAN_LAYOUT_DUBEOLSIK: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+static TEST_KR_LAYOUT_MUTEX: Mutex<()> = Mutex::new(());
+
+fn sync_korean_layout_from_raw(raw: &serde_json::Value) {
+    let is_kr_dubeolsik = raw
+        .get("korean_layout")
+        .and_then(|v| v.as_str())
+        .map(|s| {
+            matches!(
+                s.trim().to_ascii_lowercase().as_str(),
+                "dubeolsik" | "korean_2set" | "2set" | "ko_2set"
+            )
+        })
+        .unwrap_or(false);
+    KOREAN_LAYOUT_DUBEOLSIK.store(is_kr_dubeolsik, std::sync::atomic::Ordering::Relaxed);
+}
 
 pub(crate) fn set_tab_range_popup_active(inst_key: usize, active: bool) {
     let set_mtx = TAB_RANGE_POPUP_INSTANCES
@@ -708,6 +726,8 @@ fn cleanup_instance_side_tables(inst_key: usize, comp_key: usize) {
 fn apply_config_to_engine(eng: &mut RuhiEngine, cfg: &RuhiConfig) {
     eng.keyboard_mode = cfg.keyboard_mode.clone();
     eng.last_keyboard_mode = cfg.last_keyboard_mode.clone();
+    eng.korean
+        .set_dubeolsik_mode(KOREAN_LAYOUT_DUBEOLSIK.load(std::sync::atomic::Ordering::Relaxed));
     eng.set_enabled_keyboard_modes(cfg.enabled_keyboard_modes.clone());
     eng.set_western_languages(&cfg.western_languages);
     eng.backtick_inline_mode = cfg.backtick_inline_mode.clone();
@@ -1310,6 +1330,8 @@ fn resolve_sidecar_paths(paths: &RuhiPaths) -> (Option<std::path::PathBuf>, Opti
 }
 
 pub fn load_ruhi_config(paths: &RuhiPaths) -> RuhiConfig {
+    #[cfg(test)]
+    let _kr_layout_guard = TEST_KR_LAYOUT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
     let now = std::time::Instant::now();
     if let Ok(lock) = LAST_CONFIG_CHECK.lock() {
         if let Some((last_instant, _, ref cached_cfg)) = *lock {
@@ -1339,6 +1361,7 @@ pub fn load_ruhi_config(paths: &RuhiPaths) -> RuhiConfig {
                         &cfg.variant_preset,
                     );
                     if let Ok(raw) = serde_json::from_str::<serde_json::Value>(&content) {
+                        sync_korean_layout_from_raw(&raw);
                         let env_default =
                             ruhi::router::neural_reranker::NeuralRerankerConfig::default();
                         let enabled = raw
@@ -5178,6 +5201,11 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                     let is_jp_romaji_key = is_jp && matches!(ch, '-' | '\'');
                     let is_kr = matches!(engine.keyboard_mode.as_str(), "korean" | "ko" | "hangul" | "romaja");
                     let is_kr_romaja_key = is_kr && engine.korean.has_buffer() && ch == '-';
+                    let is_cj = matches!(engine.keyboard_mode.as_str(), "cangjie" | "cj");
+                    let is_cj_key = is_cj
+                        && engine.cangjie.has_buffer()
+                        && !engine.cangjie.is_english_forced
+                        && matches!(ch, '*' | '?');
                     let is_ar30 = matches!(engine.keyboard_mode.as_str(), "array30" | "ar30");
                     let is_ar30_key = is_ar30 && (matches!(ch, ',' | '.' | ';' | '/') || (engine.array30.has_buffer() && matches!(ch, '?' | '*' | '_' | '-')));
                     let is_fc = matches!(engine.keyboard_mode.as_str(), "four_corner" | "4corner" | "fc");
@@ -5213,7 +5241,8 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                             .unwrap_or(false)
                         && matches!(ch, '.' | '%' | '+' | '*' | '=' | ':');
                     let bs_pending = engine.is_backslash_escape_pending();
-                    let punct = !is_ar30_key
+                    let punct = !is_cj_key
+                        && !is_ar30_key
                         && !is_fc_key
                         && !is_lk_key
                         && !is_standard_bpm_punct
@@ -9599,6 +9628,13 @@ impl RuhiTextService_Impl {
                 .lock()
                 .map(|c| *c != new_cfg)
                 .unwrap_or(false);
+            let kr_dubeolsik_desired =
+                KOREAN_LAYOUT_DUBEOLSIK.load(std::sync::atomic::Ordering::Relaxed);
+            let needs_kr_layout_sync = self
+                .engine
+                .lock()
+                .map(|e| e.korean.is_dubeolsik_mode() != kr_dubeolsik_desired)
+                .unwrap_or(false);
             if needs_instance_sync {
                 if let Ok(mut eng) = self.engine.lock() {
                     apply_config_to_engine(&mut eng, &new_cfg);
@@ -9612,6 +9648,10 @@ impl RuhiTextService_Impl {
                     *cfg_guard = new_cfg;
                 }
                 notify_langbar_mode_update();
+            } else if needs_kr_layout_sync {
+                if let Ok(mut eng) = self.engine.lock() {
+                    eng.korean.set_dubeolsik_mode(kr_dubeolsik_desired);
+                }
             }
         }
     }
@@ -11925,5 +11965,33 @@ mod tests {
             "TSF 倉頡形碼 2 碼不得展開注音頭碼詞，實際：{:?}",
             cands_cj
         );
+    }
+
+    #[test]
+    fn test_tsf_korean_dubeolsik_layout_sync_and_abi_preservation() {
+        let _kr_layout_guard = TEST_KR_LAYOUT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = KOREAN_LAYOUT_DUBEOLSIK.load(std::sync::atomic::Ordering::Relaxed);
+        let raw_2set: serde_json::Value = serde_json::json!({ "korean_layout": "dubeolsik" });
+        sync_korean_layout_from_raw(&raw_2set);
+        let mut eng = RuhiEngine::new();
+        let cfg = RuhiConfig::default();
+        apply_config_to_engine(&mut eng, &cfg);
+        assert!(eng.korean.is_dubeolsik_mode());
+
+        // 切換至 hsu 再以通用 korean 切回時，不應洗掉兩式狀態
+        eng.set_keyboard_mode("hsu");
+        eng.set_keyboard_mode("korean");
+        assert!(eng.korean.is_dubeolsik_mode());
+        for ch in "gksrnr".chars() {
+            eng.process_key(ch);
+        }
+        assert_eq!(eng.korean.make_preedit(), "한국");
+
+        let raw_rr: serde_json::Value = serde_json::json!({ "korean_layout": "romaja" });
+        sync_korean_layout_from_raw(&raw_rr);
+        apply_config_to_engine(&mut eng, &cfg);
+        assert!(!eng.korean.is_dubeolsik_mode());
+
+        KOREAN_LAYOUT_DUBEOLSIK.store(prev, std::sync::atomic::Ordering::Relaxed);
     }
 }

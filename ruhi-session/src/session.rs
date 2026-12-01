@@ -49,6 +49,17 @@ fn default_variant_preset() -> String {
     "general".to_string()
 }
 
+fn default_korean_layout() -> String {
+    "romaja".to_string()
+}
+
+fn is_korean_dubeolsik_layout(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "dubeolsik" | "korean_2set" | "2set" | "ko_2set"
+    )
+}
+
 fn default_classical_mode() -> String {
     "auto".to_string()
 }
@@ -123,6 +134,8 @@ pub struct RuhiSessionConfig {
     pub backtick_inline_mode: String,
     #[serde(default)]
     pub mount_extensions: bool,
+    #[serde(default = "default_korean_layout")]
+    pub korean_layout: String,
     #[serde(default)]
     pub enable_neural_reranker: bool,
     #[serde(default = "default_neural_lambda")]
@@ -157,6 +170,7 @@ impl Default for RuhiSessionConfig {
             enabled_keyboard_modes: Vec::new(),
             backtick_inline_mode: default_backtick_inline_mode(),
             mount_extensions: false,
+            korean_layout: default_korean_layout(),
             enable_neural_reranker: false,
             neural_reranker_lambda: default_neural_lambda(),
             neural_reranker_timeout_ms: default_neural_timeout_ms(),
@@ -203,6 +217,7 @@ pub struct RuhiSession {
     bound_runtime_engine_key: usize,
     mounted_extensions_key: usize,
     neural_reranker_configured: bool,
+    korean_dubeolsik_enabled: bool,
 }
 
 pub type AndroidEngineSession = RuhiSession;
@@ -251,6 +266,11 @@ impl RuhiSession {
                 Self::bind_user_paths_to_dir(&mut self.engine, &p);
             }
             self.bound_runtime_engine_key = key;
+        }
+        if self.engine.korean.is_dubeolsik_mode() != self.korean_dubeolsik_enabled {
+            self.engine
+                .korean
+                .set_dubeolsik_mode(self.korean_dubeolsik_enabled);
         }
         self.ensure_extensions_mounted();
     }
@@ -342,6 +362,7 @@ impl RuhiSession {
 
         let punct_mode = normalize_punct_mode(&config.punctuation_commit_mode);
         let mount_extensions = config.mount_extensions;
+        let korean_dubeolsik_enabled = is_korean_dubeolsik_layout(&config.korean_layout);
         let mut session = Self {
             engine,
             data_dir: data_dir.to_string(),
@@ -355,6 +376,7 @@ impl RuhiSession {
             bound_runtime_engine_key: 0,
             mounted_extensions_key: 0,
             neural_reranker_configured: false,
+            korean_dubeolsik_enabled,
         };
         session.apply_config_internal(config, false);
 
@@ -422,6 +444,10 @@ impl RuhiSession {
         self.engine.set_classical_mode(
             ruhi::router::ClassicalRegisterMode::from_config_str(&config.classical_mode),
         );
+        self.korean_dubeolsik_enabled = is_korean_dubeolsik_layout(&config.korean_layout);
+        self.engine
+            .korean
+            .set_dubeolsik_mode(self.korean_dubeolsik_enabled);
 
         if config.enable_neural_reranker {
             ruhi::router::neural_reranker::set_runtime_config(
@@ -877,6 +903,14 @@ impl RuhiSession {
 
     pub fn set_keyboard_mode(&mut self, mode: &str) -> RuhiSessionSnapshot {
         self.ensure_runtime_bindings();
+        let raw_low = mode.trim().to_ascii_lowercase();
+        if matches!(raw_low.as_str(), "korean_2set" | "dubeolsik" | "2set" | "ko_2set") {
+            self.korean_dubeolsik_enabled = true;
+            self.engine.korean.set_dubeolsik_mode(true);
+        } else if matches!(raw_low.as_str(), "korean_rr" | "romaja") {
+            self.korean_dubeolsik_enabled = false;
+            self.engine.korean.set_dubeolsik_mode(false);
+        }
         let target = RuhiEngine::normalize_keyboard_mode(mode);
         let cur_norm = RuhiEngine::normalize_keyboard_mode(&self.engine.keyboard_mode);
         if self.has_explicit_enabled_modes {
@@ -2044,5 +2078,46 @@ pub(crate) mod tests {
             // 還原全域 sidecar 路徑狀態，避免干擾後續測試
             ruhi::router::neural_reranker::set_sidecar_paths(None, None);
         }
+    }
+
+    #[test]
+    fn test_korean_dubeolsik_layout_config_and_mode_switch() {
+        let _guard = lock_test_runtime();
+        let Some(data_dir) = repo_data_dir() else {
+            return;
+        };
+        let mut cfg = RuhiSessionConfig::default();
+        cfg.initial_keyboard_mode = "korean".to_string();
+        cfg.enabled_keyboard_modes = vec!["hsu".to_string(), "korean".to_string()];
+        cfg.korean_layout = "dubeolsik".to_string();
+
+        let mut sess = RuhiSession::new(&data_dir, cfg);
+        let tmp_dir = new_temp_user_dir("kr_2set");
+        isolate_session_user_dir(&mut sess, &tmp_dir);
+
+        let mut snap = type_chars(&mut sess, "gksrnr");
+        assert!(sess.engine.korean.is_dubeolsik_mode());
+        assert_eq!(snap.preedit, "한국");
+        assert!(sess.engine.korean.candidates.contains(&"韓國".to_string()));
+        let down_snap = sess.process_key_str("Down");
+        assert!(down_snap.candidates.contains(&"韓國".to_string()));
+        let _ = sess.process_key_str("Escape");
+        snap = sess.process_key_str("Return");
+        assert_eq!(snap.composed, "");
+        assert_eq!(snap.committed_chunk, "한국");
+
+        // 切換至 hsu 再切回通用 korean 後，兩式旗標應保留
+        sess.set_keyboard_mode("hsu");
+        sess.set_keyboard_mode("korean");
+        assert!(sess.engine.korean.is_dubeolsik_mode());
+
+        // 若透過 apply_config 切換回 romaja，應回復羅馬字組字
+        let mut rr_cfg = RuhiSessionConfig::default();
+        rr_cfg.korean_layout = "romaja".to_string();
+        sess.apply_config(rr_cfg);
+        assert!(!sess.engine.korean.is_dubeolsik_mode());
+
+        drop(sess);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

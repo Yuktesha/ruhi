@@ -24,6 +24,7 @@
   "gemini_model": "gemini-2.5-flash",
   "input_display_mode": "smart_auto",
   "keyboard_mode": "hsu",
+  "korean_layout": "romaja",
   "last_keyboard_mode": "english",
   "last_tailcat_sync_timestamp": 0,
   "last_upload_timestamp": 0,

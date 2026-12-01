@@ -124,6 +124,8 @@ pub struct KeyboardSettings {
     pub reverse_coach_target: String,
     #[serde(default = "default_four_corner_keymap")]
     pub four_corner_keymap: String,
+    #[serde(default = "default_korean_layout")]
+    pub korean_layout: String,
     #[serde(default = "default_last_keyboard_mode")]
     pub last_keyboard_mode: String,
     #[serde(default = "default_backtick_mode")]
@@ -187,6 +189,17 @@ fn default_four_corner_keymap() -> String {
     "blind_closed_loop".to_string()
 }
 
+pub fn default_korean_layout() -> String {
+    "romaja".to_string()
+}
+
+pub fn normalize_korean_layout(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "dubeolsik" | "korean_2set" | "2set" | "ko_2set" => "dubeolsik".to_string(),
+        _ => "romaja".to_string(),
+    }
+}
+
 fn default_last_keyboard_mode() -> String {
     "english".to_string()
 }
@@ -234,6 +247,7 @@ impl Default for KeyboardSettings {
             enable_array30_coach: false,
             reverse_coach_target: "none".to_string(),
             four_corner_keymap: "blind_closed_loop".to_string(),
+            korean_layout: default_korean_layout(),
             last_keyboard_mode: "english".to_string(),
             backtick_inline_mode: "user_abbrev".to_string(),
             tilde_toggle_mode: "punct".to_string(),
@@ -725,6 +739,9 @@ fn merge_settings_from_value(settings: &mut RuhiSettings, val: &Value) {
         if let Some(v) = kb.get("four_corner_keymap").and_then(Value::as_str) {
             settings.keyboard.four_corner_keymap = v.to_string();
         }
+        if let Some(v) = kb.get("korean_layout").and_then(Value::as_str) {
+            settings.keyboard.korean_layout = normalize_korean_layout(v);
+        }
         if let Some(v) = kb.get("last_keyboard_mode").and_then(Value::as_str) {
             settings.keyboard.last_keyboard_mode = v.to_string();
         }
@@ -970,6 +987,9 @@ fn sync_from_flat_map(settings: &mut RuhiSettings, map: &Map<String, Value>) {
     if let Some(v) = map.get("four_corner_keymap").and_then(Value::as_str) {
         settings.keyboard.four_corner_keymap = v.to_string();
     }
+    if let Some(v) = map.get("korean_layout").and_then(Value::as_str) {
+        settings.keyboard.korean_layout = normalize_korean_layout(v);
+    }
     if let Some(v) = map.get("telemetry_consent").and_then(Value::as_bool) {
         settings.ai_and_privacy.telemetry_consent = v;
     }
@@ -1030,6 +1050,7 @@ fn sync_from_flat_map(settings: &mut RuhiSettings, map: &Map<String, Value>) {
 pub fn ensure_keyboard_modes_consistent(settings: &mut RuhiSettings) {
     settings.keyboard.western_languages =
         normalize_western_languages(&settings.keyboard.western_languages);
+    settings.keyboard.korean_layout = normalize_korean_layout(&settings.keyboard.korean_layout);
     if settings.keyboard.enabled_keyboard_modes.is_empty() {
         settings
             .keyboard
@@ -1238,6 +1259,10 @@ pub fn save_settings(root: &Path, settings: &mut RuhiSettings) -> Result<(), Str
         map.insert(
             "four_corner_keymap".to_string(),
             json!(settings.keyboard.four_corner_keymap),
+        );
+        map.insert(
+            "korean_layout".to_string(),
+            json!(settings.keyboard.korean_layout),
         );
         map.insert(
             "enable_mixed_english".to_string(),
@@ -1621,6 +1646,46 @@ mod tests {
         let reloaded = load_settings(&tmp_dir);
         assert!(reloaded.grammar.variant_memory_enabled);
         assert_eq!(reloaded.grammar.variant_preset, "official_tw");
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_korean_layout_config_sync_roundtrip() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "ruhi_kr_layout_sync_test_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::create_dir_all(&tmp_dir);
+
+        let initial = load_settings(&tmp_dir);
+        assert_eq!(initial.keyboard.korean_layout, "romaja");
+
+        let mut s = initial;
+        s.keyboard.korean_layout = "invalid_kr".to_string();
+        save_settings(&tmp_dir, &mut s).unwrap();
+        assert_eq!(s.keyboard.korean_layout, "romaja");
+
+        s.keyboard.korean_layout = "dubeolsik".to_string();
+        save_settings(&tmp_dir, &mut s).unwrap();
+
+        let flat: Value =
+            serde_json::from_str(&fs::read_to_string(tmp_dir.join("config.json")).unwrap())
+                .unwrap();
+        assert_eq!(flat.get("korean_layout"), Some(&json!("dubeolsik")));
+
+        let nested: Value = serde_json::from_str(
+            &fs::read_to_string(tmp_dir.join("settings_config.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            nested.get("keyboard").and_then(|k| k.get("korean_layout")),
+            Some(&json!("dubeolsik"))
+        );
+
+        let reloaded = load_settings(&tmp_dir);
+        assert_eq!(reloaded.keyboard.korean_layout, "dubeolsik");
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }
