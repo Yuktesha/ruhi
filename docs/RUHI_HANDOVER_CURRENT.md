@@ -1,4 +1,4 @@
-# RuhI 現況交接書（v0.9.7.11.29 跨平台預發佈版｜2026-11-30 核心精進與 mmap 索引里程碑；目標 2026-12-03 釋出 v1.0.0 正式版）
+# RuhI 現況交接書（v0.9.7.11.29 跨平台預發佈版｜2026-11-30 ~ 2026-12-01 核心、多語引擎與跨平台精進；目標 2026-12-03 釋出 v1.0.0 正式版）
 
 > 本文件為每次新對話啟動時應優先閱讀的單一權威實況摘要，取代過時之過渡期筆記。  
 > 更早期歷程仍留存於 [`CHANGELOG.md`](../CHANGELOG.md) 與 [`RUHI_V1_BENCHMARK_REPORT.md`](RUHI_V1_BENCHMARK_REPORT.md)，使用者操作手冊請見 [`USER_MANUAL.md`](USER_MANUAL.md)。
@@ -7,7 +7,7 @@
 
 ## 一、目前穩定基準點（Milestone Snapshot）
 
-- **目前釋出版本**：**`RuhI v0.9.7.11.29` 跨平台預發佈版**（含 `2026-11-30` 核心準確率突破、唯讀 `mmap` 詞庫索引與 Android／CI 精進；目標 `2026-12-03` 釋出 `v1.0.0` 正式版）
+- **目前釋出版本**：**`RuhI v0.9.7.11.29` 跨平台預發佈版**（含 `2026-11-30 ~ 2026-12-01` 核心準確率突破、唯讀 `mmap` 詞庫索引、ARM64 NEON 加速、macOS 12.0+ 相容與非注音全引擎升級；目標 `2026-12-03` 釋出 `v1.0.0` 正式版）
 - **活躍雙向神經模型組合（定案保留 `C6`）**：
   - **正向 (L2R)**：[`rlnm_zh_tw.bin`](../ruhi_lexicon/data/rlnm_zh_tw.bin)（`C6-L2R-32k`，`22,847,208` 位元組、`payload_fnv64 = 0x6901f0ff1187b536`、SHA-256 `e95b54d166e89e5853eea3949ebc0f3b4966416579a3c79f59bf8b7eef250eb6`）
   - **逆向 (R2L)**：[`rlnm_zh_tw_r2l.bin`](../ruhi_lexicon/data/rlnm_zh_tw_r2l.bin)（`C6-R2L-32k`，`22,847,208` 位元組、`payload_fnv64 = 0xae811525a1c68037`、SHA-256 `a53fb9ecff2258b4e06e939b0fe7e3f59ca078c0a1c21d8459e2c0eff3c6b6da`）
@@ -35,7 +35,7 @@
 | **`typing_tw.tsv`**（4,256 句／48,911 字） | **雙向神經 (`λ=4.5`，`v0.9.7.11.29` 凍結基準)** | **`6.10%`** | **`2,982`** | **`58.06%` (`2,471 / 4,256`)** | 相對離線 `-32.32%`（`-1,424` 字錯）（`2026-11-30` 本次未觸碰盲測集，待 `v1.0.0` 凍結終檢）；分項：`wikilivres 6.81% (768)` / `wikipedia 4.28% (1,029)` / `wikisource 8.74% (1,185)` |
 
 - **雙向側車延遲基準（`ruhi_reranker --bench --threads 8`）**：`mode = bidirectional`、`max_trie_nodes = 200`、`workers = 8`、`n = 14` 測得 **`p50 = 12.55 ms`｜`p95 = 31.27 ms`｜`max = 31.27 ms`**；`#8 prefix-kv-cache`（`prefix_chars = 27`）實測 `cold_miss = 14.09 ms` ➔ `warm_hit = 11.20 ms`（`speedup = 1.26x`、`max_drift = 0.00e0`、`它(-25.596) vs 他(-27.329)`）。
-- **自動化測試與規範檢核（`2026-11-30`）**：`lint_scoring_rules.py --full` **`0` 違規**（`70,257` 行）、`ruhi-core --release --lib` **`321 passed; 0 failed; 9 ignored`**、`ruhi-tsf --lib` **`33 passed; 0 failed`**、`ruhi-session` **`22 passed; 0 failed`**、`ruhi-settings` **`10 + 2 passed; 0 failed`**、`ruhi-android-jni` **`cargo check` 0 錯誤**（外加模擬無未追蹤 `.bin` 模型檔之純淨 CI 環境通過 `test_wave_a_v0961_topic_cross_sentence_and_cache_protection_e2e`）。
+- **自動化測試與規範檢核（`2026-12-01` 實測）**：`lint_scoring_rules.py --full` **`0` 違規**（`70,257` 行）、`ruhi-core --release --lib` **`336 passed; 0 failed; 9 ignored`**（既有疑難案例）、`ruhi-core --release` 整合測試 **`4 passed; 0 failed; 1 ignored`**、`ruhi-tsf --lib` **`33 passed; 0 failed`**（含 COM ABI 佈局不變性檢查）、`ruhi-session` **`22 passed; 0 failed`**、`ruhi-settings` **`10 + 2 passed; 0 failed`**（暨先前 `ruhi-android-jni` `cargo check` 0 錯誤與 Android `testDebugUnitTest` 通過）。
 
 ---
 
@@ -66,6 +66,12 @@
    - **`dev.tsv` 雙向神經 CER 突破 `< 2.00%`**：補齊 52 筆缺失詞條與 20 筆偏低權重詞條，擴充詞素本體論第 78–80 類與 [`constructions.rs`](../ruhi-core/src/router/constructions.rs)／[`discourse_reranker.rs`](../ruhi-core/src/router/discourse_reranker.rs)，將 `dev.tsv` 雙向神經 CER 降至 **`1.81%`**（`814` 字錯，`tech_doc` 降至 `3.57%`）。
    - **唯讀 `mmap` 核心詞庫索引（[`mmap_core.rs`](../ruhi-core/src/lexicon/mmap_core.rs) ＋ [`ruhi_lexbin.rs`](../ruhi-core/src/bin/ruhi_lexbin.rs)）**：建置支援 Windows 與 Unix（macOS／Linux／Android／iOS）之 `RLXC0001` `lexicon_core.bin`，大幅降低 Dirty RAM 與冷啟動延遲，且維持離線與神經評估與 TSV 模式 0 字錯差異等價。
    - **CI 清理與 Android 導覽列避讓修補**：修補 `test_wave_a_v0961_topic_cross_sentence_and_cache_protection_e2e` 與 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 在無未追蹤 `.bin` 模型檔下穩定通過；並修正 [`SoftKeyboardView.kt`](../ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/ui/SoftKeyboardView.kt) 與 [`RuhiInputMethodService.kt`](../ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/service/RuhiInputMethodService.kt) 於 Edge-to-Edge 初始化時底排按鍵遭導覽列裁切之 `WindowInsets` 同步問題。
+9. **`2026-11-30 ~ 2026-12-01` ARM64 SIMD、冷門碼表延遲載入、macOS 12.0+ 與非注音全引擎精進**：
+   - **AArch64 NEON SIMD 與五張冷門碼表零 ABI 延遲載入**：於 [`rlnm.rs`](../ruhi-core/src/router/rlnm.rs) 加入 ARM64 NEON INT8/FP32 核心加速；並於 [`engine.rs`](../ruhi-core/src/engine.rs) 改採按需共享延遲載入倉頡、行列 30、四角號碼、日語、韓語外部 `.tsv`（未切換模式前維持輕量內建保底，同時保障 [`reverse_coach.rs`](../ruhi-core/src/reverse_coach.rs) 跨方案反查功能完整）。
+   - **三平台 `lexicon_core.bin` 打包同步與 macOS 12.7.6 Monterey 相容**：更新 [`build_android.ps1`](../scripts/build_android.ps1)、[`package_linux.sh`](../scripts/package_linux.sh)、[`build_macos.sh`](../scripts/build_macos.sh)、[`Info.plist`](../ruhi-macos/Resources/Info.plist) 與 [`RuhiPreferencesWindow.swift`](../ruhi-macos/Sources/RuhiPreferencesWindow.swift)，納入 `lexicon_core.bin` 打包並將 macOS 最低系統需求由 `13.0` 調降為 `12.0`。
+   - **倉頡與行列 30 語境共享、預覽一致性與萬用查字**：修復 [`cangjie/mod.rs`](../ruhi-core/src/cangjie/mod.rs) 透過 `lex.has_word()` 兼容 `mmap` 核心詞庫；將倉頡與 [`array30/mod.rs`](../ruhi-core/src/array30/mod.rs) 接軌 [`engine.rs`](../ruhi-core/src/engine.rs) 主 `TransitionEngine`、修正行列 30 預覽與空白鍵上屏一致、補齊候選 `Up`/`Down`/`PageUp`/`PageDown` 翻頁；並於 [`cangjie/table.rs`](../ruhi-core/src/cangjie/table.rs) 新增 `*`/`?` 速成萬用字元查字。
+   - **韓語漢字詞對照、標準二套式鍵盤與詞庫擴充**：新增 [`korean/hanja.rs`](../ruhi-core/src/korean/hanja.rs)（約 200 組漢字詞）與 [`korean/dubeolsik.rs`](../ruhi-core/src/korean/dubeolsik.rs)（KS X 5002 二套式自動機，支援 `korean_2set`/`dubeolsik`/`2set` 零 ABI 切換與連音拆字），於 [`korean/mod.rs`](../ruhi-core/src/korean/mod.rs) 加入 `OnceLock` 階段選字記憶與翻頁選字，並擴充 [`korean.tsv`](../ruhi_lexicon/data/korean.tsv)（+257 條）。
+   - **日語選字保留、階段記憶與詞庫擴充**：於 [`japanese/mod.rs`](../ruhi-core/src/japanese/mod.rs) 修復確認按鍵前重算候選覆寫預測的問題、加入 `PageUp`/`PageDown` 翻頁與 `OnceLock` 階段選字記憶，並擴充 [`japanese.tsv`](../ruhi_lexicon/data/japanese.tsv)（+305 條，合計 1,504 條有效詞條）。
 
 ---
 
