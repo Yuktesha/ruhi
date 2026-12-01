@@ -1,6 +1,6 @@
 # Maintainer: RuhOS Community <dev@ruhos.org>
 pkgname=fcitx5-ruhi
-pkgver=0.9.7.11.29
+pkgver=0.9.8.12.1
 pkgrel=1
 pkgdesc="如喜（RuhI）跨平台智慧輸入法 Fcitx5 引擎（Pure Rust 核心與雙向神經重排）"
 arch=('x86_64' 'aarch64')

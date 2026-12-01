@@ -1,5 +1,24 @@
 # 如喜（RuhI）通用智慧型輸入法 — 改版說明 (Changelog)
 
+## v0.9.8.12.1 (2026-12-01) — `v1.0.0` 前導預發佈版：核心 `1.81%` 突破、`mmap` 索引、NEON 加速與非注音全引擎升級
+
+### 🎯 語意精度、`RLXC0001` 唯讀 `mmap` 與跨平台效能在架構上大幅精進
+- **`dev.tsv` 雙向神經 CER 推進至 `1.81%`（整句命中 `85.58%`）**：補齊 52 筆缺失詞條與 20 筆偏低權重詞條，擴充詞素本體論第 78–80 類與 [`constructions.rs`](ruhi-core/src/router/constructions.rs)／[`discourse_reranker.rs`](ruhi-core/src/router/discourse_reranker.rs)，`dev.tsv` 離線 CER 降至 **`3.09%`**（`1,387` 錯字）、雙向神經降至 **`1.81%`**（`814` 錯字、`tech_doc` 降至 `3.57%`）。盲測集維持 `v0.9.7.11.29` 凍結基準以待 `v1.0.0` 終檢。
+- **唯讀 `mmap` 核心詞庫索引（[`mmap_core.rs`](ruhi-core/src/lexicon/mmap_core.rs) ＋ [`ruhi_lexbin.rs`](ruhi-core/src/bin/ruhi_lexbin.rs)）**：跨 Windows／Unix 建置 `RLXC0001` `lexicon_core.bin`（`228,143` 筆詞條、`28,783,580` 位元組），大幅降低記憶體佔用與冷啟動延遲，且維持與 TSV 模式 0 字錯差異等價；同步納入 Android、Linux 與 macOS 打包腳本。
+- **AArch64 NEON SIMD 與五張冷門碼表零 ABI 延遲載入**：[`rlnm.rs`](ruhi-core/src/router/rlnm.rs) 加入 ARM64 NEON INT8/FP32 運算核心；[`engine.rs`](ruhi-core/src/engine.rs) 改採按需共享延遲載入倉頡、行列 30、四角號碼、日語、韓語外部詞表，未切換前保持輕量啟動且完整保障 [`reverse_coach.rs`](ruhi-core/src/reverse_coach.rs) 跨方案反查。
+
+### 🧩 非注音與日韓多語引擎全方位進化（零 COM ABI 異動）
+- **倉頡／速成與行列 30**：接軌主 [`TransitionEngine`](ruhi-core/src/engine.rs) 語境共現排序、透過 `lex.has_word()` 相容 `mmap` 詞庫、統一行列 30 預覽與空白鍵上屏一致、補齊候選 `Up`/`Down`/`PageUp`/`PageDown` 翻頁；倉頡新增 `*`/`?` 速成萬用字元查字（並於 Windows TSF [`service.rs`](ruhi-tsf/src/service.rs) 放行組字緩衝中之 `*`/`?`）。
+- **韓文輸入法（[`korean/`](ruhi-core/src/korean/)）**：新增 [`hanja.rs`](ruhi-core/src/korean/hanja.rs) 約 200 組漢字詞轉換、[`dubeolsik.rs`](ruhi-core/src/korean/dubeolsik.rs) 韓國國家標準 KS X 5002 兩式直打狀態機（支援 `Shift` 緊音與連音拆字）、`OnceLock` 階段選字記憶與詞庫擴充（+257 條），並於 `ruhi-settings` 介面開通羅馬拼音 RR 與標準兩式直打切換開關。
+- **日文輸入法（[`japanese/mod.rs`](ruhi-core/src/japanese/mod.rs)）**：修復確認按鍵前重算候選覆寫預測之問題、新增 `PageUp`/`PageDown` 翻頁與 `OnceLock` 階段選字記憶，並擴充 [`japanese.tsv`](ruhi_lexicon/data/japanese.tsv)（+305 條，合計 1,504 條有效詞條）。
+
+### 📦 跨平台封裝、macOS 12.0+ 與 Android / Linux CI 自動化
+- **Android 導覽列 `WindowInsets` 邊界修補**：修正 [`SoftKeyboardView.kt`](ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/ui/SoftKeyboardView.kt) 與 [`RuhiInputMethodService.kt`](ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/service/RuhiInputMethodService.kt) Edge-to-Edge 初始化底排按鍵裁切與安全邊距同步問題。
+- **macOS 12.0 Monterey+ 相容**：調降最低系統需求由 `13.0` 至 `12.0`，修正 [`RuhiPreferencesWindow.swift`](ruhi-macos/Sources/RuhiPreferencesWindow.swift) 視窗環境開關相容性。
+- **Linux CI 自動封裝**：[`.github/workflows/linux-build.yml`](.github/workflows/linux-build.yml) 正式納入 `lexicon_core.bin`/`longkan.bin` 建置與 [`package_linux.sh`](scripts/package_linux.sh) 打包，自動上傳 `.tar.gz` 與 `.deb` 發布產物。
+
+---
+
 ## v0.9.7.11.29 (2026-11-29) — 跨平台預發佈版：語意精度突破、近期頭碼、Android 全功能、Linux Fcitx5 與 macOS InputMethodKit
 
 ### 🎯 語意精度與 `tech_doc`／跨詞指代全面提升（開發集 CER **`2.02%`** / 整句完全命中 **`83.79%`**）

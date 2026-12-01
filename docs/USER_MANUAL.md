@@ -96,12 +96,12 @@
 | 1 | `[龍]` | 龍龕形音 | 以音韻聲母為經、字形部件為緯之形音輸入方案，支援 2–4 音節合體拆字。 |
 | 2 | `[許]` | 許氏雙拼 | 高效許氏鍵盤配置，雙鍵精簡拼音，並支援豐富頭碼展開與混打。 |
 | 3 | `[行]` | 行列 30 | 標準行列 30 鍵字根形碼方案，重碼率極低。 |
-| 4 | `[倉]` | 倉頡拆碼 | 傳統倉頡字根拆碼方案，並支援三字以上長詞頭碼展開。 |
+| 4 | `[倉]` | 倉頡拆碼 | 傳統倉頡五代字根拆碼，支援 `*`／`?` 速成萬用字元查字、候選翻頁與三字以上長詞頭碼展開。 |
 | 5 | `[四]` | 四角號碼 | 依漢字四角筆形編碼之數字形碼輸入方案。 |
 | 6 | `[注]` | 標準大千 | 傳統 41 鍵大千注音配置，並支援三字以上純聲母自動組詞與頭碼展開。 |
 | 7 | `[倚]` | 倚天 26 鍵 | 倚天忘形 26 鍵注音配置，兼顧記憶直覺與單手可及鍵位。 |
-| 8 | `[日]` | 日文漢字 | 以羅馬字輸入日語假名與漢字詞彙，並提供學習者前綴救援。 |
-| 9 | `[韓]` | 韓文漢字 | 支援韓文羅馬轉寫與韓文漢字輸入，並提供輔音骨架容錯。 |
+| 8 | `[日]` | 日文漢字 | 以羅馬字輸入日語平／片假名與漢字詞彙，支援 `PageUp`／`PageDown` 翻頁、選字記憶與學習者前綴救援。 |
+| 9 | `[韓]` | 韓文漢字 | 支援文化觀光部羅馬拼音（RR）與韓國國家標準兩式直打（KS X 5002 Dubeolsik，設定中心可切換），提供 `↓` 漢字詞選取、輔音骨架容錯與階段記憶。 |
 | 10 | `[歐]` | 歐文羅馬 | 英語與多國拉丁文字母直出與選字，支援學術變音符號與縮寫救援。 |
 
 #### 快速切換與迴圈機制
@@ -438,3 +438,14 @@ Windows 桌機版多用於文書處理與日常大量英文混打，若預設同
 - **密碼欄直通**：當偵測到目前焦點為密碼或機密輸入欄位時，輸入法會自動放行系統直通輸入，不進行組詞攔截，也不會將任何輸入內容寫入 `user_cache_lm.tsv` 近期動態記憶。
 - **剪貼簿自動排除**：Android 本機隱私剪貼簿會主動偵測系統標記為密碼或機密內容的複製動作並予以跳過，絕不收錄於剪貼簿歷史面板中。
 - **Emoji 歷史排除**：於密碼或機密輸入欄位點選 Emoji 或顏文字時，僅會直接送出字元，不會寫入本機「最近使用」歷史紀錄。
+
+---
+
+## 附錄：Linux（Fcitx5）與 macOS（12.0+ Universal）跨平台預覽安裝摘要
+
+1. **Linux（Fcitx5 `5.1+` · `x86_64`）**：
+   - 可直接從 GitHub Actions `ruhi-linux-x86_64` 產物下載 `fcitx5-ruhi_<ver>_amd64.deb`（Debian / Ubuntu 以 `sudo apt install ./fcitx5-ruhi_*.deb` 安裝）或解壓 `RuhI_v<ver>_Linux_x86_64.tar.gz` 後執行 `./install.sh --user`（或 `--system`），系統隨附 `lexicon_core.bin` 與 `longkan.bin`。
+   - Arch Linux 使用者可參閱 [`ruhi-linux/packaging/PKGBUILD`](../ruhi-linux/packaging/PKGBUILD)，細節架構與 `ruhi_reranker` 側車說明詳見 [`RUHI_LINUX_FCITX5_ARCHITECTURE.md`](RUHI_LINUX_FCITX5_ARCHITECTURE.md)。
+2. **macOS（`12.0 Monterey+` Universal Binary：`arm64` + `x86_64`）**：
+   - 可從 GitHub Actions `ruhi-macos-universal` 產物下載 `RuhI_v<ver>_macOS_universal.pkg`（或 `.zip`），將 `RuhI.app` 安裝至 `/Library/Input Methods/`（或使用者目錄 `~/Library/Input Methods/`），重新登入後於「系統偏好設定 ➔ 鍵盤 ➔ 輸入法」加入「如喜輸入法」。
+   - 本機或 CI 封裝細節請參閱 [`scripts/build_macos.sh`](../scripts/build_macos.sh) 與 [`RUHI_MACOS_IMK_ARCHITECTURE.md`](RUHI_MACOS_IMK_ARCHITECTURE.md)。
