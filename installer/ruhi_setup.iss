@@ -60,6 +60,7 @@ Source: "{#StageDir}\config.example.json"; DestDir: "{app}"; Flags: ignoreversio
 Source: "{#StageDir}\user_dict.tsv"; DestDir: "{app}"; Flags: ignoreversion onlyifdoesntexist
 Source: "{#StageDir}\user_cache_lm.tsv"; DestDir: "{app}"; Flags: ignoreversion onlyifdoesntexist
 Source: "{#StageDir}\variant_prefs.json"; DestDir: "{app}"; Flags: ignoreversion onlyifdoesntexist
+Source: "{#StageDir}\user_western_prefs.json"; DestDir: "{app}"; Flags: ignoreversion onlyifdoesntexist
 
 ; 管理與日常熱重載工具
 Source: "{#StageDir}\run_settings.ps1"; DestDir: "{app}"; Flags: ignoreversion
@@ -146,6 +147,7 @@ begin
     ExecCmd('icacls.exe', '"' + AppDir + '\user_dict.tsv" /grant Users:M /Q');
     ExecCmd('icacls.exe', '"' + AppDir + '\user_cache_lm.tsv" /grant Users:M /Q');
     ExecCmd('icacls.exe', '"' + AppDir + '\variant_prefs.json" /grant Users:M /Q');
+    ExecCmd('icacls.exe', '"' + AppDir + '\user_western_prefs.json" /grant Users:M /Q');
 
     // 2. 註冊 TSF COM 伺服器
     ExecCmd('regsvr32.exe', '/s "' + DllPath + '"');

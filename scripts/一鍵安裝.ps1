@@ -56,7 +56,7 @@ try {
     & icacls "$installDir" /grant "Users:(OI)(CI)RX" /T /Q 2>$null | Out-Null
     $dataDir = Join-Path $installDir "data"
     if (Test-Path $dataDir) { & icacls "$dataDir" /grant "Users:(OI)(CI)M" /T /Q 2>$null | Out-Null }
-    foreach ($rwFile in @("config.json", "settings_config.json", "user_dict.tsv", "user_cache_lm.tsv")) {
+    foreach ($rwFile in @("config.json", "settings_config.json", "user_dict.tsv", "user_cache_lm.tsv", "variant_prefs.json", "user_western_prefs.json")) {
         $rwPath = Join-Path $installDir $rwFile
         if (Test-Path $rwPath) { & icacls "$rwPath" /grant "Users:M" /Q 2>$null | Out-Null }
     }

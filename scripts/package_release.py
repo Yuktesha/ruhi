@@ -247,6 +247,10 @@ def main():
         '{"enabled": true, "preset": "general", "pairs": {}, "surname_or_name_overrides": {}}\n',
         encoding="utf-8",
     )
+    (release_dir / "user_western_prefs.json").write_text(
+        '{"version": 1, "entries": {}}\n',
+        encoding="utf-8",
+    )
 
     # 複製安裝與啟動腳本，並強制查核 Windows PowerShell 5.1 所需之 UTF-8 BOM 編碼
     for script_name in [
