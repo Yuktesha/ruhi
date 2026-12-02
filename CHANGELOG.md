@@ -1,5 +1,22 @@
 # 如喜（RuhI）通用智慧型輸入法 — 改版說明 (Changelog)
 
+## v0.9.9.12.3 (2026-12-03) — Windows 正式安裝版先行發布：BOM 雙層防護、安裝目錄腳本相容、韓文兩式 Shift 修補與零編譯警告封裝
+
+### 🛡️ 全新安裝設定檔 UTF-8 BOM 根治與雙層防護
+- **Inno Setup 無 BOM UTF-8 寫出暨雙檔同步（[`ruhi_setup.iss`](installer/ruhi_setup.iss)）**：將安裝後步驟 5／5b 由會附加 UTF-8 BOM 的 PowerShell 5.1 `Set-Content -Encoding UTF8` 改為 `[System.IO.File]::WriteAllText(..., New-Object System.Text.UTF8Encoding($false))` 寫出無 BOM UTF-8，並同步寫入 [`settings_config.json`](installer/settings_config.example.json) 之 `ai_and_privacy.telemetry_consent` 與 `grammar.enable_neural_reranker`（含 `neural_reranker_lambda = 4.5`、`neural_reranker_timeout_ms = 35`）。
+- **TSF 與設定中心解析端自動剝除前導 BOM（[`service.rs`](ruhi-tsf/src/service.rs)、[`candidate_window.rs`](ruhi-tsf/src/candidate_window.rs)、[`config_sync.rs`](ruhi-settings/src/config_sync.rs)）**：所有讀取外部 `config.json`／`settings_config.json` 並呼叫 `serde_json::from_str` 處統一執行 `.trim_start_matches('\u{feff}')`，並於 `ruhi-tsf` 與 `ruhi-settings` 新增含 `\u{feff}` BOM 讀取／寫回單元測試，杜絕回退預設值。
+
+### 🪟 Windows 安裝目錄腳本相容、韓文兩式修補與零警告清理
+- **隨附 PowerShell 腳本安裝目錄優先搜尋**：[`run_reranker.ps1`](scripts/run_reranker.ps1) 優先於 `$PSScriptRoot` 搜尋 `ruhi_reranker.exe` 與 `data\rlnm_zh_tw.bin` 再回退開發目錄；[`run_settings.ps1`](scripts/run_settings.ps1) 移除寫死開發機路徑；[`一鍵解除安裝.ps1`](scripts/一鍵解除安裝.ps1) 同步終止 `ruhi_reranker` 進程避免解除安裝時鎖檔（全數維持 UTF-8 BOM 並通過 PS 5.1 語法檢核）。
+- **韓文兩式關閉「英數混打」時保留 `Shift + 緊音/複母音`（[`service.rs`](ruhi-tsf/src/service.rs)）**：將韓文模式且啟用 KS X 5002 兩式直打納入 `is_shift_upper_bypass_mode`，確保 `!is_mixed` 時按 `Shift + Q/W/E/R/T/O/P` 正確進入 `KoreanEngine` 組成緊音與複母音，並補上單元測試。
+- **右鍵選單四語正名與 `ruhi-tsf` 零編譯警告（[`candidate_window.rs`](ruhi-tsf/src/candidate_window.rs)、[`service.rs`](ruhi-tsf/src/service.rs)）**：更新繁中／英／日／韓右鍵選單韓文項目名稱為涵蓋羅馬拼音與標準兩式之命名，並為僅供測試呼叫之 `evaluate_test_key_down_with_mods` 標註 `#[cfg(test)]`，達成 `cargo build --release --manifest-path ruhi-tsf\Cargo.toml` 零警告編譯。
+
+### 📦 發布策略與全套驗證數據
+- **先行發布 Windows 正式安裝版（2026-12-03）**：統一升版為 `0.9.9`（Crates／CMake）與 `0.9.9.12.3`（顯示與封裝版號）；於 GitHub 先行發布 Windows x64 Inno Setup 安裝版（`RuhI_Setup_v0.9.9.12.3.exe`）、可攜版（`RuhI_v0.9.9.12.3_Windows_x64.zip`）暨完整原始碼，Android、macOS、iOS 與 Linux 留待後續逐步釋出。
+- **全套驗證通過（413 passed; 0 failed）**：`lint_scoring_rules.py --full` **`0` 違規**（`70,257` 行）、`ruhi-tsf --lib` **`36 passed; 0 failed`**（含 COM ABI 佈局不變性檢查）、`ruhi-settings` **`12 + 2 passed; 0 failed`**、`ruhi-session` **`23 passed; 0 failed`**、`ruhi-core --release --lib` **`336 passed; 0 failed; 9 ignored`**、`ruhi-core --release` 整合測試 **`4 passed; 0 failed; 1 ignored`**、`ruhi-android-jni` `cargo check` **`0` 錯誤**。
+
+---
+
 ## v0.9.8.12.1 (2026-12-01) — `v1.0.0` 前導預發佈版：核心 `1.81%` 突破、`mmap` 索引、NEON 加速與非注音全引擎升級
 
 ### 🎯 語意精度、`RLXC0001` 唯讀 `mmap` 與跨平台效能在架構上大幅精進

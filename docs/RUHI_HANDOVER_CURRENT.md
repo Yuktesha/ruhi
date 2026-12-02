@@ -1,4 +1,4 @@
-# RuhI 現況交接書（v0.9.8.12.1 跨平台預發佈版｜2026-11-30 ~ 2026-12-01 核心、多語引擎與跨平台收斂；目標 2026-12-03 釋出 v1.0.0 正式版）
+# RuhI 現況交接書（v0.9.9.12.3｜2026-12-03 先行於 GitHub 發布 Windows 正式安裝版與完整原始碼）
 
 > 本文件為每次新對話啟動時應優先閱讀的單一權威實況摘要，取代過時之過渡期筆記。  
 > 更早期歷程仍留存於 [`CHANGELOG.md`](../CHANGELOG.md) 與 [`RUHI_V1_BENCHMARK_REPORT.md`](RUHI_V1_BENCHMARK_REPORT.md)，使用者操作手冊請見 [`USER_MANUAL.md`](USER_MANUAL.md)。
@@ -7,7 +7,7 @@
 
 ## 一、目前穩定基準點（Milestone Snapshot）
 
-- **目前釋出版本**：**`RuhI v0.9.8.12.1` 跨平台預發佈版**（統一預發佈版號：`ruhi-*` Crates / CMake `0.9.8`，Android / macOS / Linux PKGBUILD / Windows Setup `0.9.8.12.1`；含核心 `1.81%` 突破、唯讀 `mmap` 索引、ARM64 NEON 加速、macOS 12.0+、非注音全引擎升級、TSF 倉頡萬用放行與 Linux CI 自動封裝；目標 `2026-12-03` 釋出 `v1.0.0` 正式版）
+- **目前釋出版本**：**`RuhI v0.9.9.12.3` Windows 正式安裝版＋完整開源原始碼**（統一版號：`ruhi-*` Crates / CMake `0.9.9`，Windows Setup / `about_dialog` / `ruhi-settings` / Android / macOS / Linux PKGBUILD `0.9.9.12.3`；**定案於 `2026-12-03` 先行於 GitHub 發布 Windows 10/11 正式安裝版 `.exe` 與可攜版 `.zip` 暨完整原始碼，Android、macOS、iOS 與 Linux 留待後續逐步釋出**）
 - **活躍雙向神經模型組合（定案保留 `C6`）**：
   - **正向 (L2R)**：[`rlnm_zh_tw.bin`](../ruhi_lexicon/data/rlnm_zh_tw.bin)（`C6-L2R-32k`，`22,847,208` 位元組、`payload_fnv64 = 0x6901f0ff1187b536`、SHA-256 `e95b54d166e89e5853eea3949ebc0f3b4966416579a3c79f59bf8b7eef250eb6`）
   - **逆向 (R2L)**：[`rlnm_zh_tw_r2l.bin`](../ruhi_lexicon/data/rlnm_zh_tw_r2l.bin)（`C6-R2L-32k`，`22,847,208` 位元組、`payload_fnv64 = 0xae811525a1c68037`、SHA-256 `a53fb9ecff2258b4e06e939b0fe7e3f59ca078c0a1c21d8459e2c0eff3c6b6da`）
@@ -35,7 +35,7 @@
 | **`typing_tw.tsv`**（4,256 句／48,911 字） | **雙向神經 (`λ=4.5`，`v0.9.7.11.29` 凍結基準)** | **`6.10%`** | **`2,982`** | **`58.06%` (`2,471 / 4,256`)** | 相對離線 `-32.32%`（`-1,424` 字錯）（`2026-11-30` 本次未觸碰盲測集，待 `v1.0.0` 凍結終檢）；分項：`wikilivres 6.81% (768)` / `wikipedia 4.28% (1,029)` / `wikisource 8.74% (1,185)` |
 
 - **雙向側車延遲基準（`ruhi_reranker --bench --threads 8`）**：`mode = bidirectional`、`max_trie_nodes = 200`、`workers = 8`、`n = 14` 測得 **`p50 = 12.55 ms`｜`p95 = 31.27 ms`｜`max = 31.27 ms`**；`#8 prefix-kv-cache`（`prefix_chars = 27`）實測 `cold_miss = 14.09 ms` ➔ `warm_hit = 11.20 ms`（`speedup = 1.26x`、`max_drift = 0.00e0`、`它(-25.596) vs 他(-27.329)`）。
-- **自動化測試與規範檢核（`2026-12-01` `v0.9.8.12.1` 實測）**：`lint_scoring_rules.py --full` **`0` 違規**（`70,257` 行）、`ruhi-core --release --lib` **`336 passed; 0 failed; 9 ignored`**（既有疑難案例）、`ruhi-core --release` 整合測試 **`4 passed; 0 failed; 1 ignored`**、`ruhi-tsf --lib` **`34 passed; 0 failed`**（含 COM ABI 佈局不變性檢查）、`ruhi-session` **`23 passed; 0 failed`**、`ruhi-settings` **`11 + 2 passed; 0 failed`**、`ruhi-android-jni` `cargo check` **`0` 錯誤**（暨先前 Android `testDebugUnitTest` 通過）。
+- **自動化測試與規範檢核（`2026-12-02` `v0.9.9.12.3` 實測）**：`lint_scoring_rules.py --full` **`0` 違規**（`70,257` 行）、`ruhi-core --release --lib` **`336 passed; 0 failed; 9 ignored`**（既有疑難案例）、`ruhi-core --release` 整合測試 **`4 passed; 0 failed; 1 ignored`**、`ruhi-tsf --lib` **`36 passed; 0 failed`**（含 COM ABI 佈局不變性、BOM 解析與韓文兩式 Shift 檢查）、`ruhi-session` **`23 passed; 0 failed`**、`ruhi-settings` **`12 + 2 passed; 0 failed`**、`ruhi-android-jni` `cargo check` **`0` 錯誤**，`ruhi-tsf --release` 編譯 **`0` 警告**。
 
 ---
 
@@ -73,6 +73,9 @@
    - **韓語漢字詞對照、標準二套式鍵盤全端接通與詞庫擴充**：新增 [`korean/hanja.rs`](../ruhi-core/src/korean/hanja.rs)（約 200 組漢字詞）與 [`korean/dubeolsik.rs`](../ruhi-core/src/korean/dubeolsik.rs)（KS X 5002 二套式自動機，支援 `korean_2set`/`dubeolsik`/`2set` 零 ABI 切換與連音拆字），於 [`korean/mod.rs`](../ruhi-core/src/korean/mod.rs) 加入 `OnceLock` 階段選字記憶與翻頁選字，擴充 [`korean.tsv`](../ruhi_lexicon/data/korean.tsv)（+257 條），並於 [`ruhi-tsf`](../ruhi-tsf/src/service.rs)、[`ruhi-session`](../ruhi-session/src/session.rs) 與 [`ruhi-settings`](../ruhi-settings/src/main.rs) 完成 `korean_layout`（羅馬拼音 RR／標準兩式）全端設定切換。
    - **日語選字保留、階段記憶與詞庫擴充**：於 [`japanese/mod.rs`](../ruhi-core/src/japanese/mod.rs) 修復確認按鍵前重算候選覆寫預測的問題、加入 `PageUp`/`PageDown` 翻頁與 `OnceLock` 階段選字記憶，並擴充 [`japanese.tsv`](../ruhi_lexicon/data/japanese.tsv)（+305 條，合計 1,504 條有效詞條）。
    - **Linux CI 自動封裝與預發佈統一升版（`v0.9.8.12.1`）**：[`.github/workflows/linux-build.yml`](../.github/workflows/linux-build.yml) 納入 `lexicon_core.bin`／`longkan.bin` 建置與 [`package_linux.sh`](../scripts/package_linux.sh) 打包並上傳 `.tar.gz`／`.deb` 產物；跨平台統一升版為 `0.9.8`（Cargo Crates／CMake）與 `0.9.8.12.1`（Android／macOS／PKGBUILD／Windows Setup）以迎接 `v1.0.0`。
+10. **`2026-12-02` `v0.9.9.12.3` Windows 正式安裝版實機精進與封裝收斂**：
+   - **Inno Setup 無 BOM 寫入與雙層 BOM 防護**：[`ruhi_setup.iss`](../installer/ruhi_setup.iss) 步驟 5／5b 改用 `[System.IO.File]::WriteAllText(..., UTF8Encoding($false))` 寫出無 BOM UTF-8 並同步 [`settings_config.json`](../installer/settings_config.example.json) 之 `telemetry_consent` 與 `enable_neural_reranker`（`lambda = 4.5`、`timeout_ms = 35`）；[`service.rs`](../ruhi-tsf/src/service.rs)、[`candidate_window.rs`](../ruhi-tsf/src/candidate_window.rs) 與 [`config_sync.rs`](../ruhi-settings/src/config_sync.rs) 統一於 `serde_json::from_str` 前剝除 `\u{feff}` BOM，並補齊單元測試。
+   - **Windows 隨附腳本相容性、韓文兩式 Shift 修補與零警告編譯**：[`run_reranker.ps1`](../scripts/run_reranker.ps1) 優先於 `$PSScriptRoot` 搜尋執行檔與模型、[`run_settings.ps1`](../scripts/run_settings.ps1) 移除開發機寫死路徑、[`一鍵解除安裝.ps1`](../scripts/一鍵解除安裝.ps1) 一併終止 `ruhi_reranker` 避免鎖檔；[`service.rs`](../ruhi-tsf/src/service.rs) 放行韓文兩式關閉混打時之 `Shift + 緊音/複母音`、[`candidate_window.rs`](../ruhi-tsf/src/candidate_window.rs) 正名四語右鍵韓文選單項目，並將 `evaluate_test_key_down_with_mods` 加上 `#[cfg(test)]` 達成 `ruhi-tsf --release` 零編譯警告。
 
 ---
 
@@ -85,8 +88,8 @@
 
 ---
 
-## 五、後續演進方向（`v1.0.0` 正式版暨 `v2.0` 長期規劃）
+## 五、後續演進方向（`v0.9.9.12.3` Windows 先行發布暨跨平台後續規劃）
 
-1. **`v1.0.0` 正式版發布策略（目標 `2026-12-03` 定案）**：官方安裝版聚焦 **Windows 10/11 安裝包／可攜版 ＋ Android ARM64 APK 安裝包 ＋ 全專案完整開源原始碼**；封版前完成單次 `test.tsv`／`typing_tw.tsv` 盲測終檢與雙平台正式打包。
-2. **`v2.0` 跨平台擴展（macOS、iOS 與 Linux 正式安裝版）**：既有 [`ruhi-linux/`](../ruhi-linux/)、[`ruhi-macos/`](../ruhi-macos/)、[`ruhi-session/`](../ruhi-session/) 與建置腳本完整保留於原始碼供實驗參考，正式桌面／行動雙系統安裝版與跨裝置詞庫加密同步統一於 `v2.0` 推出。
+1. **`2026-12-03` Windows `v0.9.9.12.3` 正式安裝版先行發布**：明日（`2026-12-03`）先行於 GitHub 發布 **`v0.9.9.12.3` Windows 10/11 正式安裝版（`RuhI_Setup_v0.9.9.12.3.exe` 與 `RuhI_v0.9.9.12.3_Windows_x64.zip`）暨全專案完整開源原始碼**。
+2. **其餘平台（Android／macOS／iOS／Linux）後續逐步釋出**：Android（[`ruhi-android/`](../ruhi-android/) ＋ [`ruhi-android-jni/`](../ruhi-android-jni/)）、Linux（[`ruhi-linux/`](../ruhi-linux/)）、macOS（[`ruhi-macos/`](../ruhi-macos/)）與 [`ruhi-session/`](../ruhi-session/) 完整原始碼與建置腳本皆留存於儲存庫並維持版本對齊，各平台正式安裝包留待後續依實機驗證節奏慢慢釋出。
 3. **社群擴充套件生態系（P2-4）與下一代模型（`C8+`）**：基於 [`extensions.rs`](../ruhi-core/src/extensions.rs) 持續擴展台語白話字／客語羅馬字等擴充套件；在維持 `35 ms` 側車延遲上限與不退步閘門之前提下，評估更長跨句脈絡與高技術文件比例語料。
