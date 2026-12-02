@@ -11,6 +11,7 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 
 $ExeCandidates = @(
+    (Join-Path $PSScriptRoot "ruhi_reranker.exe"),
     (Join-Path $RepoRoot "ruhi-core\target\release\ruhi_reranker.exe"),
     (Join-Path $RepoRoot "dist\ruhi_reranker.exe"),
     (Join-Path $RepoRoot "ruhi_reranker.exe")
@@ -23,6 +24,7 @@ if (-not $ExePath) {
 
 if ([string]::IsNullOrWhiteSpace($ModelPath)) {
     $ModelCandidates = @(
+        (Join-Path $PSScriptRoot "data\rlnm_zh_tw.bin"),
         (Join-Path $RepoRoot "ruhi_lexicon\data\rlnm_zh_tw.bin"),
         (Join-Path $RepoRoot "data\rlnm_zh_tw.bin"),
         (Join-Path $RepoRoot "dist\data\rlnm_zh_tw.bin")

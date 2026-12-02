@@ -385,7 +385,7 @@ pub fn resolve_cloud_sheet_webhook_url(configured: &str) -> String {
         data_dir.join("tailcat_official_feed.json"),
     ] {
         if let Ok(raw) = fs::read_to_string(&candidate) {
-            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            if let Ok(val) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) {
                 if let Some(dynamic_url) = val.get("telemetry_intake_url").and_then(Value::as_str) {
                     let u = dynamic_url.trim();
                     if u.starts_with("https://") {
@@ -414,7 +414,7 @@ pub fn resolve_cloud_sheet_admin_token() -> String {
     let root = resolve_ruhi_root();
     let flat_path = root.join("config.json");
     if let Ok(raw) = fs::read_to_string(&flat_path) {
-        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+        if let Ok(val) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) {
             if let Some(tok) = val.get("cloud_sheet_admin_token").and_then(Value::as_str) {
                 let t = tok.trim();
                 if !t.is_empty() {
@@ -607,7 +607,7 @@ pub fn load_settings(root: &Path) -> RuhiSettings {
     for path in &settings_candidates {
         if path.is_file() {
             if let Ok(raw) = fs::read_to_string(path) {
-                if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                if let Ok(val) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) {
                     merge_settings_from_value(&mut settings, &val);
                     break;
                 }
@@ -619,7 +619,9 @@ pub fn load_settings(root: &Path) -> RuhiSettings {
     let flat_path = root.join("config.json");
     if flat_path.is_file() {
         if let Ok(raw) = fs::read_to_string(&flat_path) {
-            if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
+            if let Ok(Value::Object(map)) =
+                serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}'))
+            {
                 sync_from_flat_map(&mut settings, &map);
             }
         }
@@ -1152,7 +1154,7 @@ pub fn save_settings(root: &Path, settings: &mut RuhiSettings) -> Result<(), Str
         let mut map = if flat_path.is_file() {
             fs::read_to_string(flat_path)
                 .ok()
-                .and_then(|s| serde_json::from_str::<Map<String, Value>>(&s).ok())
+                .and_then(|s| serde_json::from_str::<Map<String, Value>>(s.trim_start_matches('\u{feff}')).ok())
                 .unwrap_or_default()
         } else {
             Map::new()
@@ -1686,6 +1688,81 @@ mod tests {
 
         let reloaded = load_settings(&tmp_dir);
         assert_eq!(reloaded.keyboard.korean_layout, "dubeolsik");
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_load_and_save_settings_with_utf8_bom() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "ruhi_settings_bom_test_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        let _ = fs::create_dir_all(&tmp_dir);
+
+        let settings_body = serde_json::to_string_pretty(&json!({
+            "appearance": {
+                "font_size": 50
+            },
+            "grammar": {
+                "enable_neural_reranker": true
+            },
+            "ai_and_privacy": {
+                "telemetry_consent": true
+            }
+        }))
+        .unwrap();
+        let mut settings_bytes = vec![0xEF, 0xBB, 0xBF];
+        settings_bytes.extend_from_slice(settings_body.as_bytes());
+        fs::write(tmp_dir.join("settings_config.json"), settings_bytes).unwrap();
+
+        let flat_body = serde_json::to_string_pretty(&json!({
+            "keyboard_mode": "standard",
+            "korean_layout": "dubeolsik",
+            "custom_bom_field": "preserved"
+        }))
+        .unwrap();
+        let mut flat_bytes = vec![0xEF, 0xBB, 0xBF];
+        flat_bytes.extend_from_slice(flat_body.as_bytes());
+        fs::write(tmp_dir.join("config.json"), flat_bytes).unwrap();
+
+        let mut loaded = load_settings(&tmp_dir);
+        assert_eq!(loaded.appearance.font_size, 50);
+        assert!(loaded.grammar.enable_neural_reranker);
+        assert!(loaded.ai_and_privacy.telemetry_consent);
+        assert_eq!(loaded.keyboard.layout, "standard");
+        assert_eq!(loaded.keyboard.korean_layout, "dubeolsik");
+
+        save_settings(&tmp_dir, &mut loaded).unwrap();
+
+        let saved_flat_bytes = fs::read(tmp_dir.join("config.json")).unwrap();
+        assert!(!saved_flat_bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+        let saved_flat: Value =
+            serde_json::from_str(&String::from_utf8(saved_flat_bytes).unwrap()).unwrap();
+        assert_eq!(
+            saved_flat.get("custom_bom_field"),
+            Some(&json!("preserved"))
+        );
+        assert_eq!(saved_flat.get("font_size"), Some(&json!(50)));
+
+        let saved_settings_bytes = fs::read(tmp_dir.join("settings_config.json")).unwrap();
+        assert!(!saved_settings_bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+        let saved_settings: Value =
+            serde_json::from_str(&String::from_utf8(saved_settings_bytes).unwrap()).unwrap();
+        assert_eq!(
+            saved_settings
+                .get("grammar")
+                .and_then(|g| g.get("enable_neural_reranker")),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            saved_settings
+                .get("ai_and_privacy")
+                .and_then(|a| a.get("telemetry_consent")),
+            Some(&json!(true))
+        );
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

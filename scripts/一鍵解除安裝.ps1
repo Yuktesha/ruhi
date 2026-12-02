@@ -39,9 +39,9 @@ foreach ($c in $dllCandidates) {
     }
 }
 
-# 暫停 ctfmon
+# 暫停 ctfmon 與神經語言模型重排側車進程（避免解除安裝時鎖檔）
 try {
-    Get-Process -Name ctfmon -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Get-Process -Name ctfmon, ruhi_reranker -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 } catch {}
 Start-Sleep -Milliseconds 300
 

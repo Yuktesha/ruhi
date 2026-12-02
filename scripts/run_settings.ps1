@@ -5,8 +5,7 @@ $ErrorActionPreference = 'Stop'
 $rustCandidates = @(
     (Join-Path $PSScriptRoot "ruhi-settings.exe"),
     (Join-Path (Split-Path -Parent $PSScriptRoot) "ruhi-settings.exe"),
-    (Join-Path (Split-Path -Parent $PSScriptRoot) "ruhi-settings\target\release\ruhi-settings.exe"),
-    "C:\ATGprjs\ruhi\ruhi-settings.exe"
+    (Join-Path (Split-Path -Parent $PSScriptRoot) "ruhi-settings\target\release\ruhi-settings.exe")
 )
 
 foreach ($rc in $rustCandidates) {

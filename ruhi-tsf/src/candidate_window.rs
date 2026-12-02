@@ -355,7 +355,7 @@ pub fn get_mode_menu_items_i18n(ui_lang: &str) -> &'static [(u32, &'static str, 
         "en-US" => &[
             (2001, "hsu", "Hsu Bopomofo (HSU)\tCtrl/Shift + CapsLock"),
             (2005, "japanese", "Japanese Romaji (JA)\tCtrl/Shift + CapsLock"),
-            (2009, "korean", "Korean Romaja (KO)\tCtrl/Shift + CapsLock"),
+            (2009, "korean", "Korean (KO)\tCtrl/Shift + CapsLock"),
             (2004, "cangjie", "Cangjie (CJ)\tCtrl/Shift + CapsLock"),
             (2007, "array30", "Array 30 (AR)\tCtrl/Shift + CapsLock"),
             (2010, "four_corner", "Four-Corner 4x5 Numpad (4C)\tCtrl/Shift + CapsLock"),
@@ -366,7 +366,7 @@ pub fn get_mode_menu_items_i18n(ui_lang: &str) -> &'static [(u32, &'static str, 
         "ja-JP" => &[
             (2001, "hsu", "許氏双拼注音 (許)\tCtrl/Shift + CapsLock"),
             (2005, "japanese", "日本語ローマ字入力 (日)\tCtrl/Shift + CapsLock"),
-            (2009, "korean", "韓国語ローマ字入力 (韓)\tCtrl/Shift + CapsLock"),
+            (2009, "korean", "韓国語入力 (韓)\tCtrl/Shift + CapsLock"),
             (2004, "cangjie", "倉頡入力 (倉)\tCtrl/Shift + CapsLock"),
             (2007, "array30", "行列 30 入力 (行)\tCtrl/Shift + CapsLock"),
             (2010, "four_corner", "スマート四角号碼 4×5 テンキー (四)\tCtrl/Shift + CapsLock"),
@@ -377,7 +377,7 @@ pub fn get_mode_menu_items_i18n(ui_lang: &str) -> &'static [(u32, &'static str, 
         "ko-KR" => &[
             (2001, "hsu", "허씨 쌍핀 주음 (許)\tCtrl/Shift + CapsLock"),
             (2005, "japanese", "일본어 로마자 입력 (日)\tCtrl/Shift + CapsLock"),
-            (2009, "korean", "한국어 로마자 입력 (한)\tCtrl/Shift + CapsLock"),
+            (2009, "korean", "한국어 입력 (한)\tCtrl/Shift + CapsLock"),
             (2004, "cangjie", "창힐 입력기 (倉)\tCtrl/Shift + CapsLock"),
             (2007, "array30", "행렬 30 입력기 (行)\tCtrl/Shift + CapsLock"),
             (2010, "four_corner", "스마트 사각호마 4×5 숫자패드 (四)\tCtrl/Shift + CapsLock"),
@@ -388,7 +388,7 @@ pub fn get_mode_menu_items_i18n(ui_lang: &str) -> &'static [(u32, &'static str, 
         _ => &[
             (2001, "hsu", "許氏雙拼注音 (許)\tCtrl/Shift + CapsLock"),
             (2005, "japanese", "日文羅馬字輸入 (日)\tCtrl/Shift + CapsLock"),
-            (2009, "korean", "韓文羅馬拼音輸入 (韓)\tCtrl/Shift + CapsLock"),
+            (2009, "korean", "韓文輸入法 (韓)\tCtrl/Shift + CapsLock"),
             (2004, "cangjie", "倉頡輸入法 (倉)\tCtrl/Shift + CapsLock"),
             (2007, "array30", "行列 30 輸入法 (行)\tCtrl/Shift + CapsLock"),
             (2010, "four_corner", "智慧型四角號碼 4×5 小鍵盤 (四)\tCtrl/Shift + CapsLock"),
@@ -588,7 +588,7 @@ pub unsafe fn update_tray_icon_for_hwnd(hwnd: HWND, force: bool) {
     let cfg_mode = if need_disk_read && paths.config.exists() {
         std::fs::read_to_string(&paths.config)
             .ok()
-            .and_then(|c| serde_json::from_str::<serde_json::Value>(&c).ok())
+            .and_then(|c| serde_json::from_str::<serde_json::Value>(c.trim_start_matches('\u{feff}')).ok())
             .and_then(|v| v.get("keyboard_mode").and_then(|m| m.as_str()).map(|s| s.to_string()))
     } else {
         None
@@ -1911,7 +1911,7 @@ pub fn save_desk_position(x: i32, y: i32) {
     let paths = crate::service::RuhiPaths::resolve();
     if paths.config.exists() {
         if let Ok(content) = std::fs::read_to_string(&paths.config) {
-            if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&content) {
+            if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(content.trim_start_matches('\u{feff}')) {
                 val["desk_x"] = serde_json::Value::from(x);
                 val["desk_y"] = serde_json::Value::from(y);
                 if let Ok(new_content) = serde_json::to_string_pretty(&val) {
@@ -1940,7 +1940,7 @@ pub fn save_ui_appearance_to_configs(
     for cfg_path in &flat_targets {
         if cfg_path.exists() {
             if let Ok(content) = std::fs::read_to_string(cfg_path) {
-                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&content) {
+                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(content.trim_start_matches('\u{feff}')) {
                     val["font_size"] = serde_json::Value::from(font_size);
                     val["candidate_font_size"] = serde_json::Value::from(candidate_font_size);
                     val["desk_opacity"] = serde_json::Value::from(desk_opacity);
@@ -1963,7 +1963,7 @@ pub fn save_ui_appearance_to_configs(
     for st_path in &studio_targets {
         if st_path.exists() {
             if let Ok(content) = std::fs::read_to_string(st_path) {
-                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&content) {
+                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(content.trim_start_matches('\u{feff}')) {
                     if let Some(app) = val.get_mut("appearance").and_then(|v| v.as_object_mut()) {
                         app.insert("font_size".to_string(), serde_json::Value::from(font_size));
                         app.insert("candidate_font_size".to_string(), serde_json::Value::from(candidate_font_size));
@@ -3606,7 +3606,7 @@ pub fn save_keyboard_mode_with_last(mode: &str, last_mode: Option<&str>) {
     for cfg_path in &flat_targets {
         if cfg_path.exists() {
             if let Ok(content) = std::fs::read_to_string(cfg_path) {
-                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&content) {
+                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(content.trim_start_matches('\u{feff}')) {
                     if let Some(ref lm) = resolved_last {
                         val["last_keyboard_mode"] = serde_json::Value::from(lm.clone());
                     } else if let Some(prev) = val.get("keyboard_mode").and_then(|v| v.as_str()) {
@@ -3633,7 +3633,7 @@ pub fn save_keyboard_mode_with_last(mode: &str, last_mode: Option<&str>) {
     for st_path in &studio_targets {
         if st_path.exists() {
             if let Ok(content) = std::fs::read_to_string(st_path) {
-                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&content) {
+                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(content.trim_start_matches('\u{feff}')) {
                     if let Some(kb) = val.get_mut("keyboard").and_then(|v| v.as_object_mut()) {
                         kb.insert("layout".to_string(), serde_json::Value::from(mode));
                         kb.insert("default_mode".to_string(), serde_json::Value::from(mode));
@@ -3669,7 +3669,7 @@ pub fn save_shift_down_mode(mode: &str) {
     for cfg_path in &flat_targets {
         if cfg_path.exists() {
             if let Ok(content) = std::fs::read_to_string(cfg_path) {
-                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&content) {
+                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(content.trim_start_matches('\u{feff}')) {
                     val["shift_down_mode"] = serde_json::Value::from(norm.clone());
                     if let Ok(new_content) = serde_json::to_string_pretty(&val) {
                         let _ = std::fs::write(cfg_path, new_content);
@@ -3688,7 +3688,7 @@ pub fn save_shift_down_mode(mode: &str) {
     for st_path in &studio_targets {
         if st_path.exists() {
             if let Ok(content) = std::fs::read_to_string(st_path) {
-                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&content) {
+                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(content.trim_start_matches('\u{feff}')) {
                     if let Some(kb) = val.get_mut("keyboard").and_then(|v| v.as_object_mut()) {
                         kb.insert("shift_down_mode".to_string(), serde_json::Value::from(norm.clone()));
                         if let Ok(new_content) = serde_json::to_string_pretty(&val) {
@@ -3715,7 +3715,7 @@ pub fn save_capslock_switch_mode(capslock_switch: &str) {
     for cfg_path in &flat_targets {
         if cfg_path.exists() {
             if let Ok(content) = std::fs::read_to_string(cfg_path) {
-                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&content) {
+                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(content.trim_start_matches('\u{feff}')) {
                     val["capslock_switch"] = serde_json::Value::from(capslock_switch);
                     if let Ok(new_content) = serde_json::to_string_pretty(&val) {
                         let _ = std::fs::write(cfg_path, new_content);
@@ -3734,7 +3734,7 @@ pub fn save_capslock_switch_mode(capslock_switch: &str) {
     for st_path in &studio_targets {
         if st_path.exists() {
             if let Ok(content) = std::fs::read_to_string(st_path) {
-                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&content) {
+                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(content.trim_start_matches('\u{feff}')) {
                     if let Some(kb) = val.get_mut("keyboard").and_then(|v| v.as_object_mut()) {
                         kb.insert("capslock_switch".to_string(), serde_json::Value::from(capslock_switch));
                         if let Ok(new_content) = serde_json::to_string_pretty(&val) {
@@ -3764,7 +3764,7 @@ pub fn save_fullwidth_mode(fullwidth: bool) {
     for cfg_path in &flat_targets {
         if cfg_path.exists() {
             if let Ok(content) = std::fs::read_to_string(cfg_path) {
-                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&content) {
+                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(content.trim_start_matches('\u{feff}')) {
                     val["fullwidth_mode"] = serde_json::Value::from(fullwidth);
                     if let Ok(new_content) = serde_json::to_string_pretty(&val) {
                         let _ = std::fs::write(cfg_path, new_content);
@@ -3783,7 +3783,7 @@ pub fn save_fullwidth_mode(fullwidth: bool) {
     for st_path in &studio_targets {
         if st_path.exists() {
             if let Ok(content) = std::fs::read_to_string(st_path) {
-                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&content) {
+                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(content.trim_start_matches('\u{feff}')) {
                     if let Some(kb) = val.get_mut("keyboard").and_then(|v| v.as_object_mut()) {
                         kb.insert("fullwidth_mode".to_string(), serde_json::Value::from(fullwidth));
                         if let Ok(new_content) = serde_json::to_string_pretty(&val) {

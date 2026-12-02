@@ -130,6 +130,8 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   DllPath: string;
   AppDir: string;
+  TelemetryVal: string;
+  NeuralVal: string;
 begin
   if CurStep = ssPostInstall then
   begin
@@ -178,17 +180,29 @@ begin
       'Software\Microsoft\CTF\SortOrder\AssemblyItem\0x00000404\{34745C63-B2F0-4784-8B67-5E12C8701A31}\00000000',
       'KeyboardLayout', $04040404);
 
-    // 5. 依據使用者安裝時勾選之同意狀態寫入 config.json (telemetry_consent)
+    // 5. 依據使用者安裝時勾選之同意狀態寫入無 BOM UTF-8 之 config.json 與 settings_config.json (telemetry_consent)
     if WizardIsTaskSelected('telemetry_consent') then
-      ExecCmd('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -Command "$p=''' + AppDir + '\config.json''; if(Test-Path $p){$j=Get-Content $p -Raw -Encoding UTF8|ConvertFrom-Json; $j|Add-Member -NotePropertyName telemetry_consent -NotePropertyValue $true -Force; $j|ConvertTo-Json -Depth 5|Set-Content $p -Encoding UTF8}"')
+      TelemetryVal := '$true'
     else
-      ExecCmd('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -Command "$p=''' + AppDir + '\config.json''; if(Test-Path $p){$j=Get-Content $p -Raw -Encoding UTF8|ConvertFrom-Json; $j|Add-Member -NotePropertyName telemetry_consent -NotePropertyValue $false -Force; $j|ConvertTo-Json -Depth 5|Set-Content $p -Encoding UTF8}"');
+      TelemetryVal := '$false';
+    ExecCmd('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -Command "' +
+      '$enc = New-Object System.Text.UTF8Encoding($false); ' +
+      '$p = ''' + AppDir + '\config.json''; ' +
+      'if (Test-Path $p) { $j = Get-Content $p -Raw -Encoding UTF8 | ConvertFrom-Json; $j | Add-Member -NotePropertyName telemetry_consent -NotePropertyValue ' + TelemetryVal + ' -Force; [System.IO.File]::WriteAllText($p, ($j | ConvertTo-Json -Depth 5), $enc) }; ' +
+      '$sp = ''' + AppDir + '\settings_config.json''; ' +
+      'if (Test-Path $sp) { $sj = Get-Content $sp -Raw -Encoding UTF8 | ConvertFrom-Json; if (-not $sj.PSObject.Properties[''ai_and_privacy''] -or $null -eq $sj.ai_and_privacy) { $sj | Add-Member -NotePropertyName ai_and_privacy -NotePropertyValue ([PSCustomObject]@{}) -Force }; $sj.ai_and_privacy | Add-Member -NotePropertyName telemetry_consent -NotePropertyValue ' + TelemetryVal + ' -Force; [System.IO.File]::WriteAllText($sp, ($sj | ConvertTo-Json -Depth 5), $enc) }"');
 
-    // 5b. 依據使用者安裝時勾選之選配輕量神經重排寫入 config.json (enable_neural_reranker / lambda / timeout_ms)
+    // 5b. 依據使用者安裝時勾選之選配輕量神經重排寫入無 BOM UTF-8 之 config.json 與 settings_config.json (enable_neural_reranker / lambda / timeout_ms)
     if WizardIsTaskSelected('enable_neural_reranker') then
-      ExecCmd('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -Command "$p=''' + AppDir + '\config.json''; if(Test-Path $p){$j=Get-Content $p -Raw -Encoding UTF8|ConvertFrom-Json; $j|Add-Member -NotePropertyName enable_neural_reranker -NotePropertyValue $true -Force; if(-not $j.PSObject.Properties[''neural_reranker_lambda'']){$j|Add-Member -NotePropertyName neural_reranker_lambda -NotePropertyValue 4.5 -Force}; if(-not $j.PSObject.Properties[''neural_reranker_timeout_ms'']){$j|Add-Member -NotePropertyName neural_reranker_timeout_ms -NotePropertyValue 35 -Force}; $j|ConvertTo-Json -Depth 5|Set-Content $p -Encoding UTF8}"')
+      NeuralVal := '$true'
     else
-      ExecCmd('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -Command "$p=''' + AppDir + '\config.json''; if(Test-Path $p){$j=Get-Content $p -Raw -Encoding UTF8|ConvertFrom-Json; $j|Add-Member -NotePropertyName enable_neural_reranker -NotePropertyValue $false -Force; if(-not $j.PSObject.Properties[''neural_reranker_lambda'']){$j|Add-Member -NotePropertyName neural_reranker_lambda -NotePropertyValue 4.5 -Force}; if(-not $j.PSObject.Properties[''neural_reranker_timeout_ms'']){$j|Add-Member -NotePropertyName neural_reranker_timeout_ms -NotePropertyValue 35 -Force}; $j|ConvertTo-Json -Depth 5|Set-Content $p -Encoding UTF8}"');
+      NeuralVal := '$false';
+    ExecCmd('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -Command "' +
+      '$enc = New-Object System.Text.UTF8Encoding($false); ' +
+      '$p = ''' + AppDir + '\config.json''; ' +
+      'if (Test-Path $p) { $j = Get-Content $p -Raw -Encoding UTF8 | ConvertFrom-Json; $j | Add-Member -NotePropertyName enable_neural_reranker -NotePropertyValue ' + NeuralVal + ' -Force; if (-not $j.PSObject.Properties[''neural_reranker_lambda'']) { $j | Add-Member -NotePropertyName neural_reranker_lambda -NotePropertyValue 4.5 -Force }; if (-not $j.PSObject.Properties[''neural_reranker_timeout_ms'']) { $j | Add-Member -NotePropertyName neural_reranker_timeout_ms -NotePropertyValue 35 -Force }; [System.IO.File]::WriteAllText($p, ($j | ConvertTo-Json -Depth 5), $enc) }; ' +
+      '$sp = ''' + AppDir + '\settings_config.json''; ' +
+      'if (Test-Path $sp) { $sj = Get-Content $sp -Raw -Encoding UTF8 | ConvertFrom-Json; if (-not $sj.PSObject.Properties[''grammar''] -or $null -eq $sj.grammar) { $sj | Add-Member -NotePropertyName grammar -NotePropertyValue ([PSCustomObject]@{}) -Force }; $sj.grammar | Add-Member -NotePropertyName enable_neural_reranker -NotePropertyValue ' + NeuralVal + ' -Force; if (-not $sj.grammar.PSObject.Properties[''neural_reranker_lambda'']) { $sj.grammar | Add-Member -NotePropertyName neural_reranker_lambda -NotePropertyValue 4.5 -Force }; if (-not $sj.grammar.PSObject.Properties[''neural_reranker_timeout_ms'']) { $sj.grammar | Add-Member -NotePropertyName neural_reranker_timeout_ms -NotePropertyValue 35 -Force }; [System.IO.File]::WriteAllText($sp, ($sj | ConvertTo-Json -Depth 5), $enc) }"');
 
     // 6. 重新喚起文字服務框架
     StartCtfmon();

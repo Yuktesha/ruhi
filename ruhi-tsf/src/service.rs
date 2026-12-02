@@ -1329,6 +1329,22 @@ fn resolve_sidecar_paths(paths: &RuhiPaths) -> (Option<std::path::PathBuf>, Opti
     (exe, model)
 }
 
+/// 判斷 Shift+大寫字母是否應略過中文直出，交由特殊子模式或韓文兩式引擎處理緊音與複母音。
+fn is_shift_upper_bypass_mode(e: &ruhi::engine::RuhiEngine) -> bool {
+    e.inline_longkan_active
+        || e.is_backslash_escape_pending()
+        || matches!(
+            e.mode,
+            ruhi::engine::EngineMode::QuickNum
+                | ruhi::engine::EngineMode::TemplateSelect
+                | ruhi::engine::EngineMode::LexiconSwitch
+        )
+        || (matches!(
+            e.keyboard_mode.as_str(),
+            "korean" | "ko" | "hangul" | "romaja"
+        ) && e.korean.is_dubeolsik_mode())
+}
+
 pub fn load_ruhi_config(paths: &RuhiPaths) -> RuhiConfig {
     #[cfg(test)]
     let _kr_layout_guard = TEST_KR_LAYOUT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -1351,7 +1367,8 @@ pub fn load_ruhi_config(paths: &RuhiPaths) -> RuhiConfig {
                 }
             }
             if let Ok(content) = std::fs::read_to_string(&paths.config) {
-                if let Ok(cfg) = serde_json::from_str::<RuhiConfig>(&content) {
+                let content = content.trim_start_matches('\u{feff}');
+                if let Ok(cfg) = serde_json::from_str::<RuhiConfig>(content) {
                     logger::log(&format!(
                         "Loaded config from {:?}: punct_mode={}, quick_key={}",
                         paths.config, cfg.punctuation_commit_mode, cfg.candidate_quick_key
@@ -1360,7 +1377,7 @@ pub fn load_ruhi_config(paths: &RuhiPaths) -> RuhiConfig {
                         cfg.variant_memory_enabled,
                         &cfg.variant_preset,
                     );
-                    if let Ok(raw) = serde_json::from_str::<serde_json::Value>(&content) {
+                    if let Ok(raw) = serde_json::from_str::<serde_json::Value>(content) {
                         sync_korean_layout_from_raw(&raw);
                         let env_default =
                             ruhi::router::neural_reranker::NeuralRerankerConfig::default();
@@ -1408,13 +1425,13 @@ pub fn save_ruhi_config(paths: &RuhiPaths, config: &RuhiConfig) {
         targets.dedup();
         let fallback_base = std::fs::read_to_string(&paths.config)
             .ok()
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.trim_start_matches('\u{feff}')).ok())
             .and_then(|v| v.as_object().cloned());
         for t in &targets {
             if t == &paths.config || t.exists() {
                 let mut merged = std::fs::read_to_string(t)
                     .ok()
-                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.trim_start_matches('\u{feff}')).ok())
                     .and_then(|v| v.as_object().cloned())
                     .or_else(|| fallback_base.clone())
                     .unwrap_or_default();
@@ -3784,14 +3801,7 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                 .engine
                 .lock()
                 .map(|e| {
-                    let special = e.inline_longkan_active
-                        || e.is_backslash_escape_pending()
-                        || matches!(
-                            e.mode,
-                            ruhi::engine::EngineMode::QuickNum
-                                | ruhi::engine::EngineMode::TemplateSelect
-                                | ruhi::engine::EngineMode::LexiconSwitch
-                        );
+                    let special = is_shift_upper_bypass_mode(&e);
                     (e.is_mixed_english_active(), e.fullwidth_mode, special)
                 })
                 .unwrap_or((false, false, false));
@@ -5766,6 +5776,7 @@ impl RuhiTextService_Impl {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn evaluate_test_key_down_with_mods(
         &self,
         vk: u32,
@@ -11993,5 +12004,89 @@ mod tests {
         assert!(!eng.korean.is_dubeolsik_mode());
 
         KOREAN_LAYOUT_DUBEOLSIK.store(prev, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[test]
+    fn test_load_and_save_ruhi_config_with_utf8_bom() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "ruhi_tsf_bom_cfg_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let cfg_path = tmp_dir.join("config.json");
+        let body = serde_json::to_string_pretty(&serde_json::json!({
+            "font_size": 48,
+            "punctuation_commit_mode": "C",
+            "keyboard_mode": "standard",
+            "enable_neural_reranker": false,
+            "telemetry_consent": true,
+            "custom_bom_keep": "ok"
+        }))
+        .unwrap();
+        let mut bytes = Vec::with_capacity(3 + body.len());
+        bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+        bytes.extend_from_slice(body.as_bytes());
+        std::fs::write(&cfg_path, &bytes).unwrap();
+
+        let mut paths = RuhiPaths::resolve();
+        paths.sandbox_dir = tmp_dir.clone();
+        paths.config = cfg_path.clone();
+
+        invalidate_config_cache();
+        let mut cfg = load_ruhi_config(&paths);
+        assert_eq!(cfg.font_size, 48);
+        assert_eq!(cfg.punctuation_commit_mode, "C");
+        assert_eq!(cfg.keyboard_mode, "standard");
+
+        cfg.font_size = 50;
+        save_ruhi_config(&paths, &cfg);
+        let saved_bytes = std::fs::read(&cfg_path).unwrap();
+        assert!(!saved_bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+        let saved_str = String::from_utf8(saved_bytes).unwrap();
+        let saved_val: serde_json::Value = serde_json::from_str(&saved_str).unwrap();
+        assert_eq!(saved_val.get("font_size").and_then(|v| v.as_i64()), Some(50));
+        assert_eq!(
+            saved_val.get("telemetry_consent").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        assert_eq!(
+            saved_val.get("custom_bom_keep").and_then(|v| v.as_str()),
+            Some("ok")
+        );
+
+        invalidate_config_cache();
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_korean_dubeolsik_shift_upper_not_hijacked_when_mixed_disabled() {
+        let mut eng = RuhiEngine::new();
+        eng.enable_mixed_english = false;
+        assert!(!eng.is_mixed_english_active());
+
+        eng.set_keyboard_mode("hsu");
+        assert!(!is_shift_upper_bypass_mode(&eng));
+
+        eng.set_keyboard_mode("korean");
+        eng.korean.set_dubeolsik_mode(false);
+        assert!(!is_shift_upper_bypass_mode(&eng));
+
+        eng.set_keyboard_mode("korean_2set");
+        assert!(eng.korean.is_dubeolsik_mode());
+        assert!(is_shift_upper_bypass_mode(&eng));
+
+        eng.process_key('Q');
+        eng.process_key('k');
+        assert_eq!(eng.korean.make_preedit(), "빠");
+        eng.korean.reset();
+
+        eng.process_key('r');
+        eng.process_key('O');
+        assert_eq!(eng.korean.make_preedit(), "걔");
     }
 }
