@@ -12,8 +12,18 @@
 - **右鍵選單四語正名與 `ruhi-tsf` 零編譯警告（[`candidate_window.rs`](ruhi-tsf/src/candidate_window.rs)、[`service.rs`](ruhi-tsf/src/service.rs)）**：更新繁中／英／日／韓右鍵選單韓文項目名稱為涵蓋羅馬拼音與標準兩式之命名，並為僅供測試呼叫之 `evaluate_test_key_down_with_mods` 標註 `#[cfg(test)]`，達成 `cargo build --release --manifest-path ruhi-tsf\Cargo.toml` 零警告編譯。
 
 ### 📦 發布策略與全套驗證數據
-- **先行發布 Windows 正式安裝版（2026-12-03）**：統一升版為 `0.9.9`（Crates／CMake）與 `0.9.9.12.3`（顯示與封裝版號）；於 GitHub 先行發布 Windows x64 Inno Setup 安裝版（`RuhI_Setup_v0.9.9.12.3.exe`）、可攜版（`RuhI_v0.9.9.12.3_Windows_x64.zip`）暨完整原始碼，Android、macOS、iOS 與 Linux 留待後續逐步釋出。
+- **先行發布 Windows 正式安裝版（2026-12-03）**：統一升版為 `0.9.9`（Crates／CMake）與 `0.9.9.12.3`（顯示與封裝版號）；於 GitHub 先行發布 Windows x64 Inno Setup 安裝版（`RuhI_Setup_v0.9.9.12.3.exe`）、可攜版（`RuhI_v0.9.9.12.3_Windows_x64.zip`）暨完整原始碼，Android、macOS、iOS 與 Linux 留待後續逐步釋出。在全平台正式安裝版齊備並穩定邁向 `v1.0.0` 前，後續版本將維持以 `0.9.10`～`0.9.999` 編號逐步推進。
 - **全套驗證通過（413 passed; 0 failed）**：`lint_scoring_rules.py --full` **`0` 違規**（`70,257` 行）、`ruhi-tsf --lib` **`36 passed; 0 failed`**（含 COM ABI 佈局不變性檢查）、`ruhi-settings` **`12 + 2 passed; 0 failed`**、`ruhi-session` **`23 passed; 0 failed`**、`ruhi-core --release --lib` **`336 passed; 0 failed; 9 ignored`**、`ruhi-core --release` 整合測試 **`4 passed; 0 failed; 1 ignored`**、`ruhi-android-jni` `cargo check` **`0` 錯誤**。
+
+### 🌱 初心與長期技術願景：邁向匿名群集自主演化的智慧輸入法
+- **核心理念**：透過匿名網路串聯具備本機 AI 語意分析師模型的如喜節點，以群集運算與群眾真實使用回饋，持續自主演化出更貼近語境的智慧輸入法。
+- **現已奠定之四塊關鍵地基**：
+  1. **可審查、可證偽的符號化知識交換**：以形式化構式規則、詞素標籤與受限權重（$|\text{bonus}| \le 35$）的 Tailcat 規則包作為交換單元，取代不透明的黑箱梯度聚合，確保每筆提案皆可檢驗、重現與回退。
+  2. **本機零迴歸驗證沙盒**：仰賴確定性的 Viterbi 詞網格解碼與規範檢核器（`lint_scoring_rules.py`），每個節點皆能獨立驗證外部規則是否造成既有語境退化。
+  3. **隱私優先的資料邊界**：透過 `ZeroPiiPrivacyFilter` 確立「擊鍵永不離機、僅提煉去識別化語意對照」的防線，保障個人書寫隱私。
+  4. **純 Rust 跨平台端側推論核心**：以 `ruhi-core`、`ruhi-session` 與純 CPU INT8 雙向神經重排器（`ruhi_reranker`），驗證高效能端側運算無須依賴雲端伺服器即可穩定運行。
+- **待成熟的後續拼圖（預估三至五年內逐步成形）**：消費級裝置高算力 NPU 與低位元量化小型語言模型（SLM）普及、匿名網路抗投毒與分散式零迴歸複驗共識（Byzantine Fault Tolerance），以及具數學隱私保證之差分隱私（Differential Privacy）與安全多方聚合機制。
+- **結語**：`v0.9.9.12.3` 是將純粹、可靠且值得信賴的輸入法種子播進真實世界的第一步；待端側算力與社群節點逐步匯聚，如喜已建置好的語言學沙盒與規則協議，將順理成章承接這份願景。
 
 ---
 

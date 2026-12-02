@@ -91,5 +91,5 @@
 ## 五、後續演進方向（`v0.9.9.12.3` Windows 先行發布暨跨平台後續規劃）
 
 1. **`2026-12-03` Windows `v0.9.9.12.3` 正式安裝版先行發布**：明日（`2026-12-03`）先行於 GitHub 發布 **`v0.9.9.12.3` Windows 10/11 正式安裝版（`RuhI_Setup_v0.9.9.12.3.exe` 與 `RuhI_v0.9.9.12.3_Windows_x64.zip`）暨全專案完整開源原始碼**。
-2. **其餘平台（Android／macOS／iOS／Linux）後續逐步釋出**：Android（[`ruhi-android/`](../ruhi-android/) ＋ [`ruhi-android-jni/`](../ruhi-android-jni/)）、Linux（[`ruhi-linux/`](../ruhi-linux/)）、macOS（[`ruhi-macos/`](../ruhi-macos/)）與 [`ruhi-session/`](../ruhi-session/) 完整原始碼與建置腳本皆留存於儲存庫並維持版本對齊，各平台正式安裝包留待後續依實機驗證節奏慢慢釋出。
+2. **其餘平台（Android／macOS／iOS／Linux）後續逐步釋出**：Android（[`ruhi-android/`](../ruhi-android/) ＋ [`ruhi-android-jni/`](../ruhi-android-jni/)）、Linux（[`ruhi-linux/`](../ruhi-linux/)）、macOS（[`ruhi-macos/`](../ruhi-macos/)）與 [`ruhi-session/`](../ruhi-session/) 完整原始碼與建置腳本皆留存於儲存庫並維持版本對齊，各平台正式安裝包留待後續依實機驗證節奏慢慢釋出；全平台齊備並穩定邁向 `v1.0.0` 前，維持以 `0.9.10`～`0.9.999` 版本號逐步前進。
 3. **社群擴充套件生態系（P2-4）與下一代模型（`C8+`）**：基於 [`extensions.rs`](../ruhi-core/src/extensions.rs) 持續擴展台語白話字／客語羅馬字等擴充套件；在維持 `35 ms` 側車延遲上限與不退步閘門之前提下，評估更長跨句脈絡與高技術文件比例語料。
