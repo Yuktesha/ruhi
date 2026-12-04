@@ -7934,15 +7934,40 @@ impl RuhiTextService_Impl {
             return self.handle_suppress_or_delete_word(ctx, start, end);
         }
 
+        let norm_bpm = ruhi::lexicon::LexiconEntry::normalize_bpm(&bpmf);
+        let auto_hc = ruhi::lexicon::LexiconEntry::extract_bpm_headcode(&norm_bpm);
+
         // 3. 確認對話框
+        let mut open_after_add = false;
         let need_confirm = self.config.lock().map(|c| c.confirm_add_word).unwrap_or(true);
         if need_confirm {
             let title = "如喜輸入法 - 新增自建詞確認";
             let instr = format!("確定要將「{}」加入使用者自建詞庫嗎？", word);
             let prev_display = prev_word.as_deref().unwrap_or("（無）");
+            let bpmf_display = if norm_bpm.is_empty() {
+                "（無，歐文／符號詞條）"
+            } else {
+                norm_bpm.as_str()
+            };
+            let word_len = word.chars().count();
+            let abbrev_hint = if !auto_hc.is_empty() {
+                if word_len >= 4 {
+                    format!(
+                        "\n縮略碼提示：自動頭碼「{}」；長詞建議點「加入並編輯」於行尾自訂簡短縮略碼，日後按 ` 或於歐文模式按 Tab 即可展開",
+                        auto_hc
+                    )
+                } else {
+                    format!(
+                        "\n縮略碼提示：自動頭碼「{}」（按 ` 鍵可快查；亦可按「加入並編輯」自訂縮略碼）",
+                        auto_hc
+                    )
+                }
+            } else {
+                "\n縮略碼提示：可點「加入並編輯」於行尾加上縮略碼（如 cdr），日後按 ` 或於歐文模式輸入縮略碼按 Tab 即可展開".to_string()
+            };
             let (sub_entries, _) = ruhi::lexicon::LexiconManager::decompose_entity_subentries(
                 &word,
-                &bpmf,
+                &norm_bpm,
                 safe_weight,
             );
             let sub_info = if sub_entries.is_empty() {
@@ -7952,19 +7977,21 @@ impl RuhiTextService_Impl {
                 format!("\n智慧拆分衍生詞：{}", names.join("、"))
             };
             let content = format!(
-                "詞彙：{}\n注音：{}\n安全基準權重：{}\n上下文引力前綴：{}{}",
-                word, bpmf, safe_weight, prev_display, sub_info
+                "詞彙：{}\n注音：{}\n安全基準權重：{}\n上下文引力前綴：{}{}{}",
+                word, bpmf_display, safe_weight, prev_display, sub_info, abbrev_hint
             );
-            let (confirmed, do_not_ask) = crate::user_word_dialog::show_confirm_dialog_with_tone(
+            let (choice, do_not_ask) = crate::user_word_dialog::show_confirm_dialog_with_options(
                 title,
                 &instr,
                 &content,
                 "不要再問我（日後直接加入）",
                 crate::user_word_dialog::ConfirmDialogTone::Primary,
+                Some("加入並編輯 (E)"),
             );
-            if !confirmed {
+            if choice == crate::user_word_dialog::ConfirmDialogChoice::Cancel {
                 return Ok(BOOL::from(true));
             }
+            open_after_add = choice == crate::user_word_dialog::ConfirmDialogChoice::ConfirmAndEdit;
             if do_not_ask {
                 if let Ok(mut cfg) = self.config.lock() {
                     cfg.confirm_add_word = false;
@@ -7977,13 +8004,13 @@ impl RuhiTextService_Impl {
         let ok = crate::user_word_dialog::add_user_word_entry(
             &paths,
             &word,
-            &bpmf,
+            &norm_bpm,
             safe_weight,
             prev_word.as_deref(),
         );
 
         if ok {
-            crate::user_word_dialog::log_user_word_event(&paths, &word, &full_text, &bpmf);
+            crate::user_word_dialog::log_user_word_event(&paths, &word, &full_text, &norm_bpm);
             self.deleted_words.lock().unwrap().remove(&word);
             let mgr = force_reload_lexicon(&paths);
             if let Ok(mut eng) = self.engine.lock() {
@@ -7997,6 +8024,18 @@ impl RuhiTextService_Impl {
         // 5. 解除選取狀態並重新整理預選顯示
         *self.sel_anchor.lock().unwrap() = None;
         self.sync_input_display(ctx)?;
+
+        if ok && open_after_add {
+            let user_dict_file = if paths.user_dict.exists() {
+                paths.user_dict.clone()
+            } else {
+                paths.sandbox_dir.join("user_dict.tsv")
+            };
+            if let Err(e) = crate::candidate_window::launch_quick_edit_file(&user_dict_file) {
+                logger::log(&format!("Failed to launch user_dict quick edit: {}", e));
+            }
+        }
+
         Ok(BOOL::from(true))
     }
 
@@ -8878,14 +8917,22 @@ impl RuhiTextService_Impl {
         // 1. 若有手動 Shift+方向鍵選取區間
         if let Some((start, end)) = manual_range {
             let sel_text: String = chars[start..end].iter().collect();
-            if chars[start..end].iter().all(|&c| is_western_char(c)) {
+            if chars[start..end]
+                .iter()
+                .all(|&c| is_western_char(c) || c.is_ascii_alphanumeric())
+            {
                 let prefix_before_word: String = chars[..start].iter().collect();
                 let next_after_word: String = chars[end..].iter().collect();
-                let mut cands = engine.western.lookup_contextual_up_arrow_candidates(
+                let mut cands = engine.lexicon.lookup_custom_abbrev_only_candidates(&sel_text);
+                for w in engine.western.lookup_contextual_up_arrow_candidates(
                     &prefix_before_word,
                     &sel_text,
                     &next_after_word,
-                );
+                ) {
+                    if !cands.contains(&w) {
+                        cands.push(w);
+                    }
+                }
                 cands.retain(|c| !del_words.contains(c));
                 return (start, (start, end), cands);
             }
@@ -8901,9 +8948,26 @@ impl RuhiTextService_Impl {
             return (r_idx, r_range, cands);
         }
 
-        // 2. 若游標所在處為拉丁／歐文字母（例如輸入 tks、dont、recieve，或頭碼 tbcj、llxf、drj、ljdr）
+        // 2. 若游標所在處為拉丁／歐文字母（例如輸入 tks、dont、recieve，或頭碼 tbcj、llxf、drj、ljdr，或自訂縮略語 cdr）
         let ch = chars[target_idx];
         if is_western_char(ch) {
+            let mut a_start = target_idx;
+            while a_start > 0 && chars[a_start - 1].is_ascii_alphanumeric() {
+                a_start -= 1;
+            }
+            let mut a_end = target_idx + 1;
+            while a_end < chars.len() && chars[a_end].is_ascii_alphanumeric() {
+                a_end += 1;
+            }
+            let alnum_word: String = chars[a_start..a_end].iter().collect();
+            if alnum_word.chars().any(|c| c.is_ascii_digit()) {
+                let mut alnum_cands = engine.lexicon.lookup_custom_abbrev_only_candidates(&alnum_word);
+                alnum_cands.retain(|c| !del_words.contains(c));
+                if !alnum_cands.is_empty() {
+                    return (a_start, (a_start, a_end), alnum_cands);
+                }
+            }
+
             let mut w_start = target_idx;
             while w_start > 0 && is_western_char(chars[w_start - 1]) {
                 w_start -= 1;
@@ -8948,22 +9012,39 @@ impl RuhiTextService_Impl {
             } else {
                 false
             };
-            let mut cands = Vec::new();
+            let custom_abbrev_cands = engine.lexicon.lookup_custom_abbrev_only_candidates(&word);
+            let mut cands = custom_abbrev_cands;
             if allow_headcode_primary {
                 if kb_mode == "cangjie" {
-                    cands.extend(engine.cangjie.table.lookup_phrase_headcode(&word, &engine.lexicon));
+                    for w in engine.cangjie.table.lookup_phrase_headcode(&word, &engine.lexicon) {
+                        if !cands.contains(&w) {
+                            cands.push(w);
+                        }
+                    }
                 } else if matches!(kb_mode.as_str(), "array30" | "ar30") {
-                    cands.extend(engine.array30.table.lookup_phrase_headcode(&word, &engine.lexicon));
+                    for w in engine.array30.table.lookup_phrase_headcode(&word, &engine.lexicon) {
+                        if !cands.contains(&w) {
+                            cands.push(w);
+                        }
+                    }
                 } else if matches!(kb_mode.as_str(), "longkan" | "lk") {
-                    cands.extend(engine.longkan.table.lookup_phrase_headcode(&word, &engine.lexicon));
+                    for w in engine.longkan.table.lookup_phrase_headcode(&word, &engine.lexicon) {
+                        if !cands.contains(&w) {
+                            cands.push(w);
+                        }
+                    }
                 } else {
                     let RuhiEngine { ref lexicon, ref mut transitions, .. } = *engine;
-                    cands.extend(lexicon.lookup_multi_char_headcode(
+                    for w in lexicon.lookup_multi_char_headcode(
                         &word,
                         &kb_mode,
                         prev_ctx.as_deref(),
                         Some(transitions),
-                    ));
+                    ) {
+                        if !cands.contains(&w) {
+                            cands.push(w);
+                        }
+                    }
                 }
                 for w in engine.western.lookup_up_arrow_candidates(&word) {
                     if !cands.contains(&w) {
@@ -9013,6 +9094,21 @@ impl RuhiTextService_Impl {
             }
             cands.retain(|c| !del_words.contains(c));
             return (w_start, (w_start, w_end), cands);
+        } else if ch.is_ascii_alphanumeric() {
+            let mut a_start = target_idx;
+            while a_start > 0 && chars[a_start - 1].is_ascii_alphanumeric() {
+                a_start -= 1;
+            }
+            let mut a_end = target_idx + 1;
+            while a_end < chars.len() && chars[a_end].is_ascii_alphanumeric() {
+                a_end += 1;
+            }
+            let alnum_word: String = chars[a_start..a_end].iter().collect();
+            let mut alnum_cands = engine.lexicon.lookup_custom_abbrev_only_candidates(&alnum_word);
+            alnum_cands.retain(|c| !del_words.contains(c));
+            if !alnum_cands.is_empty() {
+                return (a_start, (a_start, a_end), alnum_cands);
+            }
         }
 
         // 3. 跨軌救援與多字詞頭碼展開（Cross-Track Rescue & Headcode Expansion）：
@@ -12107,5 +12203,36 @@ mod tests {
         eng.process_key('r');
         eng.process_key('O');
         assert_eq!(eng.korean.make_preedit(), "걔");
+    }
+
+    #[test]
+    fn test_western_tab_expands_user_custom_abbrev_cdr_and_c4d() {
+        use ruhi::lexicon::LexiconEntry;
+
+        let svc = make_p1_t4_test_svc("english");
+        {
+            let mut eng = svc.engine.lock().unwrap();
+            let mut e_cdr = LexiconEntry::new("CorelDRAW", "", 880, "user", "TSF-Selection");
+            e_cdr.custom_abbrevs = vec!["cdr".to_string()];
+            e_cdr.is_user_word = true;
+            eng.lexicon.upsert_entry(e_cdr);
+
+            let mut e_c4d = LexiconEntry::new("Cinema 4D", "", 880, "user", "TSF-Selection");
+            e_c4d.custom_abbrevs = vec!["c4d".to_string()];
+            e_c4d.is_user_word = true;
+            eng.lexicon.upsert_entry(e_c4d);
+        }
+
+        let (_ti1, tr1, cands_cdr) = svc.detect_up_arrow_target_and_cands("cdr", 3);
+        assert_eq!(tr1, (0, 3));
+        assert_eq!(cands_cdr.first().map(String::as_str), Some("CorelDRAW"));
+
+        let (_ti2, tr2, cands_upper) = svc.detect_up_arrow_target_and_cands("use CDR", 7);
+        assert_eq!(tr2, (4, 7));
+        assert_eq!(cands_upper.first().map(String::as_str), Some("CorelDRAW"));
+
+        let (_ti3, tr3, cands_c4d) = svc.detect_up_arrow_target_and_cands("c4d", 3);
+        assert_eq!(tr3, (0, 3));
+        assert_eq!(cands_c4d.first().map(String::as_str), Some("Cinema 4D"));
     }
 }

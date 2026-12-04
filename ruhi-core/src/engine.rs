@@ -5414,8 +5414,14 @@ impl RuhiEngine {
         }
 
         // 2. 檢查歐文模式或跨軌高信心縮寫／拼字救援 (Cross-Track Rescue + Pillar 1/2 詞組前綴／語境消歧)
-        if !self.raw_ascii_buffer.is_empty()
-            && (self.is_latin_mode || self.western.has_high_confidence_rescue(&self.raw_ascii_buffer))
+        if (!self.raw_ascii_buffer.is_empty()
+            || (self.is_latin_mode && !self.composed_sentence.is_empty()))
+            && (self.is_latin_mode
+                || self.western.has_high_confidence_rescue(&self.raw_ascii_buffer)
+                || !self
+                    .lexicon
+                    .lookup_custom_abbrev_only_candidates(&self.raw_ascii_buffer)
+                    .is_empty())
         {
             let chars: Vec<char> = self.composed_sentence.chars().collect();
             let cur = self.cursor_pos.min(chars.len());
@@ -5456,6 +5462,11 @@ impl RuhiEngine {
             let mut cands = Vec::new();
             let next_after_word: String = chars[w_end.min(chars.len())..].iter().collect();
 
+            for w in self.lexicon.lookup_custom_abbrev_only_candidates(&target_tok) {
+                if !cands.contains(&w) {
+                    cands.push(w);
+                }
+            }
             for w in self.western.lookup_contextual_up_arrow_candidates(
                 &prefix_before_word,
                 &target_tok,

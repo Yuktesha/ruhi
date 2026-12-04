@@ -32,6 +32,14 @@ pub enum ConfirmDialogTone {
     Destructive,
 }
 
+/// 確認對話框回傳選項
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmDialogChoice {
+    Cancel,
+    Confirm,
+    ConfirmAndEdit,
+}
+
 /// 標記選取範圍後按 Enter / Shift+Enter 的動作分派
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectionEnterAction {
@@ -68,6 +76,11 @@ pub(crate) struct ConfirmDialogPalette {
     pub primary_bg_pressed: COLORREF,
     pub primary_border: COLORREF,
     pub primary_text: COLORREF,
+    pub extra_bg: COLORREF,
+    pub extra_bg_hover: COLORREF,
+    pub extra_bg_pressed: COLORREF,
+    pub extra_border: COLORREF,
+    pub extra_text: COLORREF,
     pub secondary_bg: COLORREF,
     pub secondary_bg_hover: COLORREF,
     pub secondary_bg_pressed: COLORREF,
@@ -84,23 +97,40 @@ pub(crate) struct ConfirmDialogPalette {
 impl ConfirmDialogPalette {
     pub(crate) fn for_theme(is_dark: bool, tone: ConfirmDialogTone) -> Self {
         if is_dark {
-            let (accent, primary_bg, primary_bg_hover, primary_bg_pressed, primary_border) =
-                match tone {
-                    ConfirmDialogTone::Primary => (
-                        COLORREF(0x0099D334), // #34D399
-                        COLORREF(0x00699605), // #059669
-                        COLORREF(0x0081B910), // #10B981
-                        COLORREF(0x00577804), // #047857
-                        COLORREF(0x0081B910), // #10B981
-                    ),
-                    ConfirmDialogTone::Destructive => (
-                        COLORREF(0x007171F8), // #F87171
-                        COLORREF(0x002626DC), // #DC2626
-                        COLORREF(0x004444EF), // #EF4444
-                        COLORREF(0x001C1CB9), // #B91C1C
-                        COLORREF(0x004444EF), // #EF4444
-                    ),
-                };
+            let (
+                accent,
+                primary_bg,
+                primary_bg_hover,
+                primary_bg_pressed,
+                primary_border,
+                extra_bg,
+                extra_bg_hover,
+                extra_bg_pressed,
+                extra_text,
+            ) = match tone {
+                ConfirmDialogTone::Primary => (
+                    COLORREF(0x0099D334), // #34D399
+                    COLORREF(0x00699605), // #059669
+                    COLORREF(0x0081B910), // #10B981
+                    COLORREF(0x00577804), // #047857
+                    COLORREF(0x0081B910), // #10B981
+                    COLORREF(0x00323B24), // #243B32
+                    COLORREF(0x003F4A2D), // #2D4A3F
+                    COLORREF(0x0028301D), // #1D3028
+                    COLORREF(0x00F1F8E8), // #E8F8F1
+                ),
+                ConfirmDialogTone::Destructive => (
+                    COLORREF(0x007171F8), // #F87171
+                    COLORREF(0x002626DC), // #DC2626
+                    COLORREF(0x004444EF), // #EF4444
+                    COLORREF(0x001C1CB9), // #B91C1C
+                    COLORREF(0x004444EF), // #EF4444
+                    COLORREF(0x0024243B), // #3B2424
+                    COLORREF(0x002C2C4D), // #4D2C2C
+                    COLORREF(0x001C1C30), // #301C1C
+                    COLORREF(0x00E2E2FE), // #FEE2E2
+                ),
+            };
             Self {
                 bg_main: COLORREF(0x00221E1E),            // #1E1E22
                 bg_footer: COLORREF(0x001E1A1A),          // #1A1A1E
@@ -113,6 +143,11 @@ impl ConfirmDialogPalette {
                 primary_bg_pressed,
                 primary_border,
                 primary_text: COLORREF(0x00FFFFFF),       // #FFFFFF
+                extra_bg,
+                extra_bg_hover,
+                extra_bg_pressed,
+                extra_border: accent,
+                extra_text,
                 secondary_bg: COLORREF(0x00352D2D),       // #2D2D35
                 secondary_bg_hover: COLORREF(0x00463B3B), // #3B3B46
                 secondary_bg_pressed: COLORREF(0x00292323), // #232329
@@ -126,23 +161,40 @@ impl ConfirmDialogPalette {
                 focus_ring: COLORREF(0x00ECE8E8),         // #E8E8EC
             }
         } else {
-            let (accent, primary_bg, primary_bg_hover, primary_bg_pressed, primary_border) =
-                match tone {
-                    ConfirmDialogTone::Primary => (
-                        COLORREF(0x00577804), // #047857
-                        COLORREF(0x00699605), // #059669
-                        COLORREF(0x00577804), // #047857
-                        COLORREF(0x00465F06), // #065F46
-                        COLORREF(0x00577804), // #047857
-                    ),
-                    ConfirmDialogTone::Destructive => (
-                        COLORREF(0x001C1CB9), // #B91C1C
-                        COLORREF(0x002626DC), // #DC2626
-                        COLORREF(0x001C1CB9), // #B91C1C
-                        COLORREF(0x001B1B99), // #991B1B
-                        COLORREF(0x001C1CB9), // #B91C1C
-                    ),
-                };
+            let (
+                accent,
+                primary_bg,
+                primary_bg_hover,
+                primary_bg_pressed,
+                primary_border,
+                extra_bg,
+                extra_bg_hover,
+                extra_bg_pressed,
+                extra_text,
+            ) = match tone {
+                ConfirmDialogTone::Primary => (
+                    COLORREF(0x00577804), // #047857
+                    COLORREF(0x00699605), // #059669
+                    COLORREF(0x00577804), // #047857
+                    COLORREF(0x00465F06), // #065F46
+                    COLORREF(0x00577804), // #047857
+                    COLORREF(0x00EEF4E6), // #E6F4EE
+                    COLORREF(0x00E1ECD3), // #D3ECE1
+                    COLORREF(0x00D3E2BF), // #BFE2D3
+                    COLORREF(0x00465F06), // #065F46
+                ),
+                ConfirmDialogTone::Destructive => (
+                    COLORREF(0x001C1CB9), // #B91C1C
+                    COLORREF(0x002626DC), // #DC2626
+                    COLORREF(0x001C1CB9), // #B91C1C
+                    COLORREF(0x001B1B99), // #991B1B
+                    COLORREF(0x001C1CB9), // #B91C1C
+                    COLORREF(0x00E2E2FE), // #FEE2E2
+                    COLORREF(0x00CACAFE), // #FECACA
+                    COLORREF(0x00A5A5FC), // #FCA5A5
+                    COLORREF(0x001B1B99), // #991B1B
+                ),
+            };
             Self {
                 bg_main: COLORREF(0x00F0F5F7),            // #F7F5F0
                 bg_footer: COLORREF(0x00E5EDF0),          // #F0EDE5
@@ -155,6 +207,11 @@ impl ConfirmDialogPalette {
                 primary_bg_pressed,
                 primary_border,
                 primary_text: COLORREF(0x00FFFFFF),       // #FFFFFF
+                extra_bg,
+                extra_bg_hover,
+                extra_bg_pressed,
+                extra_border: accent,
+                extra_text,
                 secondary_bg: COLORREF(0x00DAE3E7),       // #E7E3DA
                 secondary_bg_hover: COLORREF(0x00CAD6DC), // #DCD6CA
                 secondary_bg_pressed: COLORREF(0x00BAC8CF), // #CFC8BA
@@ -174,6 +231,7 @@ impl ConfirmDialogPalette {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ConfirmFocus {
     Yes,
+    Extra,
     No,
     Checkbox,
 }
@@ -182,6 +240,7 @@ enum ConfirmFocus {
 enum ConfirmHitTarget {
     None,
     Yes,
+    Extra,
     No,
     Checkbox,
 }
@@ -198,6 +257,7 @@ struct ConfirmDialogLayout {
     chk_label_rect: RECT,
     chk_hit_rect: RECT,
     yes_rect: RECT,
+    extra_rect: RECT,
     no_rect: RECT,
 }
 
@@ -208,8 +268,9 @@ struct ConfirmDialogState {
     instruction: String,
     content: String,
     verification_text: String,
+    extra_confirm_label: Option<String>,
     checked: bool,
-    confirmed: bool,
+    choice: ConfirmDialogChoice,
     closed: bool,
     focus: ConfirmFocus,
     hovered: ConfirmHitTarget,
@@ -274,6 +335,7 @@ unsafe fn compute_confirm_layout(
     instruction: &str,
     content: &str,
     verification_text: &str,
+    extra_confirm_label: Option<&str>,
 ) -> ConfirmDialogLayout {
     let sc = |v: f32| -> i32 { (v * dpi_scale).round() as i32 };
     let pad_x = sc(24.0);
@@ -285,6 +347,7 @@ unsafe fn compute_confirm_layout(
     let btn_gap = sc(10.0);
     let footer_h = sc(60.0);
     let has_verif = !verification_text.trim().is_empty();
+    let has_extra = extra_confirm_label.is_some();
 
     let screen_dc = GetDC(None);
     let mem_dc = CreateCompatibleDC(screen_dc);
@@ -292,6 +355,7 @@ unsafe fn compute_confirm_layout(
 
     let font_instr = create_ui_font(sc(17.0), FW_SEMIBOLD.0 as i32);
     let font_body = create_ui_font(sc(14.0), FW_NORMAL.0 as i32);
+    let font_btn = create_ui_font(sc(13.5), FW_SEMIBOLD.0 as i32);
     let font_verif = create_ui_font(sc(13.0), FW_NORMAL.0 as i32);
 
     let verif_text_w = if has_verif && !mem_dc.0.is_null() {
@@ -299,16 +363,37 @@ unsafe fn compute_confirm_layout(
     } else {
         0
     };
-    let chk_box_sz = sc(16.0);
-    let chk_gap = sc(8.0);
-    let footer_left_w = if has_verif {
-        chk_box_sz + chk_gap + verif_text_w + sc(16.0)
+    let extra_btn_w = if let Some(elbl) = extra_confirm_label {
+        let tw = if !mem_dc.0.is_null() {
+            measure_single_line_width(mem_dc, font_btn, elbl)
+        } else {
+            sc(96.0)
+        };
+        (tw + sc(28.0)).max(sc(126.0))
     } else {
         0
     };
-    let footer_right_w = btn_w * 2 + btn_gap;
-    let min_w_for_footer = pad_x * 2 + footer_left_w + footer_right_w;
-    let client_w = sc(476.0).max(min_w_for_footer).min(sc(660.0));
+
+    let chk_box_sz = sc(16.0);
+    let chk_gap = sc(8.0);
+    let min_w_for_footer = if has_extra {
+        let buttons_w = btn_w * 2 + extra_btn_w + btn_gap * 2;
+        let verif_row_w = if has_verif {
+            chk_box_sz + chk_gap + verif_text_w + sc(8.0)
+        } else {
+            0
+        };
+        pad_x * 2 + buttons_w.max(verif_row_w)
+    } else {
+        let footer_left_w = if has_verif {
+            chk_box_sz + chk_gap + verif_text_w + sc(16.0)
+        } else {
+            0
+        };
+        let footer_right_w = btn_w * 2 + btn_gap;
+        pad_x * 2 + footer_left_w + footer_right_w
+    };
+    let client_w = sc(476.0).max(min_w_for_footer).min(sc(680.0));
 
     let instr_left = pad_x + icon_sz + icon_gap;
     let instr_max_w = (client_w - pad_x - instr_left).max(sc(120.0));
@@ -330,6 +415,7 @@ unsafe fn compute_confirm_layout(
 
     let _ = DeleteObject(font_instr);
     let _ = DeleteObject(font_body);
+    let _ = DeleteObject(font_btn);
     let _ = DeleteObject(font_verif);
     if !mem_dc.0.is_null() {
         let _ = DeleteDC(mem_dc);
@@ -361,46 +447,91 @@ unsafe fn compute_confirm_layout(
         right: client_w - pad_x,
         bottom: content_top + content_h,
     };
-    let footer_top = content_rect.bottom + sc(18.0);
-    let client_h = footer_top + footer_h;
 
-    let no_rect = RECT {
-        left: client_w - pad_x - btn_w,
-        top: footer_top + (footer_h - btn_h) / 2,
-        right: client_w - pad_x,
-        bottom: footer_top + (footer_h + btn_h) / 2,
-    };
-    let yes_rect = RECT {
-        left: no_rect.left - btn_gap - btn_w,
-        top: no_rect.top,
-        right: no_rect.left - btn_gap,
-        bottom: no_rect.bottom,
-    };
-
-    let (chk_box_rect, chk_label_rect, chk_hit_rect) = if has_verif {
-        let box_top = footer_top + (footer_h - chk_box_sz) / 2;
+    let (footer_top, chk_box_rect, chk_label_rect, chk_hit_rect) = if has_extra && has_verif {
+        // rud()：三按鈕模式下將「不要再問我」核取列置於頁尾上方獨立橫列，避免與按鈕橫向擠壓
+        let verif_row_top = content_rect.bottom + sc(14.0);
+        let verif_row_h = sc(28.0);
+        let box_top = verif_row_top + (verif_row_h - chk_box_sz) / 2;
         let b_rc = RECT {
             left: pad_x,
             top: box_top,
             right: pad_x + chk_box_sz,
             bottom: box_top + chk_box_sz,
         };
-        let label_right = (yes_rect.left - sc(12.0)).min(b_rc.right + chk_gap + verif_text_w + sc(4.0));
+        let label_right = (client_w - pad_x).min(b_rc.right + chk_gap + verif_text_w + sc(4.0));
         let l_rc = RECT {
             left: b_rc.right + chk_gap,
-            top: footer_top + sc(8.0),
+            top: verif_row_top,
             right: label_right.max(b_rc.right + chk_gap),
-            bottom: footer_top + footer_h - sc(8.0),
+            bottom: verif_row_top + verif_row_h,
         };
         let h_rc = RECT {
             left: (b_rc.left - sc(4.0)).max(0),
-            top: footer_top + sc(8.0),
+            top: verif_row_top,
             right: l_rc.right,
-            bottom: footer_top + footer_h - sc(8.0),
+            bottom: verif_row_top + verif_row_h,
         };
-        (b_rc, l_rc, h_rc)
+        (verif_row_top + verif_row_h + sc(10.0), b_rc, l_rc, h_rc)
     } else {
-        (RECT::default(), RECT::default(), RECT::default())
+        let f_top = content_rect.bottom + sc(18.0);
+        if has_verif {
+            let box_top = f_top + (footer_h - chk_box_sz) / 2;
+            let b_rc = RECT {
+                left: pad_x,
+                top: box_top,
+                right: pad_x + chk_box_sz,
+                bottom: box_top + chk_box_sz,
+            };
+            let right_limit = client_w - pad_x - (btn_w * 2 + btn_gap) - sc(12.0);
+            let label_right = right_limit.min(b_rc.right + chk_gap + verif_text_w + sc(4.0));
+            let l_rc = RECT {
+                left: b_rc.right + chk_gap,
+                top: f_top + sc(8.0),
+                right: label_right.max(b_rc.right + chk_gap),
+                bottom: f_top + footer_h - sc(8.0),
+            };
+            let h_rc = RECT {
+                left: (b_rc.left - sc(4.0)).max(0),
+                top: f_top + sc(8.0),
+                right: l_rc.right,
+                bottom: f_top + footer_h - sc(8.0),
+            };
+            (f_top, b_rc, l_rc, h_rc)
+        } else {
+            (f_top, RECT::default(), RECT::default(), RECT::default())
+        }
+    };
+
+    let client_h = footer_top + footer_h;
+    let no_rect = RECT {
+        left: client_w - pad_x - btn_w,
+        top: footer_top + (footer_h - btn_h) / 2,
+        right: client_w - pad_x,
+        bottom: footer_top + (footer_h + btn_h) / 2,
+    };
+    let (extra_rect, yes_rect) = if has_extra {
+        let e_rc = RECT {
+            left: no_rect.left - btn_gap - extra_btn_w,
+            top: no_rect.top,
+            right: no_rect.left - btn_gap,
+            bottom: no_rect.bottom,
+        };
+        let y_rc = RECT {
+            left: e_rc.left - btn_gap - btn_w,
+            top: no_rect.top,
+            right: e_rc.left - btn_gap,
+            bottom: no_rect.bottom,
+        };
+        (e_rc, y_rc)
+    } else {
+        let y_rc = RECT {
+            left: no_rect.left - btn_gap - btn_w,
+            top: no_rect.top,
+            right: no_rect.left - btn_gap,
+            bottom: no_rect.bottom,
+        };
+        (RECT::default(), y_rc)
     };
 
     ConfirmDialogLayout {
@@ -415,6 +546,7 @@ unsafe fn compute_confirm_layout(
         chk_label_rect,
         chk_hit_rect,
         yes_rect,
+        extra_rect,
         no_rect,
     }
 }
@@ -687,8 +819,19 @@ unsafe fn paint_confirm_dialog(hwnd: HWND, hdc: HDC, state: &ConfirmDialogState)
         );
     }
 
-    // 繪製「是 (Y)」與「否 (N)」按鈕
+    // 繪製頁尾按鈕（含選配第三按鈕「加入並編輯 (E)」）
     let radius = sc(8.0).max(6);
+    let yes_label = if state.extra_confirm_label.is_some() {
+        "加入 (Y)"
+    } else {
+        "是 (Y)"
+    };
+    let no_label = if state.extra_confirm_label.is_some() {
+        "取消 (N)"
+    } else {
+        "否 (N)"
+    };
+
     let yes_bg = if state.pressed == ConfirmHitTarget::Yes {
         palette.primary_bg_pressed
     } else if state.hovered == ConfirmHitTarget::Yes {
@@ -705,8 +848,29 @@ unsafe fn paint_confirm_dialog(hwnd: HWND, hdc: HDC, state: &ConfirmDialogState)
         (state.focus == ConfirmFocus::Yes).then_some(palette.focus_ring),
         font_btn,
         palette.primary_text,
-        "是 (Y)",
+        yes_label,
     );
+
+    if let Some(ref extra_label) = state.extra_confirm_label {
+        let extra_bg = if state.pressed == ConfirmHitTarget::Extra {
+            palette.extra_bg_pressed
+        } else if state.hovered == ConfirmHitTarget::Extra {
+            palette.extra_bg_hover
+        } else {
+            palette.extra_bg
+        };
+        draw_rounded_button(
+            mem_dc,
+            lay.extra_rect,
+            radius,
+            extra_bg,
+            palette.extra_border,
+            (state.focus == ConfirmFocus::Extra).then_some(palette.focus_ring),
+            font_btn,
+            palette.extra_text,
+            extra_label,
+        );
+    }
 
     let no_bg = if state.pressed == ConfirmHitTarget::No {
         palette.secondary_bg_pressed
@@ -724,7 +888,7 @@ unsafe fn paint_confirm_dialog(hwnd: HWND, hdc: HDC, state: &ConfirmDialogState)
         (state.focus == ConfirmFocus::No).then_some(palette.focus_ring),
         font_btn,
         palette.secondary_text,
-        "否 (N)",
+        no_label,
     );
 
     let _ = DeleteObject(font_instr);
@@ -741,6 +905,8 @@ unsafe fn paint_confirm_dialog(hwnd: HWND, hdc: HDC, state: &ConfirmDialogState)
 fn hit_test_confirm(state: &ConfirmDialogState, x: i32, y: i32) -> ConfirmHitTarget {
     if pt_in_rect(&state.layout.yes_rect, x, y) {
         ConfirmHitTarget::Yes
+    } else if state.extra_confirm_label.is_some() && pt_in_rect(&state.layout.extra_rect, x, y) {
+        ConfirmHitTarget::Extra
     } else if pt_in_rect(&state.layout.no_rect, x, y) {
         ConfirmHitTarget::No
     } else if !state.verification_text.trim().is_empty()
@@ -812,6 +978,7 @@ unsafe extern "system" fn confirm_wnd_proc(
                         state.pressed = hit;
                         state.focus = match hit {
                             ConfirmHitTarget::Yes => ConfirmFocus::Yes,
+                            ConfirmHitTarget::Extra => ConfirmFocus::Extra,
                             ConfirmHitTarget::No => ConfirmFocus::No,
                             ConfirmHitTarget::Checkbox => ConfirmFocus::Checkbox,
                             ConfirmHitTarget::None => state.focus,
@@ -833,13 +1000,19 @@ unsafe extern "system" fn confirm_wnd_proc(
                         if hit == prev_pressed {
                             match hit {
                                 ConfirmHitTarget::Yes => {
-                                    state.confirmed = true;
+                                    state.choice = ConfirmDialogChoice::Confirm;
+                                    state.closed = true;
+                                    let _ = DestroyWindow(hwnd);
+                                    return LRESULT(0);
+                                }
+                                ConfirmHitTarget::Extra => {
+                                    state.choice = ConfirmDialogChoice::ConfirmAndEdit;
                                     state.closed = true;
                                     let _ = DestroyWindow(hwnd);
                                     return LRESULT(0);
                                 }
                                 ConfirmHitTarget::No => {
-                                    state.confirmed = false;
+                                    state.choice = ConfirmDialogChoice::Cancel;
                                     state.closed = true;
                                     let _ = DestroyWindow(hwnd);
                                     return LRESULT(0);
@@ -858,22 +1031,35 @@ unsafe extern "system" fn confirm_wnd_proc(
             WM_KEYDOWN => {
                 if let Some(state) = state_ptr.as_mut() {
                     let vk = wparam.0 as u16;
+                    const VK_E_KEY: u16 = 0x45;
                     const VK_N_KEY: u16 = 0x4E;
                     const VK_Y_KEY: u16 = 0x59;
                     if vk == VK_ESCAPE.0 || vk == VK_N_KEY {
-                        state.confirmed = false;
+                        state.choice = ConfirmDialogChoice::Cancel;
                         state.closed = true;
                         let _ = DestroyWindow(hwnd);
                         return LRESULT(0);
                     }
                     if vk == VK_Y_KEY {
-                        state.confirmed = true;
+                        state.choice = ConfirmDialogChoice::Confirm;
+                        state.closed = true;
+                        let _ = DestroyWindow(hwnd);
+                        return LRESULT(0);
+                    }
+                    if vk == VK_E_KEY && state.extra_confirm_label.is_some() {
+                        state.choice = ConfirmDialogChoice::ConfirmAndEdit;
                         state.closed = true;
                         let _ = DestroyWindow(hwnd);
                         return LRESULT(0);
                     }
                     if vk == VK_RETURN.0 {
-                        state.confirmed = state.focus != ConfirmFocus::No;
+                        state.choice = match state.focus {
+                            ConfirmFocus::No => ConfirmDialogChoice::Cancel,
+                            ConfirmFocus::Extra if state.extra_confirm_label.is_some() => {
+                                ConfirmDialogChoice::ConfirmAndEdit
+                            }
+                            _ => ConfirmDialogChoice::Confirm,
+                        };
                         state.closed = true;
                         let _ = DestroyWindow(hwnd);
                         return LRESULT(0);
@@ -885,12 +1071,17 @@ unsafe extern "system" fn confirm_wnd_proc(
                                 let _ = InvalidateRect(hwnd, None, FALSE);
                             }
                             ConfirmFocus::No => {
-                                state.confirmed = false;
+                                state.choice = ConfirmDialogChoice::Cancel;
                                 state.closed = true;
                                 let _ = DestroyWindow(hwnd);
                             }
-                            ConfirmFocus::Yes => {
-                                state.confirmed = true;
+                            ConfirmFocus::Extra if state.extra_confirm_label.is_some() => {
+                                state.choice = ConfirmDialogChoice::ConfirmAndEdit;
+                                state.closed = true;
+                                let _ = DestroyWindow(hwnd);
+                            }
+                            ConfirmFocus::Yes | ConfirmFocus::Extra => {
+                                state.choice = ConfirmDialogChoice::Confirm;
                                 state.closed = true;
                                 let _ = DestroyWindow(hwnd);
                             }
@@ -899,24 +1090,39 @@ unsafe extern "system" fn confirm_wnd_proc(
                     }
                     if vk == VK_TAB.0 {
                         let has_verif = !state.verification_text.trim().is_empty();
+                        let has_extra = state.extra_confirm_label.is_some();
                         let shift_down = GetKeyState(VK_SHIFT.0 as i32) < 0;
-                        state.focus = match (state.focus, shift_down, has_verif) {
-                            (ConfirmFocus::Yes, false, _) => ConfirmFocus::No,
-                            (ConfirmFocus::No, false, true) => ConfirmFocus::Checkbox,
-                            (ConfirmFocus::No, false, false) => ConfirmFocus::Yes,
-                            (ConfirmFocus::Checkbox, false, _) => ConfirmFocus::Yes,
-                            (ConfirmFocus::Yes, true, true) => ConfirmFocus::Checkbox,
-                            (ConfirmFocus::Yes, true, false) => ConfirmFocus::No,
-                            (ConfirmFocus::No, true, _) => ConfirmFocus::Yes,
-                            (ConfirmFocus::Checkbox, true, _) => ConfirmFocus::No,
+                        state.focus = match (state.focus, shift_down, has_extra, has_verif) {
+                            (ConfirmFocus::Yes, false, true, _) => ConfirmFocus::Extra,
+                            (ConfirmFocus::Yes, false, false, _) => ConfirmFocus::No,
+                            (ConfirmFocus::Extra, false, _, _) => ConfirmFocus::No,
+                            (ConfirmFocus::No, false, _, true) => ConfirmFocus::Checkbox,
+                            (ConfirmFocus::No, false, _, false) => ConfirmFocus::Yes,
+                            (ConfirmFocus::Checkbox, false, _, _) => ConfirmFocus::Yes,
+
+                            (ConfirmFocus::Yes, true, _, true) => ConfirmFocus::Checkbox,
+                            (ConfirmFocus::Yes, true, _, false) => ConfirmFocus::No,
+                            (ConfirmFocus::Checkbox, true, _, _) => ConfirmFocus::No,
+                            (ConfirmFocus::No, true, true, _) => ConfirmFocus::Extra,
+                            (ConfirmFocus::No, true, false, _) => ConfirmFocus::Yes,
+                            (ConfirmFocus::Extra, true, _, _) => ConfirmFocus::Yes,
                         };
                         let _ = InvalidateRect(hwnd, None, FALSE);
                         return LRESULT(0);
                     }
                     if vk == VK_LEFT.0 || vk == VK_RIGHT.0 {
-                        state.focus = match state.focus {
-                            ConfirmFocus::Yes => ConfirmFocus::No,
-                            ConfirmFocus::No | ConfirmFocus::Checkbox => ConfirmFocus::Yes,
+                        let has_extra = state.extra_confirm_label.is_some();
+                        let go_right = vk == VK_RIGHT.0;
+                        state.focus = match (state.focus, go_right, has_extra) {
+                            (ConfirmFocus::Yes, true, true) => ConfirmFocus::Extra,
+                            (ConfirmFocus::Yes, true, false) => ConfirmFocus::No,
+                            (ConfirmFocus::Extra, true, _) => ConfirmFocus::No,
+                            (ConfirmFocus::No, true, _) => ConfirmFocus::Yes,
+                            (ConfirmFocus::Yes, false, _) => ConfirmFocus::No,
+                            (ConfirmFocus::No, false, true) => ConfirmFocus::Extra,
+                            (ConfirmFocus::No, false, false) => ConfirmFocus::Yes,
+                            (ConfirmFocus::Extra, false, _) => ConfirmFocus::Yes,
+                            (ConfirmFocus::Checkbox, _, _) => ConfirmFocus::Yes,
                         };
                         let _ = InvalidateRect(hwnd, None, FALSE);
                         return LRESULT(0);
@@ -937,7 +1143,7 @@ unsafe extern "system" fn confirm_wnd_proc(
             }
             WM_CLOSE => {
                 if let Some(state) = state_ptr.as_mut() {
-                    state.confirmed = false;
+                    state.choice = ConfirmDialogChoice::Cancel;
                     state.closed = true;
                 }
                 let _ = DestroyWindow(hwnd);
@@ -956,15 +1162,16 @@ unsafe extern "system" fn confirm_wnd_proc(
     res.unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
-/// 顯示跟隨系統／如喜深淺色主題之自建詞確認對話框（支援 Primary / Destructive 語意色調）
-/// 回傳 (是否確認, 是否勾選不再詢問)
-pub fn show_confirm_dialog_with_tone(
+/// 顯示跟隨系統／如喜深淺色主題之自建詞確認對話框（支援 Primary / Destructive 語意色調與選配第三快捷按鈕）
+/// 回傳 (使用者選擇, 是否勾選不再詢問)
+pub fn show_confirm_dialog_with_options(
     title: &str,
     instruction: &str,
     content: &str,
     verification_text: &str,
     tone: ConfirmDialogTone,
-) -> (bool, bool) {
+    extra_confirm_label: Option<&str>,
+) -> (ConfirmDialogChoice, bool) {
     let is_dark = resolve_about_dark_theme();
     let ruhi_icon_premul = render_ruhi_icon_premul_rgba();
 
@@ -1049,7 +1256,13 @@ pub fn show_confirm_dialog_with_tone(
                 } else {
                     1.0
                 };
-                let layout = compute_confirm_layout(dpi_scale, instruction, content, verification_text);
+                let layout = compute_confirm_layout(
+                    dpi_scale,
+                    instruction,
+                    content,
+                    verification_text,
+                    extra_confirm_label,
+                );
                 let (x, y, win_w, win_h) = compute_centered_window_rect(
                     anchor_hwnd,
                     layout.client_w,
@@ -1065,8 +1278,9 @@ pub fn show_confirm_dialog_with_tone(
                     instruction: instruction.to_string(),
                     content: content.to_string(),
                     verification_text: verification_text.to_string(),
+                    extra_confirm_label: extra_confirm_label.map(|s| s.to_string()),
                     checked: false,
-                    confirmed: false,
+                    choice: ConfirmDialogChoice::Cancel,
                     closed: false,
                     focus: ConfirmFocus::Yes,
                     hovered: ConfirmHitTarget::None,
@@ -1109,7 +1323,7 @@ pub fn show_confirm_dialog_with_tone(
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
-                return (state.confirmed, state.checked);
+                return (state.choice, state.checked);
             }
         }
     }
@@ -1126,7 +1340,32 @@ pub fn show_confirm_dialog_with_tone(
             MB_YESNO | MB_ICONQUESTION | MB_TOPMOST,
         )
     };
-    (res == IDYES, false)
+    let choice = if res == IDYES {
+        ConfirmDialogChoice::Confirm
+    } else {
+        ConfirmDialogChoice::Cancel
+    };
+    (choice, false)
+}
+
+/// 顯示跟隨系統／如喜深淺色主題之自建詞確認對話框（支援 Primary / Destructive 語意色調）
+/// 回傳 (是否確認, 是否勾選不再詢問)
+pub fn show_confirm_dialog_with_tone(
+    title: &str,
+    instruction: &str,
+    content: &str,
+    verification_text: &str,
+    tone: ConfirmDialogTone,
+) -> (bool, bool) {
+    let (choice, checked) = show_confirm_dialog_with_options(
+        title,
+        instruction,
+        content,
+        verification_text,
+        tone,
+        None,
+    );
+    (choice != ConfirmDialogChoice::Cancel, checked)
 }
 
 /// 顯示自建詞確認或抑制確認對話框
@@ -1290,7 +1529,7 @@ pub fn add_user_word_entry(
         }
     };
     if is_new {
-        let header = "# RuhI 使用者自建詞庫 (User Custom Lexicon)\n# 格式規範: WORD\tBOPOMOFO\tWEIGHT\tCATEGORY\tNOTE\tHEADCODE\tABBREVIATIONS\n# 說明: 第 6 欄 HEADCODE 自動補上注音頭碼；第 7 欄起可自由輸入多個自訂縮略語（支援以 Tab 或連續空格隔開）\n";
+        let header = "# RuhI 使用者自建詞庫 (User Custom Lexicon)\n# 格式規範: WORD\tBOPOMOFO\tWEIGHT\tCATEGORY\tNOTE\tHEADCODE\tABBREVIATIONS\n# 說明: 第 6 欄 HEADCODE 自動補上注音頭碼；第 7 欄起可自由輸入多個自訂縮略語（支援以 Tab 或連續空格隔開），可透過 ` 鍵或於歐文模式按 Tab 展開\n";
         let _ = file.write_all(header.as_bytes());
     }
 
@@ -1710,5 +1949,9 @@ mod tests {
         assert_ne!(dark_primary.primary_bg, dark_destruct.primary_bg);
         assert_ne!(light_primary.accent, light_destruct.accent);
         assert_ne!(light_primary.primary_bg, light_destruct.primary_bg);
+        assert_ne!(dark_primary.extra_bg, dark_primary.primary_bg);
+        assert_ne!(light_primary.extra_bg, light_primary.primary_bg);
+        assert_ne!(ConfirmDialogChoice::Confirm, ConfirmDialogChoice::ConfirmAndEdit);
+        assert_ne!(ConfirmDialogChoice::Cancel, ConfirmDialogChoice::ConfirmAndEdit);
     }
 }

@@ -395,7 +395,7 @@ impl LexiconEntry {
         let mut out_lines: Vec<String> = Vec::new();
         let mut has_help_comment = content.lines().any(|l| l.contains("第 6 欄 HEADCODE"));
 
-        for line in content.lines() {
+        for line in content.trim_start_matches('\u{feff}').lines() {
             let trimmed = line.trim();
             if trimmed.starts_with('#') {
                 if trimmed.contains("格式規範:") {
@@ -909,7 +909,7 @@ impl LexiconManager {
         for (idx, line_res) in reader.lines().enumerate() {
             total_lines = idx + 1;
             let line = line_res?;
-            let trimmed = line.trim();
+            let trimmed = line.trim_start_matches('\u{feff}').trim();
             if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
@@ -919,7 +919,7 @@ impl LexiconManager {
 
             let parts: Vec<&str> = trimmed.split('\t').collect();
             if parts.len() >= 2 {
-                let word = parts[0].trim();
+                let word = parts[0].trim_start_matches('\u{feff}').trim();
                 let bpm = parts[1].trim();
                 let norm_bpm = LexiconEntry::normalize_bpm(bpm);
                 let weight: u32 = parts.get(2).and_then(|w| w.parse().ok()).unwrap_or(150);
@@ -2269,6 +2269,61 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
             }
         }
 
+        out
+    }
+
+    /// 僅查詢使用者自建詞庫中明確定義的自訂縮略語（`custom_abbrevs`，不混入一般注音頭碼），供歐文模式按 `Tab`/`↑` 展開
+    pub fn lookup_custom_abbrev_only_candidates(&self, query: &str) -> Vec<String> {
+        let q = query.trim();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let q_lower = q.to_ascii_lowercase();
+        let q_len = q.chars().count();
+        let mut scored: Vec<(u8, i32, String)> = Vec::new();
+
+        for &idx in &self.user_word_indices {
+            if idx >= self.entries.len() {
+                continue;
+            }
+            let entry = &self.entries[idx];
+            if entry.note == "ephemeral_given_name" || entry.custom_abbrevs.is_empty() {
+                continue;
+            }
+            if entry
+                .custom_abbrevs
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(q) || a == q)
+            {
+                scored.push((1, entry.weight as i32, entry.word.clone()));
+            } else if q_len >= 2 {
+                if let Some(min_len) = entry
+                    .custom_abbrevs
+                    .iter()
+                    .filter_map(|a| {
+                        let al = a.to_ascii_lowercase();
+                        if al.starts_with(&q_lower) || a.starts_with(q) {
+                            Some(a.chars().count())
+                        } else {
+                            None
+                        }
+                    })
+                    .min()
+                {
+                    let len_diff = min_len.saturating_sub(q_len) as i32;
+                    let score = (entry.weight as i32) - (len_diff * 20);
+                    scored.push((2, score, entry.word.clone()));
+                }
+            }
+        }
+
+        scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+        let mut out = Vec::new();
+        for (_, _, w) in scored {
+            if !out.contains(&w) {
+                out.push(w);
+            }
+        }
         out
     }
 
@@ -4404,5 +4459,55 @@ mod tests {
                 num
             );
         }
+    }
+
+    #[test]
+    fn test_custom_abbrev_only_lookup_and_bom_user_dict_for_western_tab() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "ruhi_custom_abbrev_bom_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let udict = tmp_dir.join("user_dict.tsv");
+        let content = "\u{feff}# WORD\tBOPOMOFO\tWEIGHT\tCATEGORY\tNOTE\tHEADCODE\tABBREVIATIONS\nCorelDRAW\t\t880\tuser\tTSF-Selection\t\tcdr\nCinema 4D\t\t880\tuser\tTSF-Selection\t\tc4d\n如喜測試詞\tㄖㄨˊ ㄒㄧˇ ㄘㄜˋ ㄕˋ ㄘˊ\t880\tuser\tTSF-Selection\tㄖㄒㄘㄕㄘ\n";
+        std::fs::write(&udict, content.as_bytes()).unwrap();
+
+        let mut mgr = LexiconManager::new();
+        let cnt = mgr.load_tsv(&udict, "user").unwrap();
+        assert_eq!(cnt, 3);
+
+        assert_eq!(
+            mgr.lookup_custom_abbrev_only_candidates("cdr"),
+            vec!["CorelDRAW".to_string()]
+        );
+        assert_eq!(
+            mgr.lookup_custom_abbrev_only_candidates("CDR"),
+            vec!["CorelDRAW".to_string()]
+        );
+        assert_eq!(
+            mgr.lookup_custom_abbrev_only_candidates("c4d"),
+            vec!["Cinema 4D".to_string()]
+        );
+        // 不得誤觸僅有自動頭碼而無自訂縮略語之中文詞條
+        assert!(mgr.lookup_custom_abbrev_only_candidates("go").is_empty());
+
+        let mut eng = crate::engine::RuhiEngine::new();
+        eng.lexicon.load_tsv(&udict, "user").unwrap();
+        eng.set_keyboard_mode("english");
+        for ch in "cdr".chars() {
+            eng.process_key(ch);
+        }
+        let resp = eng.open_up_arrow_candidates();
+        assert_eq!(
+            resp.candidates.first().map(String::as_str),
+            Some("CorelDRAW")
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
