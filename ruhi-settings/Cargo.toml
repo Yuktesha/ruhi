@@ -10,6 +10,14 @@ license = "Apache-2.0"
 name = "ruhi-settings"
 path = "src/main.rs"
 
+[[bin]]
+name = "tailcat_sign"
+path = "src/bin/tailcat_sign.rs"
+
+[[bin]]
+name = "ruhi_backup"
+path = "src/bin/ruhi_backup.rs"
+
 [lib]
 name = "ruhi_settings"
 path = "src/lib.rs"
@@ -23,6 +31,9 @@ chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2.0"
 log = "0.4"
 dirs = "5.0"
+ring = "0.17"
+hex = "0.4"
+base64 = "0.22"
 egui = "0.31"
 eframe = { version = "0.31", default-features = false, features = ["glow", "wgpu", "default_fonts", "persistence"] }
 egui_extras = { version = "0.31", features = ["all_loaders"] }

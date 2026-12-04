@@ -2139,17 +2139,24 @@ pub unsafe fn activate_and_bring_to_front(hwnd: HWND) {
     }
 }
 
-fn write_studio_wakeup_signal(paths: &crate::service::RuhiPaths, category: &str) {
+fn write_studio_wakeup_signal_with_focus(
+    paths: &crate::service::RuhiPaths,
+    category: &str,
+    focus: Option<&str>,
+) {
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(1);
-    let payload = serde_json::json!({
-        "tab": category,
-        "category": category,
-        "ts": ts,
-        "timestamp": ts,
-    });
+    let mut map = serde_json::Map::new();
+    map.insert("tab".to_string(), serde_json::json!(category));
+    map.insert("category".to_string(), serde_json::json!(category));
+    map.insert("ts".to_string(), serde_json::json!(ts));
+    map.insert("timestamp".to_string(), serde_json::json!(ts));
+    if let Some(f) = focus.map(str::trim).filter(|s| !s.is_empty()) {
+        map.insert("focus".to_string(), serde_json::json!(f));
+    }
+    let payload = serde_json::Value::Object(map);
     if let Ok(json_str) = serde_json::to_string(&payload) {
         for target in [
             paths.sandbox_dir.join("settings_wakeup.json"),
@@ -2162,6 +2169,10 @@ fn write_studio_wakeup_signal(paths: &crate::service::RuhiPaths, category: &str)
             let _ = std::fs::write(&target, &json_str);
         }
     }
+}
+
+fn write_studio_wakeup_signal(paths: &crate::service::RuhiPaths, category: &str) {
+    write_studio_wakeup_signal_with_focus(paths, category, None);
 }
 
 /// 檢查當前宿主程序是否以高權限 (Elevated Administrator) 執行。
@@ -2240,6 +2251,23 @@ fn resolve_trusted_studio_exe(paths: &crate::service::RuhiPaths) -> Option<std::
                     .join("ruhi-studio.exe"),
             );
         }
+    }
+    candidates.into_iter().find(|p| p.exists() && p.is_file())
+}
+
+fn resolve_trusted_settings_exe(paths: &crate::service::RuhiPaths) -> Option<std::path::PathBuf> {
+    let mut candidates = vec![paths.sandbox_dir.join("ruhi-settings.exe")];
+    if cfg!(debug_assertions) || paths.sandbox_dir.join("ruhi_lexicon").is_dir() {
+        candidates.push(paths.sandbox_dir.join("scripts").join("ruhi-settings.exe"));
+        candidates.push(paths.sandbox_dir.join("dist").join("ruhi-settings.exe"));
+        candidates.push(
+            paths
+                .sandbox_dir
+                .join("ruhi-settings")
+                .join("target")
+                .join("release")
+                .join("ruhi-settings.exe"),
+        );
     }
     candidates.into_iter().find(|p| p.exists() && p.is_file())
 }
@@ -2435,6 +2463,66 @@ pub fn launch_quick_edit_file(target_path: &std::path::Path) -> std::result::Res
     let parent_dir = target_path.parent().unwrap_or_else(|| std::path::Path::new("C:\\"));
     // 傳 0，絕不傳 CREATE_NO_WINDOW，確保 Notepad 視窗正常顯示於桌面
     spawn_process_no_inherit_with_flags(notepad_exe, &[&target_str], parent_dir, 0)
+}
+
+/// 優先喚起或啟動 `ruhi-settings.exe` 並直接導向視覺化「自訂詞庫與縮略碼管理頁」定位指定詞彙；
+/// 若未找到 `ruhi-settings.exe`，則優雅回退為以記事本開啟 `user_dict.tsv`。
+pub fn launch_user_dict_manager_or_editor(
+    paths: &crate::service::RuhiPaths,
+    focus_word: Option<&str>,
+) -> std::result::Result<u32, String> {
+    if is_current_process_elevated() {
+        return Err("User-dict manager launch blocked: current process is elevated".to_string());
+    }
+
+    write_studio_wakeup_signal_with_focus(paths, "UserDict", focus_word);
+
+    unsafe {
+        if let Some(existing_hwnd) = find_existing_studio_hwnd() {
+            logger::log(&format!(
+                "launch_user_dict_manager_or_editor: waking existing ruhi-settings hwnd={:?}, focus={:?}",
+                existing_hwnd, focus_word
+            ));
+            activate_and_bring_to_front(existing_hwnd);
+            return Ok(0);
+        }
+    }
+
+    if let Some(settings_exe) = resolve_trusted_settings_exe(paths) {
+        let work_dir = if paths.sandbox_dir.is_dir() {
+            paths.sandbox_dir.as_path()
+        } else {
+            settings_exe.parent().unwrap_or(&paths.sandbox_dir)
+        };
+        let lang = current_effective_ui_lang();
+        let mut args: Vec<&str> = vec!["--tab", "UserDict", "--lang", lang];
+        if let Some(w) = focus_word.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--focus");
+            args.push(w);
+        }
+        match spawn_process_no_inherit_with_flags(&settings_exe, &args, work_dir, 0) {
+            Ok(pid) => {
+                logger::log(&format!(
+                    "launch_user_dict_manager_or_editor: spawned {:?} pid={}",
+                    settings_exe, pid
+                ));
+                return Ok(pid);
+            }
+            Err(e) => {
+                logger::log(&format!(
+                    "launch_user_dict_manager_or_editor: spawn {:?} failed ({}); falling back to notepad",
+                    settings_exe, e
+                ));
+            }
+        }
+    }
+
+    let user_dict_file = if paths.user_dict.exists() {
+        paths.user_dict.clone()
+    } else {
+        paths.sandbox_dir.join("user_dict.tsv")
+    };
+    launch_quick_edit_file(&user_dict_file)
 }
 
 pub fn launch_settings() {
@@ -4921,5 +5009,50 @@ mod tests {
 
         cw.hide();
         drop(cw);
+    }
+
+    #[test]
+    fn test_write_studio_wakeup_signal_with_focus_payload() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "ruhi_cw_wakeup_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let p = |name: &str| tmp_dir.join(name);
+        let paths = crate::service::RuhiPaths {
+            data_dir: tmp_dir.clone(),
+            sandbox_dir: tmp_dir.clone(),
+            core_lexicon: p("lexicon_core.tsv"),
+            mcbopomofo: p("lexicon_mcbopomofo.tsv"),
+            moe: p("lexicon_moe.tsv"),
+            domain: p("lexicon_domain.tsv"),
+            user_dict: p("user_dict.tsv"),
+            transitions: p("transitions_user.tsv"),
+            symbols: p("symbols.tsv"),
+            config: p("config.json"),
+            english: p("lexicon_english.tsv"),
+            array30: p("array30.tsv"),
+            four_corner: p("four_corner.tsv"),
+            longkan: p("longkan.tsv"),
+            deleted_dict: p("deleted_dict.tsv"),
+            rules_json: p("user_semantic_rules.json"),
+            templates: p("templates.tsv"),
+        };
+
+        write_studio_wakeup_signal_with_focus(&paths, "UserDict", Some("CorelDRAW"));
+        let wakeup_file = tmp_dir.join("settings_wakeup.json");
+        assert!(wakeup_file.is_file());
+        let raw = std::fs::read_to_string(&wakeup_file).unwrap();
+        let val: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(val["category"], "UserDict");
+        assert_eq!(val["tab"], "UserDict");
+        assert_eq!(val["focus"], "CorelDRAW");
+        assert!(val["ts"].as_u64().unwrap_or(0) > 0);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

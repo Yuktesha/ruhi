@@ -492,6 +492,12 @@ pub struct AiPrivacySettings {
     /// 上次執行 Tailcat 同步檢查之 Unix 時間戳（秒）
     #[serde(default)]
     pub last_tailcat_sync_timestamp: u64,
+    /// 嚴格防投毒模式：僅允許通過 Ed25519 數位簽章驗證的 Tailcat 規則包
+    #[serde(default = "default_false")]
+    pub tailcat_require_signature: bool,
+    /// 受信任的 Tailcat Ed25519 簽章公鑰清單（64 字元十六進位編碼）
+    #[serde(default)]
+    pub tailcat_trusted_pubkeys: Vec<String>,
 }
 
 impl Default for AiPrivacySettings {
@@ -506,6 +512,8 @@ impl Default for AiPrivacySettings {
             tailcat_update_mode: default_tailcat_update_mode(),
             tailcat_feed_url: default_tailcat_feed_url(),
             last_tailcat_sync_timestamp: 0,
+            tailcat_require_signature: false,
+            tailcat_trusted_pubkeys: Vec::new(),
         }
     }
 }

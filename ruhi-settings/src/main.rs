@@ -17,7 +17,15 @@ use ruhi_settings::config_sync::{
     resolve_data_dir, resolve_effective_ui_lang, resolve_ruhi_root, save_settings,
     unmount_keyboard_mode, RuhiSettings,
 };
-use ruhi_settings::telemetry_sync::{TelemetrySyncClient, HeuristicPiiFilter};
+use ruhi_settings::telemetry_sync::{
+    is_valid_ed25519_pubkey_hex, normalize_ed25519_pubkey_hex, HeuristicPiiFilter,
+    TailcatSnapshotInfo, TelemetrySyncClient,
+};
+use ruhi_settings::user_dict_manager::{
+    calculate_safe_weight, deduplicate_entries, format_user_dict, import_tsv_merge,
+    load_user_dict, parse_abbrev_input, resolve_user_dict_path, save_user_dict_atomic,
+    UserDictDocument, UserDictEntry,
+};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process::Command;
@@ -37,6 +45,7 @@ pub enum StudioCategory {
     KeyboardHotkeysPunct,
     MixedEnglish,
     Grammar,
+    UserDict,
     AiAndPrivacy,
     About,
 }
@@ -55,6 +64,7 @@ impl StudioCategory {
         StudioCategory::KeyboardHotkeysPunct,
         StudioCategory::MixedEnglish,
         StudioCategory::Grammar,
+        StudioCategory::UserDict,
         StudioCategory::AiAndPrivacy,
         StudioCategory::About,
     ];
@@ -64,6 +74,7 @@ impl StudioCategory {
         StudioCategory::KeyboardLayout,
         StudioCategory::MixedEnglish,
         StudioCategory::Grammar,
+        StudioCategory::UserDict,
         StudioCategory::AiAndPrivacy,
         StudioCategory::About,
     ];
@@ -136,6 +147,7 @@ impl StudioCategory {
             ("en-US", StudioCategory::KeyboardHotkeysPunct) => "└─ ⚡ Hotkeys & Punctuation",
             ("en-US", StudioCategory::MixedEnglish) => "🔤 Eurasian Mixed Input",
             ("en-US", StudioCategory::Grammar) => "🧠 Semantic & Grammar",
+            ("en-US", StudioCategory::UserDict) => "🔖 Custom Lexicon & Abbrevs",
             ("en-US", StudioCategory::AiAndPrivacy) => "🛡 Privacy & Cloud Sync",
             ("en-US", StudioCategory::About) => "ℹ About & Universal Vision",
             ("ja-JP", StudioCategory::Appearance) => "🎨 外観と候補デスク",
@@ -150,6 +162,7 @@ impl StudioCategory {
             ("ja-JP", StudioCategory::KeyboardHotkeysPunct) => "└─ ⚡ 切替キーと句読点設定",
             ("ja-JP", StudioCategory::MixedEnglish) => "🔤 欧亜スマート混打",
             ("ja-JP", StudioCategory::Grammar) => "🧠 意味構造と文法重力",
+            ("ja-JP", StudioCategory::UserDict) => "🔖 ユーザー辞書・略語",
             ("ja-JP", StudioCategory::AiAndPrivacy) => "🛡 プライバシーとクラウド同期",
             ("ja-JP", StudioCategory::About) => "ℹ RuhI について",
             ("ko-KR", StudioCategory::Appearance) => "🎨 외관 및 후보창",
@@ -164,6 +177,7 @@ impl StudioCategory {
             ("ko-KR", StudioCategory::KeyboardHotkeysPunct) => "└─ ⚡ 빠른 전환 및 문장부호",
             ("ko-KR", StudioCategory::MixedEnglish) => "🔤 유라시아 스마트 혼용",
             ("ko-KR", StudioCategory::Grammar) => "🧠 의미 구조 및 문법 중력",
+            ("ko-KR", StudioCategory::UserDict) => "🔖 사용자 사전 및 약어",
             ("ko-KR", StudioCategory::AiAndPrivacy) => "🛡 개인정보 및 클라우드 동기화",
             ("ko-KR", StudioCategory::About) => "ℹ RuhI 정보 및 비전",
             _ => match self {
@@ -179,6 +193,7 @@ impl StudioCategory {
                 StudioCategory::KeyboardHotkeysPunct => "└─ ⚡ 快速切換與標點常用鍵",
                 StudioCategory::MixedEnglish => "🔤 歐亞智慧混打",
                 StudioCategory::Grammar => "🧠 語意結構與語法引力",
+                StudioCategory::UserDict => "🔖 自訂詞庫與縮略碼",
                 StudioCategory::AiAndPrivacy => "🛡 隱私安全與雲端回饋",
                 
                 StudioCategory::About => "ℹ 關於與全語言願景",
@@ -266,6 +281,10 @@ impl StudioCategory {
                 "🧠 Syntactic Topology & Grammar Gravity Field",
                 "Configure syntactic constructions, bigram transitions, structural particles, and custom lexicon hot-reload.",
             ),
+            ("en-US", StudioCategory::UserDict) => (
+                "🔖 Custom Lexicon & Abbreviation Manager",
+                "Visually search, add, edit custom abbreviations (e.g. cdr -> CorelDRAW), deduplicate, and import/export user_dict.tsv.",
+            ),
             ("en-US", StudioCategory::AiAndPrivacy) => (
                 "🛡 Zero-PII Privacy Gateway & Cloud Feedback",
                 "Configure heuristic PII filtering, opt-in anonymous sentence revision telemetry, and Tailcat lexicon updates.",
@@ -315,6 +334,10 @@ impl StudioCategory {
                 "🧠 構文トポロジーと文法重力場",
                 "高次構文構造、二階遷移ルール、構造助詞の意味解析、ユーザー辞書のホットリロードを設定します。",
             ),
+            ("ja-JP", StudioCategory::UserDict) => (
+                "🔖 ユーザー辞書・カスタム略語管理",
+                "user_dict.tsv の語彙検索、新規登録、略語編集（例：cdr -> CorelDRAW）、重複整理、TSV 入出力を視覚的に行います。",
+            ),
             ("ja-JP", StudioCategory::AiAndPrivacy) => (
                 "🛡 Zero-PII プライバシーゲートウェイとクラウド同期",
                 "個人情報フィルタリング、匿名修正文ペアの送信周期、Tailcat 辞書更新を設定します。",
@@ -363,6 +386,10 @@ impl StudioCategory {
             ("ko-KR", StudioCategory::Grammar) => (
                 "🧠 구문 토폴로지 및 문법 중력장",
                 "고차 구문 구조, 2차 전이 규칙, 구조 조사 의미 분석 및 사용자 사전 핫 리로드를 설정합니다.",
+            ),
+            ("ko-KR", StudioCategory::UserDict) => (
+                "🔖 사용자 사전 및 약어 관리",
+                "user_dict.tsv 항목 검색, 추가, 약어 편집(예: cdr -> CorelDRAW), 중복 정리 및 TSV 가져오기/내보내기를 관리합니다.",
             ),
             ("ko-KR", StudioCategory::AiAndPrivacy) => (
                 "🛡 Zero-PII 개인정보 보호 게이트웨이 및 클라우드 피드백",
@@ -419,6 +446,10 @@ impl StudioCategory {
                 "🧠 現代漢語八大語法引力場",
                 "配置高階句法結構拓撲、動補/離合/框式介詞、ê/kah 結構助詞深層語意與自建詞庫熱重載。",
             ),
+            StudioCategory::UserDict => (
+                "🔖 自訂詞庫與縮略碼管理中心",
+                "視覺化管理 user_dict.tsv：搜尋詞條、新增或調整自訂縮略碼（如 cdr ➔ CorelDRAW）、清理重複詞條與匯入／匯出。",
+            ),
             StudioCategory::AiAndPrivacy => (
                 "🛡 隱私過濾閘門與匿名改字雲端進化回饋",
                 "配置啟發式個資過濾閘門與匿名改字雙句（錯誤句 vs. 修正句）雲端回傳週期。",
@@ -458,6 +489,23 @@ pub struct RuhiStudioApp {
     pub studio_logo_dark_tex: Option<egui::TextureHandle>,
     pub studio_logo_light_tex: Option<egui::TextureHandle>,
     pub ruhi_icon_tex: Option<egui::TextureHandle>,
+    pub user_dict_path: PathBuf,
+    pub user_dict_doc: UserDictDocument,
+    pub user_dict_search: String,
+    pub user_dict_focus_word: String,
+    pub user_dict_editing_idx: Option<usize>,
+    pub user_dict_edit_word: String,
+    pub user_dict_edit_bpm: String,
+    pub user_dict_edit_weight: String,
+    pub user_dict_edit_abbrevs: String,
+    pub user_dict_edit_note: String,
+    pub user_dict_new_word: String,
+    pub user_dict_new_bpm: String,
+    pub user_dict_new_abbrevs: String,
+    pub user_dict_new_note: String,
+    pub user_dict_last_mtime: Option<std::time::SystemTime>,
+    pub tailcat_new_pubkey_input: String,
+    pub tailcat_snapshots_cache: Vec<TailcatSnapshotInfo>,
 }
 
 impl RuhiStudioApp {
@@ -542,6 +590,12 @@ impl RuhiStudioApp {
         shell.ensure_sidebar_min_width(&nav_items);
 
         let sync_client = TelemetrySyncClient::new(Some(&root_dir));
+        let tailcat_snapshots_cache = sync_client.list_tailcat_snapshots();
+        let user_dict_path = resolve_user_dict_path(&root_dir);
+        let user_dict_doc = load_user_dict(&user_dict_path);
+        let user_dict_last_mtime = std::fs::metadata(&user_dict_path)
+            .and_then(|m| m.modified())
+            .ok();
 
         let last_config_mtime = std::fs::metadata(root_dir.join("config.json"))
             .and_then(|m| m.modified())
@@ -582,6 +636,23 @@ impl RuhiStudioApp {
             studio_logo_dark_tex: None,
             studio_logo_light_tex: None,
             ruhi_icon_tex: None,
+            user_dict_path,
+            user_dict_doc,
+            user_dict_search: String::new(),
+            user_dict_focus_word: String::new(),
+            user_dict_editing_idx: None,
+            user_dict_edit_word: String::new(),
+            user_dict_edit_bpm: String::new(),
+            user_dict_edit_weight: String::new(),
+            user_dict_edit_abbrevs: String::new(),
+            user_dict_edit_note: String::new(),
+            user_dict_new_word: String::new(),
+            user_dict_new_bpm: String::new(),
+            user_dict_new_abbrevs: String::new(),
+            user_dict_new_note: String::new(),
+            user_dict_last_mtime,
+            tailcat_new_pubkey_input: String::new(),
+            tailcat_snapshots_cache,
         }
     }
 
@@ -930,7 +1001,75 @@ impl RuhiStudioApp {
     }
 
     pub fn select_category(&mut self, cat: StudioCategory) {
+        if cat == StudioCategory::UserDict && self.user_dict_editing_idx.is_none() {
+            self.reload_user_dict_from_disk();
+        } else if cat == StudioCategory::AiAndPrivacy {
+            self.refresh_tailcat_snapshots();
+        }
         self.current_category = cat;
+    }
+
+    fn reload_user_dict_from_disk(&mut self) {
+        self.user_dict_doc = load_user_dict(&self.user_dict_path);
+        self.user_dict_last_mtime = std::fs::metadata(&self.user_dict_path)
+            .and_then(|m| m.modified())
+            .ok();
+        if let Some(idx) = self.user_dict_editing_idx {
+            if idx >= self.user_dict_doc.entries.len() {
+                self.user_dict_editing_idx = None;
+            }
+        }
+    }
+
+    fn save_user_dict_with_toast(&mut self, toast_msg: &str) {
+        match save_user_dict_atomic(&self.user_dict_path, &self.user_dict_doc) {
+            Ok(()) => {
+                self.user_dict_doc = load_user_dict(&self.user_dict_path);
+                self.user_dict_last_mtime = std::fs::metadata(&self.user_dict_path)
+                    .and_then(|m| m.modified())
+                    .ok();
+                self.shell.toasts.success(toast_msg.to_string());
+            }
+            Err(e) => {
+                self.shell.toasts.error(format!("寫入自訂詞庫失敗：{e}"));
+            }
+        }
+    }
+
+    fn begin_editing_user_dict_idx(&mut self, idx: usize) {
+        if let Some(entry) = self.user_dict_doc.entries.get(idx) {
+            self.user_dict_editing_idx = Some(idx);
+            self.user_dict_edit_word = entry.word.clone();
+            self.user_dict_edit_bpm = entry.bopomofo.clone();
+            self.user_dict_edit_weight = entry.weight.to_string();
+            self.user_dict_edit_abbrevs = entry.custom_abbrevs.join(" ");
+            self.user_dict_edit_note = entry.note.clone();
+        }
+    }
+
+    pub fn focus_user_dict_word(&mut self, word: &str) {
+        let target = word.trim();
+        if target.is_empty() {
+            return;
+        }
+        self.reload_user_dict_from_disk();
+        self.user_dict_focus_word = target.to_string();
+        self.user_dict_search = target.to_string();
+        if let Some(idx) = self
+            .user_dict_doc
+            .entries
+            .iter()
+            .position(|e| e.word == target)
+        {
+            self.begin_editing_user_dict_idx(idx);
+        } else {
+            self.user_dict_editing_idx = None;
+            self.user_dict_new_word = target.to_string();
+        }
+    }
+
+    fn refresh_tailcat_snapshots(&mut self) {
+        self.tailcat_snapshots_cache = self.sync_client.list_tailcat_snapshots();
     }
 
     pub fn apply_theme_code(&mut self, code: &str) {
@@ -3299,6 +3438,461 @@ impl RuhiStudioApp {
 
     }
 
+    /// 視覺化自訂詞庫與縮略碼管理中心頁面
+    fn render_user_dict_page(&mut self, ui: &mut egui::Ui) {
+        let palette = self.shell.palette;
+        let scale = self.shell.ui_scale;
+
+        // 工具列：遵循 rud() 流動折行與單詞不折散
+        ui.group(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("🔍 搜尋詞彙 / 注音 / 縮略碼：").strong());
+                let search_w = (220.0 * scale).min((ui.available_width() - 40.0).max(140.0));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.user_dict_search)
+                        .desired_width(search_w)
+                        .hint_text("輸入詞彙或縮略碼，如 cdr"),
+                );
+                if !self.user_dict_search.is_empty() && ui.button("✕ 清除篩選").clicked() {
+                    self.user_dict_search.clear();
+                    self.user_dict_focus_word.clear();
+                }
+                if ui.button("🔄 重新載入").clicked() {
+                    self.user_dict_editing_idx = None;
+                    self.reload_user_dict_from_disk();
+                    self.shell.toasts.info("已從磁碟重新載入 user_dict.tsv。");
+                }
+                if ui.button("🧹 清理重複詞條").clicked() {
+                    let removed = deduplicate_entries(&mut self.user_dict_doc);
+                    if removed > 0 {
+                        self.user_dict_editing_idx = None;
+                        self.save_user_dict_with_toast(&format!(
+                            "已合併並清理 {removed} 筆重複詞條。"
+                        ));
+                    } else {
+                        self.shell.toasts.info("目前無重複詞條需要清理。");
+                    }
+                }
+                if ui.button("📥 匯入 TSV").clicked() {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("TSV / 文字檔", &["tsv", "txt"])
+                        .pick_file()
+                    {
+                        match std::fs::read_to_string(&path) {
+                            Ok(raw) => {
+                                let (added, merged) =
+                                    import_tsv_merge(&mut self.user_dict_doc, &raw);
+                                self.save_user_dict_with_toast(&format!(
+                                    "匯入完成：新增 {added} 筆、合併更新 {merged} 筆。"
+                                ));
+                            }
+                            Err(e) => {
+                                self.shell.toasts.error(format!("讀取匯入檔案失敗：{e}"));
+                            }
+                        }
+                    }
+                }
+                if ui.button("📤 匯出 TSV").clicked() {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .set_file_name("user_dict_export.tsv")
+                        .add_filter("TSV 詞庫檔", &["tsv", "txt"])
+                        .save_file()
+                    {
+                        let content = format_user_dict(&self.user_dict_doc);
+                        match std::fs::write(&path, content.as_bytes()) {
+                            Ok(()) => {
+                                self.shell.toasts.success(format!(
+                                    "已匯出至 {}",
+                                    path.display()
+                                ));
+                            }
+                            Err(e) => {
+                                self.shell.toasts.error(format!("匯出失敗：{e}"));
+                            }
+                        }
+                    }
+                }
+                if ui.button("📄 以記事本開啟原檔").clicked() {
+                    #[cfg(target_os = "windows")]
+                    let _ = Command::new("notepad.exe")
+                        .arg(&self.user_dict_path)
+                        .spawn();
+                }
+            });
+
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(format!(
+                    "檔案位置：{}｜共 {} 筆詞條（修改後將自動由輸入法引擎熱重載，歐文詞彙可留空注音並設定縮略碼如 cdr，切換歐文模式輸入 cdr 後按 Tab 即展開）",
+                    self.user_dict_path.display(),
+                    self.user_dict_doc.entries.len()
+                ))
+                .size(12.0 * scale)
+                .color(palette.fg_muted.to_egui()),
+            );
+        });
+
+        ui.add_space(8.0);
+
+        // 焦點 / 行內編輯卡片
+        if let Some(edit_idx) = self.user_dict_editing_idx {
+            if edit_idx < self.user_dict_doc.entries.len() {
+                egui::Frame::NONE
+                    .fill(palette.bg_surface.to_egui())
+                    .stroke(egui::Stroke::new(1.5_f32, palette.accent.to_egui()))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(
+                        (10.0 * scale).round() as i8,
+                        (8.0 * scale).round() as i8,
+                    ))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "✏️ 正在編輯詞條：「{}」",
+                                    self.user_dict_edit_word
+                                ))
+                                .strong()
+                                .color(palette.accent.to_egui()),
+                            );
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("詞彙：");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.user_dict_edit_word)
+                                    .desired_width(150.0 * scale),
+                            );
+                            ui.label("注音（歐文可留空）：");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.user_dict_edit_bpm)
+                                    .desired_width(190.0 * scale),
+                            );
+                            ui.label("權重：");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.user_dict_edit_weight)
+                                    .desired_width(64.0 * scale),
+                            );
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("自訂縮略碼（以空白或逗號隔開，例：cdr c4d）：");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.user_dict_edit_abbrevs)
+                                    .desired_width(220.0 * scale)
+                                    .hint_text("例如：cdr c4d"),
+                            );
+                            ui.label("備註：");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.user_dict_edit_note)
+                                    .desired_width(150.0 * scale),
+                            );
+                        });
+                        ui.add_space(6.0);
+
+                        let mut save_clicked = false;
+                        let mut delete_clicked = false;
+                        let mut cancel_clicked = false;
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("💾 儲存變更").clicked() {
+                                save_clicked = true;
+                            }
+                            if ui.button("🗑️ 刪除此詞條").clicked() {
+                                delete_clicked = true;
+                            }
+                            if ui.button("取消").clicked() {
+                                cancel_clicked = true;
+                            }
+                        });
+
+                        if save_clicked {
+                            let new_word = self.user_dict_edit_word.trim().to_string();
+                            if new_word.is_empty() {
+                                self.shell.toasts.error("詞彙名稱不可為空！");
+                            } else {
+                                let dup_elsewhere = self
+                                    .user_dict_doc
+                                    .entries
+                                    .iter()
+                                    .enumerate()
+                                    .any(|(i, e)| i != edit_idx && e.word == new_word);
+                                if dup_elsewhere {
+                                    self.shell.toasts.error(format!(
+                                        "詞彙「{new_word}」已存在，請直接編輯該列或先清理重複。"
+                                    ));
+                                } else {
+                                    let norm_bpm = if self.user_dict_edit_bpm.trim().is_empty() {
+                                        String::new()
+                                    } else {
+                                        ruhi::lexicon::LexiconEntry::normalize_bpm(
+                                            self.user_dict_edit_bpm.trim(),
+                                        )
+                                    };
+                                    let auto_hc =
+                                        ruhi::lexicon::LexiconEntry::extract_bpm_headcode(&norm_bpm);
+                                    let weight = self
+                                        .user_dict_edit_weight
+                                        .trim()
+                                        .parse::<u32>()
+                                        .unwrap_or_else(|_| calculate_safe_weight(&new_word))
+                                        .clamp(1, 2000);
+                                    let abbrevs = parse_abbrev_input(&self.user_dict_edit_abbrevs);
+                                    let note = if self.user_dict_edit_note.trim().is_empty() {
+                                        "Settings-UI".to_string()
+                                    } else {
+                                        self.user_dict_edit_note.trim().to_string()
+                                    };
+                                    if let Some(slot) = self.user_dict_doc.entries.get_mut(edit_idx) {
+                                        slot.word = new_word.clone();
+                                        slot.bopomofo = norm_bpm;
+                                        slot.weight = weight;
+                                        slot.headcode = auto_hc;
+                                        slot.custom_abbrevs = abbrevs;
+                                        slot.note = note;
+                                    }
+                                    self.user_dict_focus_word = new_word.clone();
+                                    self.user_dict_editing_idx = None;
+                                    self.save_user_dict_with_toast(&format!(
+                                        "已儲存「{new_word}」設定與自訂縮略碼。"
+                                    ));
+                                }
+                            }
+                        } else if delete_clicked {
+                            let removed = self.user_dict_doc.entries.remove(edit_idx);
+                            self.user_dict_editing_idx = None;
+                            if self.user_dict_focus_word == removed.word {
+                                self.user_dict_focus_word.clear();
+                            }
+                            self.save_user_dict_with_toast(&format!(
+                                "已從自訂詞庫刪除「{}」。",
+                                removed.word
+                            ));
+                        } else if cancel_clicked {
+                            self.user_dict_editing_idx = None;
+                        }
+                    });
+                ui.add_space(8.0);
+            } else {
+                self.user_dict_editing_idx = None;
+            }
+        }
+
+        // 新增詞條區塊
+        ui.group(|ui| {
+            ui.label(egui::RichText::new("➕ 新增自訂詞彙與縮略碼").strong());
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("詞彙：");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.user_dict_new_word)
+                        .desired_width(140.0 * scale)
+                        .hint_text("如 CorelDRAW"),
+                );
+                ui.label("注音（歐文可留空）：");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.user_dict_new_bpm)
+                        .desired_width(170.0 * scale)
+                        .hint_text("中文詞填入注音"),
+                );
+                ui.label("自訂縮略碼：");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.user_dict_new_abbrevs)
+                        .desired_width(150.0 * scale)
+                        .hint_text("如 cdr c4d"),
+                );
+                ui.label("備註：");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.user_dict_new_note)
+                        .desired_width(110.0 * scale)
+                        .hint_text("選填"),
+                );
+                if ui.button("➕ 新增詞條").clicked() {
+                    let word = self.user_dict_new_word.trim().to_string();
+                    if word.is_empty() {
+                        self.shell.toasts.error("請先輸入詞彙名稱！");
+                    } else if self.user_dict_doc.entries.iter().any(|e| e.word == word) {
+                        self.shell.toasts.info(format!(
+                            "「{word}」已存在，已為您自動開啟該列編輯。"
+                        ));
+                        self.focus_user_dict_word(&word);
+                    } else {
+                        let norm_bpm = if self.user_dict_new_bpm.trim().is_empty() {
+                            String::new()
+                        } else {
+                            ruhi::lexicon::LexiconEntry::normalize_bpm(
+                                self.user_dict_new_bpm.trim(),
+                            )
+                        };
+                        let auto_hc =
+                            ruhi::lexicon::LexiconEntry::extract_bpm_headcode(&norm_bpm);
+                        let weight = calculate_safe_weight(&word);
+                        let abbrevs = parse_abbrev_input(&self.user_dict_new_abbrevs);
+                        let note = if self.user_dict_new_note.trim().is_empty() {
+                            "Settings-UI".to_string()
+                        } else {
+                            self.user_dict_new_note.trim().to_string()
+                        };
+                        self.user_dict_doc.entries.push(UserDictEntry {
+                            word: word.clone(),
+                            bopomofo: norm_bpm,
+                            weight,
+                            category: "user".to_string(),
+                            note,
+                            headcode: auto_hc,
+                            custom_abbrevs: abbrevs,
+                        });
+                        self.user_dict_new_word.clear();
+                        self.user_dict_new_bpm.clear();
+                        self.user_dict_new_abbrevs.clear();
+                        self.user_dict_new_note.clear();
+                        self.save_user_dict_with_toast(&format!("已新增自訂詞「{word}」。"));
+                    }
+                }
+            });
+        });
+
+        ui.add_space(8.0);
+
+        // 詞條清冊
+        let query = self.user_dict_search.trim().to_ascii_lowercase();
+        let filtered_indices: Vec<usize> = self
+            .user_dict_doc
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                if query.is_empty() {
+                    return true;
+                }
+                e.word.to_ascii_lowercase().contains(&query)
+                    || e.bopomofo.to_ascii_lowercase().contains(&query)
+                    || e.headcode.to_ascii_lowercase().contains(&query)
+                    || e.note.to_ascii_lowercase().contains(&query)
+                    || e.custom_abbrevs
+                        .iter()
+                        .any(|ab| ab.to_ascii_lowercase().contains(&query))
+            })
+            .map(|(i, _)| i)
+            .collect();
+
+        ui.label(
+            egui::RichText::new(format!(
+                "詞條清單：顯示 {} / 共 {} 筆",
+                filtered_indices.len(),
+                self.user_dict_doc.entries.len()
+            ))
+            .strong(),
+        );
+        ui.add_space(4.0);
+
+        let mut action_edit: Option<usize> = None;
+        let mut action_delete: Option<usize> = None;
+
+        if filtered_indices.is_empty() {
+            ui.label(
+                egui::RichText::new("目前無符合條件的自訂詞條。")
+                    .color(palette.fg_muted.to_egui()),
+            );
+        } else {
+            for idx in filtered_indices {
+                let entry = &self.user_dict_doc.entries[idx];
+                let is_focused = !self.user_dict_focus_word.is_empty()
+                    && entry.word == self.user_dict_focus_word;
+                let border_col = if is_focused {
+                    palette.accent.to_egui()
+                } else {
+                    palette.border.to_egui()
+                };
+                egui::Frame::NONE
+                    .fill(palette.bg_surface.to_egui())
+                    .stroke(egui::Stroke::new(
+                        if is_focused { 1.5_f32 } else { 1.0_f32 },
+                        border_col,
+                    ))
+                    .corner_radius(egui::CornerRadius::same(5))
+                    .inner_margin(egui::Margin::symmetric(
+                        (8.0 * scale).round() as i8,
+                        (6.0 * scale).round() as i8,
+                    ))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                egui::RichText::new(&entry.word)
+                                    .size(14.5 * scale)
+                                    .strong()
+                                    .color(if is_focused {
+                                        palette.accent.to_egui()
+                                    } else {
+                                        palette.fg_bright.to_egui()
+                                    }),
+                            );
+                            if !entry.bopomofo.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(format!("[{}]", entry.bopomofo))
+                                        .color(palette.fg_muted.to_egui()),
+                                );
+                            } else {
+                                ui.label(
+                                    egui::RichText::new("[歐文/無注音]")
+                                        .color(palette.fg_muted.to_egui()),
+                                );
+                            }
+                            if !entry.headcode.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(format!("頭碼：{}", entry.headcode))
+                                        .size(12.0 * scale)
+                                        .color(palette.fg_main.to_egui()),
+                                );
+                            }
+                            if !entry.custom_abbrevs.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "縮略碼：{}",
+                                        entry.custom_abbrevs.join(" / ")
+                                    ))
+                                    .size(12.5 * scale)
+                                    .strong()
+                                    .color(palette.accent.to_egui()),
+                                );
+                            }
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "權重 {} · {}",
+                                    entry.weight, entry.note
+                                ))
+                                .size(11.5 * scale)
+                                .color(palette.fg_muted.to_egui()),
+                            );
+                            if ui.button("✏️ 編輯").clicked() {
+                                action_edit = Some(idx);
+                            }
+                            if ui.button("🗑️ 刪除").clicked() {
+                                action_delete = Some(idx);
+                            }
+                        });
+                    });
+                ui.add_space(4.0);
+            }
+        }
+
+        if let Some(idx) = action_edit {
+            self.begin_editing_user_dict_idx(idx);
+        } else if let Some(idx) = action_delete {
+            if idx < self.user_dict_doc.entries.len() {
+                let removed = self.user_dict_doc.entries.remove(idx);
+                if self.user_dict_editing_idx == Some(idx) {
+                    self.user_dict_editing_idx = None;
+                }
+                self.save_user_dict_with_toast(&format!(
+                    "已從自訂詞庫刪除「{}」。",
+                    removed.word
+                ));
+            }
+        }
+    }
+
     /// 偏好設定中心內嵌之「獨立 AI 語意調校工作室」啟動面板（將複雜開發者工作室解耦為獨立桌面視窗與獨立 Web 介面）
     fn render_ai_privacy_page(&mut self, ui: &mut egui::Ui) {
         let palette = self.shell.palette;
@@ -3547,7 +4141,12 @@ impl RuhiStudioApp {
                 {
                     let feed_url = self.settings.ai_and_privacy.tailcat_feed_url.clone();
                     let update_mode = self.settings.ai_and_privacy.tailcat_update_mode.clone();
+                    self.sync_client.set_signature_policy(
+                        self.settings.ai_and_privacy.tailcat_require_signature,
+                        self.settings.ai_and_privacy.tailcat_trusted_pubkeys.clone(),
+                    );
                     let res = self.sync_client.pull_community_rules_with_etag(&feed_url, true);
+                    self.refresh_tailcat_snapshots();
                     let msg = res
                         .get("message")
                         .and_then(Value::as_str)
@@ -3563,11 +4162,145 @@ impl RuhiStudioApp {
                         self.auto_save_settings_quiet();
                         self.shell.toasts.success(msg.to_string());
                         let _ = self.sync_client.handle_tailcat_version_upgrade(&res, &update_mode);
+                    } else if res.get("status").and_then(Value::as_str) == Some("error") {
+                        self.shell.toasts.error(msg.to_string());
                     } else {
                         self.shell.toasts.info(msg.to_string());
                     }
                 }
             });
+
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(6.0);
+
+            ui.label(
+                egui::RichText::new("🔐 Tailcat Ed25519 數位簽章防線與匯入前自動快照還原")
+                    .strong(),
+            );
+            ui.add_space(4.0);
+
+            if two_tier_checkbox(
+                ui,
+                &mut self.settings.ai_and_privacy.tailcat_require_signature,
+                "🔐 嚴格防投毒模式：僅允許通過 Ed25519 數位簽章驗證的 Tailcat 規則包",
+                "勾選後，任何未附帶有效 Ed25519 簽章或公鑰未列入下方信任清單之規則包均會立即遭到拒絕；已簽章但遭竄改或公鑰不符者無論是否開啟嚴格模式一律拒收。",
+                &palette,
+            ) {
+                self.auto_save_settings_quiet();
+            }
+
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new("受信任 Ed25519 簽章公鑰清單：").strong());
+            let mut remove_key_idx: Option<usize> = None;
+            if self.settings.ai_and_privacy.tailcat_trusted_pubkeys.is_empty() {
+                ui.label(
+                    egui::RichText::new("（尚未登錄受信任公鑰；可使用 tailcat_sign.exe keygen 產生並貼上 64 字元十六進位公鑰）")
+                        .size(12.0 * self.shell.ui_scale)
+                        .color(palette.fg_muted.to_egui()),
+                );
+            } else {
+                for (k_idx, pk) in self
+                    .settings
+                    .ai_and_privacy
+                    .tailcat_trusted_pubkeys
+                    .iter()
+                    .enumerate()
+                {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new(pk).monospace());
+                        if ui.button("移除").clicked() {
+                            remove_key_idx = Some(k_idx);
+                        }
+                    });
+                }
+            }
+            if let Some(idx) = remove_key_idx {
+                self.settings.ai_and_privacy.tailcat_trusted_pubkeys.remove(idx);
+                self.auto_save_settings_quiet();
+                self.shell.toasts.info("已移除該受信任 Ed25519 公鑰。");
+            }
+
+            ui.horizontal_wrapped(|ui| {
+                ui.label("新增公鑰：");
+                let pk_w = (440.0 * self.shell.ui_scale)
+                    .min((ui.available_width() - 90.0 * self.shell.ui_scale).max(160.0));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.tailcat_new_pubkey_input)
+                        .desired_width(pk_w)
+                        .hint_text("貼上 64 字元十六進位 Ed25519 公鑰"),
+                );
+                if ui.button("➕ 加入信任清單").clicked() {
+                    let raw = self.tailcat_new_pubkey_input.trim();
+                    if !is_valid_ed25519_pubkey_hex(raw) {
+                        self.shell.toasts.error("公鑰格式無效，請確認為合法的 64 字元十六進位 Ed25519 公鑰！");
+                    } else if let Some(norm) = normalize_ed25519_pubkey_hex(raw) {
+                        if self
+                            .settings
+                            .ai_and_privacy
+                            .tailcat_trusted_pubkeys
+                            .contains(&norm)
+                        {
+                            self.shell.toasts.info("此公鑰已存在於信任清單。");
+                        } else {
+                            self.settings
+                                .ai_and_privacy
+                                .tailcat_trusted_pubkeys
+                                .push(norm);
+                            self.tailcat_new_pubkey_input.clear();
+                            self.auto_save_settings_quiet();
+                            self.shell.toasts.success("已新增受信任 Ed25519 公鑰。");
+                        }
+                    }
+                }
+            });
+
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new("⏪ 匯入前自動快照與一鍵還原（最多保存最新 10 份）：")
+                        .strong(),
+                );
+                if ui.button("🔄 重新整理快照清單").clicked() {
+                    self.refresh_tailcat_snapshots();
+                }
+            });
+
+            let mut rollback_sid: Option<String> = None;
+            if self.tailcat_snapshots_cache.is_empty() {
+                ui.label(
+                    egui::RichText::new("（尚無 Tailcat 匯入快照；每次透過 Tailcat 寫入規則或詞彙前會自動留存備份）")
+                        .size(12.0 * self.shell.ui_scale)
+                        .color(palette.fg_muted.to_egui()),
+                );
+            } else {
+                for snap in &self.tailcat_snapshots_cache {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!(
+                            "• {}｜時間：{}｜版本：{}｜簽章狀態：{}",
+                            snap.snapshot_id,
+                            snap.created_at,
+                            snap.package_version,
+                            snap.signature_status
+                        ));
+                        if ui.button("⏪ 還原此快照").clicked() {
+                            rollback_sid = Some(snap.snapshot_id.clone());
+                        }
+                    });
+                }
+            }
+            if let Some(sid) = rollback_sid {
+                let res = self.sync_client.rollback_tailcat_snapshot(&sid);
+                let msg = res
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("快照還原作業完成");
+                if res.get("status").and_then(Value::as_str) == Some("ok") {
+                    self.shell.toasts.success(msg.to_string());
+                } else {
+                    self.shell.toasts.error(msg.to_string());
+                }
+            }
         });
     }
 
@@ -3898,41 +4631,32 @@ impl eframe::App for RuhiStudioApp {
             }
             if let Some((ts, val)) = newest_val {
                 self.last_wakeup_ts = ts;
+                self.settings = load_settings(&self.root_dir);
+                let eff = self.effective_ui_lang();
+                self.shell.set_language(Self::to_shell_i18n_lang(eff));
                 if let Some(tab) = val
                     .get("tab")
                     .or_else(|| val.get("category"))
                     .and_then(Value::as_str)
                 {
-                    match tab {
-                        "SemanticTuner" => {
-                            self.current_category = StudioCategory::Appearance
-                        }
-                        "Appearance" => {
+                    if let Some(cat) = parse_studio_category_arg(tab) {
+                        self.select_category(cat);
+                        if cat.is_appearance_group() {
                             self.appearance_tree_expanded = true;
-                            self.current_category = StudioCategory::Appearance;
+                        } else if cat.is_keyboard_group() {
+                            self.keyboard_tree_expanded = true;
                         }
-                        "AppearanceLang" => {
-                            self.appearance_tree_expanded = true;
-                            self.current_category = StudioCategory::AppearanceLang;
-                        }
-                        "AppearanceInputMode" => {
-                            self.appearance_tree_expanded = true;
-                            self.current_category = StudioCategory::AppearanceInputMode;
-                        }
-                        "AppearanceCandidateDesk" => {
-                            self.appearance_tree_expanded = true;
-                            self.current_category = StudioCategory::AppearanceCandidateDesk;
-                        }
-                        "AppearanceThemeCapsule" => {
-                            self.appearance_tree_expanded = true;
-                            self.current_category = StudioCategory::AppearanceThemeCapsule;
-                        }
-                        _ => {}
+                    } else if tab == "SemanticTuner" {
+                        self.select_category(StudioCategory::Appearance);
                     }
                 }
-                self.settings = load_settings(&self.root_dir);
-                let eff = self.effective_ui_lang();
-                self.shell.set_language(Self::to_shell_i18n_lang(eff));
+                if let Some(focus_word) = val.get("focus").and_then(Value::as_str) {
+                    let trimmed = focus_word.trim();
+                    if !trimmed.is_empty() {
+                        self.select_category(StudioCategory::UserDict);
+                        self.focus_user_dict_word(trimmed);
+                    }
+                }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -3961,6 +4685,17 @@ impl eframe::App for RuhiStudioApp {
                         self.settings = load_settings(&self.root_dir);
                         let eff = self.effective_ui_lang();
                         self.shell.set_language(Self::to_shell_i18n_lang(eff));
+                    }
+                }
+            }
+            if self.current_category == StudioCategory::UserDict
+                && self.user_dict_editing_idx.is_none()
+            {
+                if let Ok(meta) = std::fs::metadata(&self.user_dict_path) {
+                    if let Ok(mtime) = meta.modified() {
+                        if self.user_dict_last_mtime != Some(mtime) {
+                            self.reload_user_dict_from_disk();
+                        }
                     }
                 }
             }
@@ -4366,6 +5101,7 @@ impl eframe::App for RuhiStudioApp {
                         }
                         StudioCategory::MixedEnglish => self.render_mixed_english_page(ui),
                         StudioCategory::Grammar => self.render_grammar_page(ui),
+                        StudioCategory::UserDict => self.render_user_dict_page(ui),
                         StudioCategory::AiAndPrivacy => self.render_ai_privacy_page(ui),
                         // 在偏好設定中心內，不再把龐大的語意調校工作室硬塞進狹窄分頁，改以清爽的「獨立應用程式與 Web 介面啟動中心」呈現
                         StudioCategory::About => self.render_about_page(ui),
@@ -4428,24 +5164,50 @@ fn run_headless_self_test() -> i32 {
     assert!(!HeuristicPiiFilter::is_safe_token("0912345678").0);
     assert!(!HeuristicPiiFilter::is_safe_token("user@example.com").0);
 
-    // 6. 在暫存目錄測試 TelemetrySyncClient::import_tailcat_package 守門員
+    // 6. 在暫存目錄測試 user_dict_manager 與 TelemetrySyncClient Ed25519 簽章＋快照守門員
     let sandbox_dir = std::env::temp_dir().join(format!("ruhi_test_settings_{}", std::process::id()));
     let _ = std::fs::create_dir_all(&sandbox_dir);
+    let tmp_dict_path = resolve_user_dict_path(&sandbox_dir);
+    let mut tmp_doc = ruhi_settings::user_dict_manager::parse_user_dict_str(
+        "CorelDRAW\t\t880\tuser\tTSF-Selection\tcdr\n",
+    );
+    assert_eq!(tmp_doc.entries.len(), 1);
+    assert_eq!(tmp_doc.entries[0].custom_abbrevs, vec!["cdr".to_string()]);
+    assert_eq!(deduplicate_entries(&mut tmp_doc), 0);
+    save_user_dict_atomic(&tmp_dict_path, &tmp_doc).expect("暫存自訂詞庫寫入失敗");
+    let reloaded = load_user_dict(&tmp_dict_path);
+    assert_eq!(reloaded.entries[0].word, "CorelDRAW");
+
     let mut test_client = TelemetrySyncClient::new(Some(&sandbox_dir));
-    let gate_res = test_client.import_tailcat_package(&json!({
+    let (priv_hex, pub_hex) = ruhi_settings::telemetry_sync::generate_ed25519_keypair_hex()
+        .expect("Ed25519 金鑰對產生失敗");
+    let raw_pkg = json!({
         "protocol": "RUHI_TAILCAT_FEDERATED_SEMANTIC_V1",
-        "latest_version": "0.7.1",
+        "latest_version": "0.9.10",
         "rules": [
             {"type": "UNIGRAM_WEIGHT", "word": "裡", "weight": 1200},
             {"type": "BIGRAM_TRANSITION", "prev": "歡迎", "next": "新架構", "recommended_delta": 28.0},
             {"type": "BIGRAM_TRANSITION", "prev": "0912345678", "next": "測試", "recommended_delta": 25.0},
             {"type": "COMPOUND_WORD", "word": "新架構", "bopomofo": "ㄒㄧㄣ ㄐㄧㄚˋ ㄍㄡˋ", "weight": 750}
         ]
-    }));
+    });
+    let signed_pkg = ruhi_settings::telemetry_sync::sign_tailcat_package(
+        &raw_pkg,
+        &priv_hex,
+        Some("self-test"),
+    )
+    .expect("簽章失敗");
+    test_client.set_signature_policy(true, vec![pub_hex]);
+    let gate_res = test_client.import_tailcat_package(&signed_pkg);
     assert_eq!(gate_res["status"], "ok");
+    assert_eq!(gate_res["signature_status"], "verified");
     assert_eq!(gate_res["blocked_unigram_rules"], 1);
     assert_eq!(gate_res["imported_compounds"], 1);
     assert_eq!(gate_res["imported_bigrams"], 1);
+    if let Some(sid) = gate_res["snapshot_id"].as_str() {
+        let rb = test_client.rollback_tailcat_snapshot(sid);
+        assert_eq!(rb["status"], "ok");
+    }
     let _ = std::fs::remove_dir_all(&sandbox_dir);
 
     // 7. 驗證 app.save_all() 雙軌設定同步
@@ -4499,6 +5261,51 @@ unsafe fn find_any_settings_window_win32() -> Option<windows_sys::Win32::Foundat
     }
 }
 
+fn parse_studio_category_arg(raw: &str) -> Option<StudioCategory> {
+    match raw.trim() {
+        "Appearance" | "appearance" => Some(StudioCategory::Appearance),
+        "AppearanceLang" | "appearance-lang" => Some(StudioCategory::AppearanceLang),
+        "AppearanceInputMode" | "appearance-input-mode" => Some(StudioCategory::AppearanceInputMode),
+        "AppearanceCandidateDesk" | "appearance-candidate-desk" => {
+            Some(StudioCategory::AppearanceCandidateDesk)
+        }
+        "AppearanceThemeCapsule" | "appearance-theme-capsule" => {
+            Some(StudioCategory::AppearanceThemeCapsule)
+        }
+        "KeyboardLayout" | "keyboard" => Some(StudioCategory::KeyboardLayout),
+        "KeyboardCjkPhonetic" => Some(StudioCategory::KeyboardCjkPhonetic),
+        "KeyboardCjkShape" => Some(StudioCategory::KeyboardCjkShape),
+        "KeyboardJkEurasian" => Some(StudioCategory::KeyboardJkEurasian),
+        "KeyboardHotkeysPunct" => Some(StudioCategory::KeyboardHotkeysPunct),
+        "MixedEnglish" | "mixed-english" => Some(StudioCategory::MixedEnglish),
+        "Grammar" | "grammar" => Some(StudioCategory::Grammar),
+        "UserDict" | "user-dict" | "user_dict" => Some(StudioCategory::UserDict),
+        "AiAndPrivacy" | "ai-privacy" | "privacy" => Some(StudioCategory::AiAndPrivacy),
+        "About" | "about" => Some(StudioCategory::About),
+        _ => None,
+    }
+}
+
+fn studio_category_wire_name(cat: StudioCategory) -> &'static str {
+    match cat {
+        StudioCategory::Appearance => "Appearance",
+        StudioCategory::AppearanceLang => "AppearanceLang",
+        StudioCategory::AppearanceInputMode => "AppearanceInputMode",
+        StudioCategory::AppearanceCandidateDesk => "AppearanceCandidateDesk",
+        StudioCategory::AppearanceThemeCapsule => "AppearanceThemeCapsule",
+        StudioCategory::KeyboardLayout => "KeyboardLayout",
+        StudioCategory::KeyboardCjkPhonetic => "KeyboardCjkPhonetic",
+        StudioCategory::KeyboardCjkShape => "KeyboardCjkShape",
+        StudioCategory::KeyboardJkEurasian => "KeyboardJkEurasian",
+        StudioCategory::KeyboardHotkeysPunct => "KeyboardHotkeysPunct",
+        StudioCategory::MixedEnglish => "MixedEnglish",
+        StudioCategory::Grammar => "Grammar",
+        StudioCategory::UserDict => "UserDict",
+        StudioCategory::AiAndPrivacy => "AiAndPrivacy",
+        StudioCategory::About => "About",
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
@@ -4510,6 +5317,8 @@ fn main() {
     let mut is_upload_revisions = false;
     let mut pull_community_url = String::new();
     let mut lang_arg = String::new();
+    let mut tab_arg = String::new();
+    let mut focus_arg = String::new();
 
     let mut i = 0;
     while i < args.len() {
@@ -4528,6 +5337,14 @@ fn main() {
                 lang_arg = args[i + 1].clone();
                 i += 1;
             }
+            "--tab" | "-t" if i + 1 < args.len() => {
+                tab_arg = args[i + 1].clone();
+                i += 1;
+            }
+            "--focus" if i + 1 < args.len() => {
+                focus_arg = args[i + 1].clone();
+                i += 1;
+            }
             _ => {}
         }
         i += 1;
@@ -4536,6 +5353,10 @@ fn main() {
     let root = resolve_ruhi_root();
     let settings = load_settings(&root);
     let mut sync_client = TelemetrySyncClient::new(Some(&root));
+    sync_client.set_signature_policy(
+        settings.ai_and_privacy.tailcat_require_signature,
+        settings.ai_and_privacy.tailcat_trusted_pubkeys.clone(),
+    );
 
     if is_tailcat_sync {
         let feed = if !pull_community_url.is_empty() && pull_community_url != "default" {
@@ -4566,6 +5387,12 @@ fn main() {
         return;
     }
 
+    let initial_cat = if !focus_arg.trim().is_empty() {
+        parse_studio_category_arg(&tab_arg).unwrap_or(StudioCategory::UserDict)
+    } else {
+        parse_studio_category_arg(&tab_arg).unwrap_or(StudioCategory::Appearance)
+    };
+
     // Windows 單一實體檢查
     #[cfg(target_os = "windows")]
     {
@@ -4587,13 +5414,20 @@ fn main() {
         let already_running = unsafe { windows_sys::Win32::Foundation::GetLastError() == ERROR_ALREADY_EXISTS };
 
         if already_running {
-            let payload = json!({
-                "ts": std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0),
-                "category": "Appearance",
-            }).to_string();
+            let wire_cat = studio_category_wire_name(initial_cat);
+            let ts_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(1);
+            let mut wakeup_map = serde_json::Map::new();
+            wakeup_map.insert("ts".to_string(), json!(ts_ms));
+            wakeup_map.insert("timestamp".to_string(), json!(ts_ms));
+            wakeup_map.insert("tab".to_string(), json!(wire_cat));
+            wakeup_map.insert("category".to_string(), json!(wire_cat));
+            if !focus_arg.trim().is_empty() {
+                wakeup_map.insert("focus".to_string(), json!(focus_arg.trim()));
+            }
+            let payload = Value::Object(wakeup_map).to_string();
             for p in &[
                 root.join("settings_wakeup.json"),
                 root.join("studio_wakeup.json"),
@@ -4626,9 +5460,11 @@ fn main() {
         }
     }
 
-    let initial_cat = StudioCategory::Appearance;
     let lang_opt = if lang_arg.is_empty() { None } else { Some(lang_arg) };
-    let app = RuhiStudioApp::new_with_lang(initial_cat, lang_opt);
+    let mut app = RuhiStudioApp::new_with_lang(initial_cat, lang_opt);
+    if !focus_arg.trim().is_empty() {
+        app.focus_user_dict_word(focus_arg.trim());
+    }
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("RuhI（如喜）輸入法 — 現代化偏好設定中心")

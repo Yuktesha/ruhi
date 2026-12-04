@@ -9,11 +9,16 @@
 //!    - 複合詞改寫入個人詞庫 `user_dict.tsv`，徹底淘汰舊版 `lexicon_domain.tsv`；
 //! 3. 雲端試算表 Webhook 匿名改字整句回傳與條件式 ETag 低頻更新。
 
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use chrono::Local;
-use serde_json::{json, Value};
-use std::collections::HashSet;
+use ring::rand::SecureRandom;
+use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const PRONOUN_CHARS: &str = "我你您他她它咱";
 const PARTICLE_CHARS: &str = "的得地了著嗎呢吧啊呀喔哦";
@@ -234,6 +239,224 @@ impl HeuristicPiiFilter {
     }
 }
 
+static SNAPSHOT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// 單一檔案之匯入前快照紀錄
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SnapshotFileRecord {
+    pub name: String,
+    pub existed: bool,
+}
+
+/// Tailcat 規則包匯入前自動快照中繼資料
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TailcatSnapshotInfo {
+    pub snapshot_id: String,
+    pub created_at: String,
+    pub package_version: String,
+    pub signature_status: String,
+    pub files: Vec<SnapshotFileRecord>,
+}
+
+/// Tailcat 規則包 Ed25519 數位簽章驗證結果
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TailcatSignatureStatus {
+    Verified { key_id: String, pubkey_hex: String },
+    Unsigned,
+    Invalid(String),
+    UntrustedKey(String),
+}
+
+/// 遞迴將 JSON 物件鍵依字典序正規化，供確定性 Ed25519 簽章與驗章使用
+pub fn canonicalize_json(val: &Value) -> Value {
+    match val {
+        Value::Object(map) => {
+            let mut sorted: BTreeMap<String, Value> = BTreeMap::new();
+            for (k, v) in map {
+                sorted.insert(k.clone(), canonicalize_json(v));
+            }
+            let mut out = Map::new();
+            for (k, v) in sorted {
+                out.insert(k, v);
+            }
+            Value::Object(out)
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(canonicalize_json).collect()),
+        _ => val.clone(),
+    }
+}
+
+/// 產生 Tailcat 規則包之確定性待簽章位元組（排除 `"signature"` 欄位，保留演算法與公鑰宣告於簽章保護範圍）
+pub fn canonical_tailcat_payload_bytes(pkg: &Value) -> Result<Vec<u8>, String> {
+    let Some(obj) = pkg.as_object() else {
+        return Err("Tailcat 規則包頂層必須為 JSON 物件".to_string());
+    };
+    let mut cloned = obj.clone();
+    cloned.remove("signature");
+    let canonical = canonicalize_json(&Value::Object(cloned));
+    serde_json::to_vec(&canonical).map_err(|e| format!("序列化正規化 JSON 失敗: {e}"))
+}
+
+fn decode_fixed_bytes<const N: usize>(raw: &str) -> Option<[u8; N]> {
+    let trimmed = raw
+        .trim()
+        .strip_prefix("ed25519:")
+        .or_else(|| raw.trim().strip_prefix("ED25519:"))
+        .unwrap_or_else(|| raw.trim())
+        .trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let decoded = hex::decode(trimmed)
+        .ok()
+        .or_else(|| BASE64_STANDARD.decode(trimmed).ok())?;
+    if decoded.len() != N {
+        return None;
+    }
+    let mut arr = [0u8; N];
+    arr.copy_from_slice(&decoded);
+    Some(arr)
+}
+
+/// 檢驗字串是否為合法的 64 字元十六進位 Ed25519 公鑰
+pub fn is_valid_ed25519_pubkey_hex(raw: &str) -> bool {
+    normalize_ed25519_pubkey_hex(raw).is_some()
+}
+
+/// 將 Ed25519 公鑰正規化為小寫 64 字元十六進位字串（支援選用 `ed25519:` 前綴或 Base64 32 位元組格式）
+pub fn normalize_ed25519_pubkey_hex(raw: &str) -> Option<String> {
+    let bytes = decode_fixed_bytes::<32>(raw)?;
+    Some(hex::encode(bytes))
+}
+
+fn parse_ed25519_keypair(raw_key: &str) -> Result<Ed25519KeyPair, String> {
+    let trimmed = raw_key.trim();
+    if let Some(seed) = decode_fixed_bytes::<32>(trimmed) {
+        return Ed25519KeyPair::from_seed_unchecked(&seed)
+            .map_err(|_| "解析 Ed25519 32 位元組種子失敗".to_string());
+    }
+    let pkcs8 = hex::decode(trimmed)
+        .ok()
+        .or_else(|| BASE64_STANDARD.decode(trimmed).ok())
+        .ok_or_else(|| "私鑰格式錯誤（須為 64 字元十六進位種子或 PKCS#8 Hex/Base64）".to_string())?;
+    Ed25519KeyPair::from_pkcs8(&pkcs8)
+        .map_err(|_| "解析 Ed25519 PKCS#8 私鑰失敗".to_string())
+}
+
+/// 使用系統密碼學亂數產生一對 Ed25519 金鑰（回傳 `(32-byte seed hex, 32-byte pubkey hex)`）
+pub fn generate_ed25519_keypair_hex() -> Result<(String, String), String> {
+    let rng = ring::rand::SystemRandom::new();
+    let mut seed = [0u8; 32];
+    rng.fill(&mut seed)
+        .map_err(|_| "系統亂數生成器無法取得足夠熵".to_string())?;
+    let kp = Ed25519KeyPair::from_seed_unchecked(&seed)
+        .map_err(|_| "建立 Ed25519 金鑰對失敗".to_string())?;
+    let pub_hex = hex::encode(kp.public_key().as_ref());
+    let priv_hex = hex::encode(seed);
+    Ok((priv_hex, pub_hex))
+}
+
+/// 以 Ed25519 私鑰替 Tailcat 規則包加上數位簽章
+pub fn sign_tailcat_package(
+    pkg: &Value,
+    private_key_hex: &str,
+    key_id: Option<&str>,
+) -> Result<Value, String> {
+    let Some(orig_obj) = pkg.as_object() else {
+        return Err("Tailcat 規則包頂層必須為 JSON 物件".to_string());
+    };
+    let kp = parse_ed25519_keypair(private_key_hex)?;
+    let pub_hex = hex::encode(kp.public_key().as_ref());
+
+    let mut signed_obj = orig_obj.clone();
+    signed_obj.remove("signature");
+    signed_obj.insert("signature_alg".to_string(), json!("ed25519"));
+    signed_obj.insert("signer_pubkey".to_string(), json!(pub_hex));
+    if let Some(kid) = key_id.map(str::trim).filter(|s| !s.is_empty()) {
+        signed_obj.insert("signer_key_id".to_string(), json!(kid));
+    }
+
+    let intermediate = Value::Object(signed_obj.clone());
+    let payload = canonical_tailcat_payload_bytes(&intermediate)?;
+    let sig = kp.sign(&payload);
+    signed_obj.insert("signature".to_string(), json!(hex::encode(sig.as_ref())));
+    Ok(canonicalize_json(&Value::Object(signed_obj)))
+}
+
+/// 驗證 Tailcat 規則包之 Ed25519 數位簽章與信任公鑰授權
+pub fn verify_tailcat_package_signature(
+    pkg: &Value,
+    trusted_pubkeys: &[String],
+) -> TailcatSignatureStatus {
+    let Some(obj) = pkg.as_object() else {
+        return TailcatSignatureStatus::Invalid("規則包格式非 JSON 物件".to_string());
+    };
+
+    let sig_raw = obj
+        .get("signature")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if sig_raw.is_empty() {
+        return TailcatSignatureStatus::Unsigned;
+    }
+
+    if let Some(alg) = obj
+        .get("signature_alg")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !alg.eq_ignore_ascii_case("ed25519") {
+            return TailcatSignatureStatus::Invalid(format!("不支援的簽章演算法：{alg}"));
+        }
+    }
+
+    let Some(sig_bytes) = decode_fixed_bytes::<64>(sig_raw) else {
+        return TailcatSignatureStatus::Invalid("簽章欄位長度或編碼無效（須為 64 位元組 Ed25519 簽章）".to_string());
+    };
+
+    let pub_raw = obj
+        .get("signer_pubkey")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let Some(pk_bytes) = decode_fixed_bytes::<32>(pub_raw) else {
+        return TailcatSignatureStatus::Invalid("缺少或無效的簽章者公鑰 (signer_pubkey)".to_string());
+    };
+    let pubkey_hex = hex::encode(pk_bytes);
+
+    let trusted_norm: HashSet<String> = trusted_pubkeys
+        .iter()
+        .filter_map(|k| normalize_ed25519_pubkey_hex(k))
+        .collect();
+    if !trusted_norm.contains(&pubkey_hex) {
+        return TailcatSignatureStatus::UntrustedKey(pubkey_hex);
+    }
+
+    let payload = match canonical_tailcat_payload_bytes(pkg) {
+        Ok(p) => p,
+        Err(e) => return TailcatSignatureStatus::Invalid(e),
+    };
+
+    let verifier = UnparsedPublicKey::new(&ED25519, &pk_bytes);
+    if verifier.verify(&payload, &sig_bytes).is_err() {
+        return TailcatSignatureStatus::Invalid(
+            "Ed25519 簽章驗證失敗，規則包內容可能已遭竄改".to_string(),
+        );
+    }
+
+    let key_id = obj
+        .get("signer_key_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("trusted-signer")
+        .to_string();
+
+    TailcatSignatureStatus::Verified { key_id, pubkey_hex }
+}
+
 /// 偏好設定中心輕量回饋與同步用戶端
 #[derive(Debug, Clone)]
 pub struct TelemetrySyncClient {
@@ -243,6 +466,8 @@ pub struct TelemetrySyncClient {
     pub user_tsv: PathBuf,
     pub user_dict_tsv: PathBuf,
     pub patterns_jsonl: PathBuf,
+    pub require_tailcat_signature: bool,
+    pub trusted_pubkeys: Vec<String>,
 }
 
 impl TelemetrySyncClient {
@@ -264,7 +489,19 @@ impl TelemetrySyncClient {
             user_tsv,
             user_dict_tsv,
             patterns_jsonl,
+            require_tailcat_signature: false,
+            trusted_pubkeys: Vec::new(),
         }
+    }
+
+    /// 設定 Tailcat 簽章防線策略（是否強制要求簽章 ＋ 受信任公鑰清單）
+    pub fn set_signature_policy(
+        &mut self,
+        require_signature: bool,
+        trusted_pubkeys: Vec<String>,
+    ) {
+        self.require_tailcat_signature = require_signature;
+        self.trusted_pubkeys = trusted_pubkeys;
     }
 
     /// 讀取本機尚未回傳之改字雙句紀錄
@@ -587,6 +824,13 @@ impl TelemetrySyncClient {
         }
 
         let mut import_res = self.import_tailcat_package(&pkg);
+        if import_res.get("status").and_then(Value::as_str) != Some("ok") {
+            if let Some(obj) = import_res.as_object_mut() {
+                obj.insert("http_status".to_string(), json!(200));
+                obj.insert("bytes_transferred".to_string(), json!(body_part.len()));
+            }
+            return import_res;
+        }
         if let Some(intake_url) = pkg.get("telemetry_intake_url").and_then(Value::as_str) {
             let trimmed = intake_url.trim();
             if trimmed.starts_with("https://") {
@@ -637,11 +881,63 @@ impl TelemetrySyncClient {
         Self::parse_semver_tuple(candidate) > Self::parse_semver_tuple(baseline)
     }
 
-    /// 匯入 Tailcat 規則包（含嚴格沙盒守門員檢驗）
+    /// 匯入 Tailcat 規則包（含 Ed25519 簽章防線、自動快照與嚴格沙盒守門員檢驗）
     pub fn import_tailcat_package(&mut self, pkg: &Value) -> Value {
+        let sig_status = verify_tailcat_package_signature(pkg, &self.trusted_pubkeys);
+        let sig_status_str = match &sig_status {
+            TailcatSignatureStatus::Verified { .. } => "verified",
+            TailcatSignatureStatus::Unsigned => {
+                if self.require_tailcat_signature {
+                    return json!({
+                        "status": "error",
+                        "signature_status": "unsigned_rejected",
+                        "message": "已啟用嚴格防投毒模式，拒絕匯入未經 Ed25519 數位簽章之 Tailcat 規則包。",
+                        "imported_bigrams": 0,
+                        "imported_compounds": 0,
+                        "imported_rejected_readings": 0,
+                        "imported_constructions": 0,
+                        "skipped_newer_version_rules": 0,
+                        "blocked_unigram_rules": 0,
+                        "blocked_unsafe_rules": 0
+                    });
+                }
+                "unsigned"
+            }
+            TailcatSignatureStatus::UntrustedKey(pubkey) => {
+                return json!({
+                    "status": "error",
+                    "signature_status": "untrusted",
+                    "signer_pubkey": pubkey,
+                    "message": format!("拒絕匯入：簽章公鑰未列入受信任清單 ({pubkey})。"),
+                    "imported_bigrams": 0,
+                    "imported_compounds": 0,
+                    "imported_rejected_readings": 0,
+                    "imported_constructions": 0,
+                    "skipped_newer_version_rules": 0,
+                    "blocked_unigram_rules": 0,
+                    "blocked_unsafe_rules": 0
+                });
+            }
+            TailcatSignatureStatus::Invalid(reason) => {
+                return json!({
+                    "status": "error",
+                    "signature_status": "invalid",
+                    "message": format!("拒絕匯入：Tailcat 簽章驗證失敗（{reason}）。"),
+                    "imported_bigrams": 0,
+                    "imported_compounds": 0,
+                    "imported_rejected_readings": 0,
+                    "imported_constructions": 0,
+                    "skipped_newer_version_rules": 0,
+                    "blocked_unigram_rules": 0,
+                    "blocked_unsafe_rules": 0
+                });
+            }
+        };
+
         let Some(rules) = pkg.get("rules").and_then(Value::as_array) else {
             return json!({
                 "status": "error",
+                "signature_status": sig_status_str,
                 "message": "Invalid Tailcat package format (missing 'rules' array)",
                 "imported_bigrams": 0,
                 "imported_compounds": 0,
@@ -778,16 +1074,28 @@ impl TelemetrySyncClient {
             }));
         }
 
-        let imported_bigrams = self.append_rules_to_tsv(&valid_bigrams);
-        let imported_compounds = self.append_words_to_user_dict(&valid_compounds);
-        let imported_rejected = self.append_rejected_readings_to_tsv(&valid_rejected_readings);
-        let imported_constructions = self.append_patterns_to_jsonl(&valid_constructions);
-
         let latest_version = pkg
             .get("latest_version")
             .and_then(Value::as_str)
             .unwrap_or(cur_engine_ver);
         let has_newer_version = Self::is_semver_greater(latest_version, cur_engine_ver);
+
+        let has_any_pending_write = !valid_bigrams.is_empty()
+            || !valid_compounds.is_empty()
+            || !valid_rejected_readings.is_empty()
+            || !valid_constructions.is_empty();
+        let snapshot_id = if has_any_pending_write {
+            self.create_pre_import_snapshot(latest_version, sig_status_str)
+                .ok()
+        } else {
+            None
+        };
+
+        let imported_bigrams = self.append_rules_to_tsv(&valid_bigrams);
+        let imported_compounds = self.append_words_to_user_dict(&valid_compounds);
+        let imported_rejected = self.append_rejected_readings_to_tsv(&valid_rejected_readings);
+        let imported_constructions = self.append_patterns_to_jsonl(&valid_constructions);
+
         let release_notes = pkg
             .get("release_notes")
             .and_then(Value::as_str)
@@ -801,8 +1109,14 @@ impl TelemetrySyncClient {
             .and_then(Value::as_str)
             .unwrap_or("");
 
+        let sig_note = match &sig_status {
+            TailcatSignatureStatus::Verified { key_id, .. } => {
+                format!("（Ed25519 簽章驗證通過：{key_id}）")
+            }
+            _ => String::new(),
+        };
         let mut msg = format!(
-            "✅ Tailcat 同步完成：新增 {} 個社群詞彙、{} 條二階轉移、{} 條槽位構式、{} 條破音字黑名單。",
+            "✅ Tailcat 同步完成{sig_note}：新增 {} 個社群詞彙、{} 條二階轉移、{} 條槽位構式、{} 條破音字黑名單。",
             imported_compounds, imported_bigrams, imported_constructions, imported_rejected
         );
         if skipped_newer_version > 0 {
@@ -814,6 +1128,8 @@ impl TelemetrySyncClient {
 
         json!({
             "status": "ok",
+            "signature_status": sig_status_str,
+            "snapshot_id": snapshot_id,
             "current_version": cur_engine_ver,
             "latest_version": latest_version,
             "has_newer_engine_version": has_newer_version,
@@ -828,6 +1144,161 @@ impl TelemetrySyncClient {
             "blocked_unigram_rules": blocked_unigram,
             "blocked_unsafe_rules": blocked_unsafe,
             "message": msg
+        })
+    }
+
+    fn snapshot_root_dir(&self) -> PathBuf {
+        self.data_dir.join("tailcat_snapshots")
+    }
+
+    fn snapshot_target_paths(&self) -> Vec<(&'static str, PathBuf)> {
+        vec![
+            ("transitions_user.tsv", self.user_tsv.clone()),
+            (
+                "tailcat_community_words.tsv",
+                self.data_dir.join("tailcat_community_words.tsv"),
+            ),
+            (
+                "rejected_readings.tsv",
+                self.data_dir.join("rejected_readings.tsv"),
+            ),
+            ("patterns_user.jsonl", self.patterns_jsonl.clone()),
+        ]
+    }
+
+    /// 於匯入任何 Tailcat 規則前建立自動備份快照（最多保留最新 10 份）
+    pub fn create_pre_import_snapshot(
+        &self,
+        package_version: &str,
+        signature_status: &str,
+    ) -> Result<String, String> {
+        let root = self.snapshot_root_dir();
+        fs::create_dir_all(&root).map_err(|e| format!("建立快照根目錄失敗: {e}"))?;
+
+        let now = Local::now();
+        let seq = SNAPSHOT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let snapshot_id = format!(
+            "snap_{}_{}_{:03}",
+            now.format("%Y%m%d_%H%M%S"),
+            std::process::id(),
+            seq % 1000
+        );
+        let snap_dir = root.join(&snapshot_id);
+        fs::create_dir_all(&snap_dir).map_err(|e| format!("建立快照子目錄失敗: {e}"))?;
+
+        let mut file_records = Vec::new();
+        for (name, path) in self.snapshot_target_paths() {
+            let existed = path.is_file();
+            if existed {
+                fs::copy(&path, snap_dir.join(name))
+                    .map_err(|e| format!("備份快照檔案 {name} 失敗: {e}"))?;
+            }
+            file_records.push(SnapshotFileRecord {
+                name: name.to_string(),
+                existed,
+            });
+        }
+
+        let info = TailcatSnapshotInfo {
+            snapshot_id: snapshot_id.clone(),
+            created_at: now.format("%Y-%m-%d %H:%M:%S").to_string(),
+            package_version: package_version.to_string(),
+            signature_status: signature_status.to_string(),
+            files: file_records,
+        };
+        let manifest_json = serde_json::to_string_pretty(&info)
+            .map_err(|e| format!("序列化快照清單失敗: {e}"))?;
+        fs::write(snap_dir.join("manifest.json"), manifest_json)
+            .map_err(|e| format!("寫入快照清單失敗: {e}"))?;
+
+        self.prune_old_snapshots(10);
+        Ok(snapshot_id)
+    }
+
+    fn prune_old_snapshots(&self, keep_max: usize) {
+        let mut list = self.list_tailcat_snapshots();
+        if list.len() <= keep_max {
+            return;
+        }
+        let root = self.snapshot_root_dir();
+        for old in list.drain(keep_max..) {
+            let _ = fs::remove_dir_all(root.join(old.snapshot_id));
+        }
+    }
+
+    /// 列出已保存之 Tailcat 匯入前快照（依時間由新到舊排序）
+    pub fn list_tailcat_snapshots(&self) -> Vec<TailcatSnapshotInfo> {
+        let root = self.snapshot_root_dir();
+        let Ok(rd) = fs::read_dir(&root) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for entry in rd.flatten() {
+            let manifest = entry.path().join("manifest.json");
+            if let Ok(raw) = fs::read_to_string(&manifest) {
+                if let Ok(info) = serde_json::from_str::<TailcatSnapshotInfo>(&raw) {
+                    out.push(info);
+                }
+            }
+        }
+        out.sort_by(|a, b| b.snapshot_id.cmp(&a.snapshot_id));
+        out
+    }
+
+    /// 還原指定之 Tailcat 匯入前快照（復原既有關鍵檔案並移除該次匯入才新建的檔案）
+    pub fn rollback_tailcat_snapshot(&self, snapshot_id: &str) -> Value {
+        let sid = snapshot_id.trim();
+        if sid.is_empty() || sid.contains("..") || sid.contains('/') || sid.contains('\\') {
+            return json!({
+                "status": "error",
+                "message": "無效的快照識別碼（含非法路徑字元）"
+            });
+        }
+        let snap_dir = self.snapshot_root_dir().join(sid);
+        let manifest_path = snap_dir.join("manifest.json");
+        let Ok(raw) = fs::read_to_string(&manifest_path) else {
+            return json!({
+                "status": "error",
+                "message": format!("找不到指定快照清單：{sid}")
+            });
+        };
+        let Ok(info) = serde_json::from_str::<TailcatSnapshotInfo>(&raw) else {
+            return json!({
+                "status": "error",
+                "message": format!("快照清單損毀無法解析：{sid}")
+            });
+        };
+
+        let target_map: BTreeMap<&'static str, PathBuf> =
+            self.snapshot_target_paths().into_iter().collect();
+        let mut restored_files = 0usize;
+        let mut removed_new_files = 0usize;
+
+        for rec in &info.files {
+            let Some(dest) = target_map.get(rec.name.as_str()) else {
+                continue;
+            };
+            if rec.existed {
+                let backup = snap_dir.join(&rec.name);
+                if backup.is_file() {
+                    if let Some(parent) = dest.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    if fs::copy(&backup, dest).is_ok() {
+                        restored_files += 1;
+                    }
+                }
+            } else if dest.is_file() && fs::remove_file(dest).is_ok() {
+                removed_new_files += 1;
+            }
+        }
+
+        json!({
+            "status": "ok",
+            "snapshot_id": sid,
+            "restored_files": restored_files,
+            "removed_new_files": removed_new_files,
+            "message": format!("✅ 已還原快照 {sid}：復原 {restored_files} 個既有檔案、移除 {removed_new_files} 個本次新建檔案。")
         })
     }
 
@@ -1210,6 +1681,10 @@ impl TelemetrySyncClient {
         {
             let feed_url = settings.ai_and_privacy.tailcat_feed_url.clone();
             let update_mode = settings.ai_and_privacy.tailcat_update_mode.clone();
+            self.set_signature_policy(
+                settings.ai_and_privacy.tailcat_require_signature,
+                settings.ai_and_privacy.tailcat_trusted_pubkeys.clone(),
+            );
             let sync_res = self.pull_community_rules_with_etag(&feed_url, false);
             if sync_res.get("status").and_then(Value::as_str) == Some("ok")
                 || sync_res.get("status").and_then(Value::as_str) == Some("not_modified")
@@ -1321,9 +1796,95 @@ mod tests {
         let comm_words_file = client.data_dir.join("tailcat_community_words.tsv");
         assert!(comm_words_file.is_file());
         let dict_content = fs::read_to_string(&comm_words_file).unwrap_or_default();
-        assert!(dict_content.contains("新架構"));
+        assert_eq!(dict_content.contains("新架構"), true);
         assert!(!dict_content.contains("細節控"));
         assert!(!dict_content.contains("數據庫"));
+
+        let _ = fs::remove_dir_all(&sandbox_dir);
+    }
+
+    #[test]
+    fn test_tailcat_ed25519_signature_verify_tamper_untrusted_and_rollback() {
+        let sandbox_dir = std::env::temp_dir().join(format!(
+            "ruhi_test_tailcat_sig_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = fs::create_dir_all(&sandbox_dir);
+        let mut client = TelemetrySyncClient::new(Some(&sandbox_dir));
+        fs::create_dir_all(&client.data_dir).unwrap();
+
+        // 預先建立一份既有個人轉移檔，供驗證快照還原
+        let original_trans = "# 原始個人轉移表\n歡迎\t光臨\t24.0\tuser\tinit\n";
+        fs::write(&client.user_tsv, original_trans).unwrap();
+
+        let (priv_hex, pub_hex) = generate_ed25519_keypair_hex().expect("金鑰對產生失敗");
+        let (_, other_pub_hex) = generate_ed25519_keypair_hex().expect("備用金鑰對產生失敗");
+
+        let raw_pkg = json!({
+            "latest_version": "0.9.10",
+            "rules": [
+                {
+                    "type": "COMPOUND_WORD",
+                    "word": "量測儀",
+                    "bopomofo": "ㄌㄧㄤˊ ㄘㄜˋ ㄧˊ",
+                    "weight": 780
+                },
+                {
+                    "type": "BIGRAM_TRANSITION",
+                    "prev": "校準",
+                    "next": "量測儀",
+                    "recommended_delta": 26.0
+                }
+            ]
+        });
+
+        let signed_pkg = sign_tailcat_package(&raw_pkg, &priv_hex, Some("ruhi-official-v1"))
+            .expect("簽章失敗");
+
+        // 1. 嚴格模式 + 未登錄公鑰 ➔ 必須拒絕未受信任公鑰
+        client.set_signature_policy(true, vec![other_pub_hex.clone()]);
+        let untrusted_res = client.import_tailcat_package(&signed_pkg);
+        assert_eq!(untrusted_res["status"], "error");
+        assert_eq!(untrusted_res["signature_status"], "untrusted");
+        assert!(!client.data_dir.join("tailcat_community_words.tsv").exists());
+
+        // 2. 嚴格模式拒絕未簽章規則包
+        client.set_signature_policy(true, vec![pub_hex.clone()]);
+        let unsigned_res = client.import_tailcat_package(&raw_pkg);
+        assert_eq!(unsigned_res["status"], "error");
+        assert_eq!(unsigned_res["signature_status"], "unsigned_rejected");
+
+        // 3. 竄改規則內容 1 個字元 ➔ 驗章必須失敗，絕不寫入檔案
+        let mut tampered_pkg = signed_pkg.clone();
+        tampered_pkg["rules"][0]["word"] = json!("量測器");
+        let tampered_res = client.import_tailcat_package(&tampered_pkg);
+        assert_eq!(tampered_res["status"], "error");
+        assert_eq!(tampered_res["signature_status"], "invalid");
+        assert_eq!(fs::read_to_string(&client.user_tsv).unwrap(), original_trans);
+
+        // 4. 合法簽章 + 受信任公鑰 ➔ 成功匯入並建立快照
+        let ok_res = client.import_tailcat_package(&signed_pkg);
+        assert_eq!(ok_res["status"], "ok");
+        assert_eq!(ok_res["signature_status"], "verified");
+        assert_eq!(ok_res["imported_compounds"], 1);
+        assert_eq!(ok_res["imported_bigrams"], 1);
+        let snap_id = ok_res["snapshot_id"].as_str().expect("應回傳 snapshot_id").to_string();
+        assert!(client.data_dir.join("tailcat_community_words.tsv").is_file());
+        assert!(fs::read_to_string(&client.user_tsv).unwrap().contains("量測儀"));
+
+        let snapshots = client.list_tailcat_snapshots();
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0].snapshot_id, snap_id);
+
+        // 5. 執行一鍵快照還原 ➔ 既有關鍵檔復原、本次新建檔移除
+        let rb_res = client.rollback_tailcat_snapshot(&snap_id);
+        assert_eq!(rb_res["status"], "ok");
+        assert_eq!(fs::read_to_string(&client.user_tsv).unwrap(), original_trans);
+        assert!(!client.data_dir.join("tailcat_community_words.tsv").is_file());
 
         let _ = fs::remove_dir_all(&sandbox_dir);
     }

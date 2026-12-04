@@ -7953,17 +7953,17 @@ impl RuhiTextService_Impl {
             let abbrev_hint = if !auto_hc.is_empty() {
                 if word_len >= 4 {
                     format!(
-                        "\n縮略碼提示：自動頭碼「{}」；長詞建議點「加入並編輯」於行尾自訂簡短縮略碼，日後按 ` 或於歐文模式按 Tab 即可展開",
+                        "\n縮略碼提示：自動頭碼「{}」；長詞建議點「加入並編輯」直接開啟視覺化管理頁設定簡短縮略碼，日後按 ` 或於歐文模式按 Tab 即可展開",
                         auto_hc
                     )
                 } else {
                     format!(
-                        "\n縮略碼提示：自動頭碼「{}」（按 ` 鍵可快查；亦可按「加入並編輯」自訂縮略碼）",
+                        "\n縮略碼提示：自動頭碼「{}」（按 ` 鍵可快查；亦可按「加入並編輯」開啟管理頁自訂縮略碼）",
                         auto_hc
                     )
                 }
             } else {
-                "\n縮略碼提示：可點「加入並編輯」於行尾加上縮略碼（如 cdr），日後按 ` 或於歐文模式輸入縮略碼按 Tab 即可展開".to_string()
+                "\n縮略碼提示：可點「加入並編輯」直接開啟視覺化自訂詞庫管理頁設定縮略碼（如 cdr），日後按 ` 或於歐文模式輸入縮略碼按 Tab 即可展開".to_string()
             };
             let (sub_entries, _) = ruhi::lexicon::LexiconManager::decompose_entity_subentries(
                 &word,
@@ -8026,13 +8026,10 @@ impl RuhiTextService_Impl {
         self.sync_input_display(ctx)?;
 
         if ok && open_after_add {
-            let user_dict_file = if paths.user_dict.exists() {
-                paths.user_dict.clone()
-            } else {
-                paths.sandbox_dir.join("user_dict.tsv")
-            };
-            if let Err(e) = crate::candidate_window::launch_quick_edit_file(&user_dict_file) {
-                logger::log(&format!("Failed to launch user_dict quick edit: {}", e));
+            if let Err(e) =
+                crate::candidate_window::launch_user_dict_manager_or_editor(&paths, Some(&word))
+            {
+                logger::log(&format!("Failed to launch user_dict manager: {}", e));
             }
         }
 
