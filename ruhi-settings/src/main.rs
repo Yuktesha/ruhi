@@ -17,6 +17,9 @@ use ruhi_settings::config_sync::{
     resolve_data_dir, resolve_effective_ui_lang, resolve_ruhi_root, save_settings,
     unmount_keyboard_mode, RuhiSettings,
 };
+use ruhi_settings::personal_memory_distiller::{
+    scan_personal_memory, DistillConfig, DistillReport,
+};
 use ruhi_settings::telemetry_sync::{
     is_valid_ed25519_pubkey_hex, normalize_ed25519_pubkey_hex, HeuristicPiiFilter,
     TailcatSnapshotInfo, TelemetrySyncClient,
@@ -506,6 +509,9 @@ pub struct RuhiStudioApp {
     pub user_dict_last_mtime: Option<std::time::SystemTime>,
     pub tailcat_new_pubkey_input: String,
     pub tailcat_snapshots_cache: Vec<TailcatSnapshotInfo>,
+    pub distill_min_hits: u32,
+    pub distill_min_strength: f32,
+    pub distill_report: DistillReport,
 }
 
 impl RuhiStudioApp {
@@ -596,6 +602,17 @@ impl RuhiStudioApp {
         let user_dict_last_mtime = std::fs::metadata(&user_dict_path)
             .and_then(|m| m.modified())
             .ok();
+        let distill_min_hits = 2u32;
+        let distill_min_strength = 4.0_f32;
+        let distill_report = scan_personal_memory(
+            &root_dir,
+            &data_dir,
+            &DistillConfig {
+                min_hits: distill_min_hits,
+                min_decayed_strength: distill_min_strength as f64,
+                ..DistillConfig::default()
+            },
+        );
 
         let last_config_mtime = std::fs::metadata(root_dir.join("config.json"))
             .and_then(|m| m.modified())
@@ -653,6 +670,9 @@ impl RuhiStudioApp {
             user_dict_last_mtime,
             tailcat_new_pubkey_input: String::new(),
             tailcat_snapshots_cache,
+            distill_min_hits,
+            distill_min_strength,
+            distill_report,
         }
     }
 
@@ -1003,10 +1023,20 @@ impl RuhiStudioApp {
     pub fn select_category(&mut self, cat: StudioCategory) {
         if cat == StudioCategory::UserDict && self.user_dict_editing_idx.is_none() {
             self.reload_user_dict_from_disk();
+            self.rescan_personal_memory();
         } else if cat == StudioCategory::AiAndPrivacy {
             self.refresh_tailcat_snapshots();
         }
         self.current_category = cat;
+    }
+
+    fn rescan_personal_memory(&mut self) {
+        let cfg = DistillConfig {
+            min_hits: self.distill_min_hits.clamp(1, 10),
+            min_decayed_strength: (self.distill_min_strength as f64).clamp(1.0, 16.0),
+            ..DistillConfig::default()
+        };
+        self.distill_report = scan_personal_memory(&self.root_dir, &self.data_dir, &cfg);
     }
 
     fn reload_user_dict_from_disk(&mut self) {
@@ -3889,8 +3919,174 @@ impl RuhiStudioApp {
                     "已從自訂詞庫刪除「{}」。",
                     removed.word
                 ));
+                self.rescan_personal_memory();
             }
         }
+
+        ui.add_space(12.0);
+        ui.separator();
+        ui.add_space(8.0);
+
+        ui.group(|ui| {
+            ui.heading("🧠 本機個人記憶定著提煉（純確定性演算法，零雲端）");
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(format!(
+                    "掃描本機近期記憶（{} 筆快取紀錄、{} 筆加詞事件），經個資過濾與 30 天半衰期統計，讓常打的個人搭配永久定著並留存可還原快照。",
+                    self.distill_report.cache_rows_scanned,
+                    self.distill_report.event_rows_scanned
+                ))
+                .size(12.0 * scale)
+                .color(palette.fg_muted.to_egui()),
+            );
+            ui.add_space(6.0);
+
+            let mut do_rescan = false;
+            let mut do_promote = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.label("最低命中次數：");
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut self.distill_min_hits)
+                            .range(1..=10)
+                            .speed(0.1),
+                    )
+                    .changed()
+                {
+                    do_rescan = true;
+                }
+                ui.label("最低強度：");
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut self.distill_min_strength)
+                            .range(1.0_f32..=16.0_f32)
+                            .speed(0.25),
+                    )
+                    .changed()
+                {
+                    do_rescan = true;
+                }
+                if ui.button("🔍 重新掃描本機記憶").clicked() {
+                    do_rescan = true;
+                }
+                let selected_count = self
+                    .distill_report
+                    .bigrams
+                    .iter()
+                    .filter(|b| b.selected)
+                    .count();
+                if ui
+                    .add_enabled(
+                        selected_count > 0,
+                        egui::Button::new(format!(
+                            "✨ 晉升勾選搭配至永久個人轉移表 ({selected_count})"
+                        )),
+                    )
+                    .clicked()
+                {
+                    do_promote = true;
+                }
+            });
+
+            if do_rescan {
+                self.rescan_personal_memory();
+            }
+
+            if do_promote {
+                let payload: Vec<Value> = self
+                    .distill_report
+                    .bigrams
+                    .iter()
+                    .filter(|b| b.selected)
+                    .map(|b| {
+                        json!({
+                            "prev": b.prev,
+                            "next": b.next,
+                            "recommended_score": b.recommended_score
+                        })
+                    })
+                    .collect();
+                let res = self.sync_client.promote_personal_bigrams(&payload);
+                let msg = res
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("個人搭配晉升完成");
+                if res.get("status").and_then(Value::as_str) == Some("ok") {
+                    self.shell.toasts.success(msg.to_string());
+                    self.refresh_tailcat_snapshots();
+                    self.rescan_personal_memory();
+                } else {
+                    self.shell.toasts.error(msg.to_string());
+                }
+            }
+
+            ui.add_space(6.0);
+            if self.distill_report.bigrams.is_empty() {
+                ui.label(
+                    egui::RichText::new("目前無符合門檻的新增個人二元搭配建議（可於日常持續打字累積，或適度調降門檻重新掃描）。")
+                        .color(palette.fg_muted.to_egui()),
+                );
+            } else {
+                for b in &mut self.distill_report.bigrams {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(
+                            &mut b.selected,
+                            egui::RichText::new(format!("{} ➔ {}", b.prev, b.next)).strong(),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "命中 {} 次｜衰減強度 {:.2}｜建議安全權重 {:.1}（{}）",
+                                b.hits, b.decayed_strength, b.recommended_score, b.source_kind
+                            ))
+                            .size(12.0 * scale)
+                            .color(palette.fg_muted.to_egui()),
+                        );
+                    });
+                }
+            }
+
+            if !self.distill_report.recent_words.is_empty() {
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("近期高頻未登錄詞建議：").strong());
+                let mut bring_word: Option<(String, String)> = None;
+                for rw in &self.distill_report.recent_words {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new(&rw.word)
+                                .strong()
+                                .color(palette.accent.to_egui()),
+                        );
+                        if !rw.headcode.is_empty() {
+                            ui.label(format!("頭碼：{}", rw.headcode));
+                        }
+                        ui.label(format!("命中 {} 次", rw.hits));
+                        if !rw.context_hint.is_empty() {
+                            ui.label(
+                                egui::RichText::new(format!("語境：「{}」", rw.context_hint))
+                                    .size(12.0 * scale)
+                                    .color(palette.fg_muted.to_egui()),
+                            );
+                        }
+                        if ui.button("➕ 加入自訂詞庫").clicked() {
+                            bring_word = Some((rw.word.clone(), rw.context_hint.clone()));
+                        }
+                    });
+                }
+                if let Some((word, ctx_hint)) = bring_word {
+                    self.user_dict_new_word = word.clone();
+                    self.user_dict_new_bpm.clear();
+                    self.user_dict_new_abbrevs.clear();
+                    self.user_dict_new_note = if ctx_hint.is_empty() {
+                        "個人記憶建議".to_string()
+                    } else {
+                        "個人記憶".to_string()
+                    };
+                    self.shell.toasts.info(format!(
+                        "已將「{word}」帶入上方新增詞條欄位，請確認注音或縮略碼後點選「➕ 新增詞條」。"
+                    ));
+                }
+            }
+        });
     }
 
     /// 偏好設定中心內嵌之「獨立 AI 語意調校工作室」啟動面板（將複雜開發者工作室解耦為獨立桌面視窗與獨立 Web 介面）
@@ -5206,6 +5402,36 @@ fn run_headless_self_test() -> i32 {
     assert_eq!(gate_res["imported_bigrams"], 1);
     if let Some(sid) = gate_res["snapshot_id"].as_str() {
         let rb = test_client.rollback_tailcat_snapshot(sid);
+        assert_eq!(rb["status"], "ok");
+    }
+
+    // 6b. 驗證本機個人記憶定著提煉器 ➔ 安全晉升 ➔ 快照還原閉環
+    let now_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(1_800_000_000);
+    let cache_sample = format!(
+        "# ruhi user_cache_lm v1\nL\t量測\t儀器\t\t10.0000\t{now_epoch}\t4\nW\tㄌㄘㄧ\t量測儀\t\t1.0000\t{now_epoch}\t4\n"
+    );
+    std::fs::write(sandbox_dir.join("user_cache_lm.tsv"), cache_sample).unwrap();
+    let distill_rep = scan_personal_memory(&sandbox_dir, &test_client.data_dir, &DistillConfig::default());
+    assert!(
+        distill_rep
+            .bigrams
+            .iter()
+            .any(|b| b.prev == "量測" && b.next == "儀器"),
+        "應於暫存沙盒提煉出「量測 ➔ 儀器」個人二元搭配"
+    );
+    let promote_payload: Vec<Value> = distill_rep
+        .bigrams
+        .iter()
+        .map(|b| json!({ "prev": b.prev, "next": b.next, "recommended_score": b.recommended_score }))
+        .collect();
+    let promote_res = test_client.promote_personal_bigrams(&promote_payload);
+    assert_eq!(promote_res["status"], "ok");
+    assert_eq!(promote_res["promoted"], 1);
+    if let Some(psid) = promote_res["snapshot_id"].as_str() {
+        let rb = test_client.rollback_tailcat_snapshot(psid);
         assert_eq!(rb["status"], "ok");
     }
     let _ = std::fs::remove_dir_all(&sandbox_dir);

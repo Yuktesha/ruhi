@@ -1415,9 +1415,67 @@ impl TelemetrySyncClient {
             }
         }
         if added > 0 {
+            if let Some(parent) = target.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
             let _ = fs::write(target, &out);
         }
         added
+    }
+
+    /// 將本機個人記憶提煉出之高信度二元搭配安全晉升寫入 `transitions_user.tsv`（寫入前自動留存可還原快照）
+    pub fn promote_personal_bigrams(&self, rules: &[Value]) -> Value {
+        let mut validated = Vec::new();
+        for r in rules {
+            let prev = r.get("prev").and_then(Value::as_str).unwrap_or("").trim();
+            let next = r.get("next").and_then(Value::as_str).unwrap_or("").trim();
+            let score = r
+                .get("recommended_score")
+                .or_else(|| r.get("score"))
+                .and_then(Value::as_f64)
+                .unwrap_or(18.0);
+            if prev.is_empty() || next.is_empty() || prev == next {
+                continue;
+            }
+            let p_len = prev.chars().count();
+            let n_len = next.chars().count();
+            if !(1..=3).contains(&p_len) || !(1..=3).contains(&n_len) {
+                continue;
+            }
+            if !HeuristicPiiFilter::is_safe_token(prev).0
+                || !HeuristicPiiFilter::is_safe_token(next).0
+            {
+                continue;
+            }
+            let clamped = (score.clamp(12.0, 32.0) * 10.0).round() / 10.0;
+            validated.push(json!({
+                "prev": prev,
+                "next": next,
+                "score": clamped,
+                "kind": "personal_distilled",
+                "comment": "Local_Memory_Distilled"
+            }));
+        }
+
+        if validated.is_empty() {
+            return json!({
+                "status": "ok",
+                "promoted": 0,
+                "snapshot_id": Value::Null,
+                "message": "沒有通過安全閘門之個人二元搭配可晉升。"
+            });
+        }
+
+        let snapshot_id = self
+            .create_pre_import_snapshot("personal-distill", "local_deterministic")
+            .ok();
+        let promoted = self.append_rules_to_tsv(&validated);
+        json!({
+            "status": "ok",
+            "promoted": promoted,
+            "snapshot_id": snapshot_id,
+            "message": format!("已安全晉升 {promoted} 條個人二元搭配至 transitions_user.tsv（已自動留存備份快照）。")
+        })
     }
 
     /// 追加破音字黑名單至 `rejected_readings.tsv`
@@ -1885,6 +1943,45 @@ mod tests {
         assert_eq!(rb_res["status"], "ok");
         assert_eq!(fs::read_to_string(&client.user_tsv).unwrap(), original_trans);
         assert!(!client.data_dir.join("tailcat_community_words.tsv").is_file());
+
+        let _ = fs::remove_dir_all(&sandbox_dir);
+    }
+
+    #[test]
+    fn test_promote_personal_bigrams_and_snapshot_rollback() {
+        let sandbox_dir = std::env::temp_dir().join(format!(
+            "ruhi_test_promote_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&sandbox_dir).unwrap();
+        let client = TelemetrySyncClient::new(Some(&sandbox_dir));
+        fs::create_dir_all(&client.data_dir).unwrap();
+
+        let original_trans = "# init\n歡迎\t光臨\t24.0\tuser\tinit\n";
+        fs::write(&client.user_tsv, original_trans).unwrap();
+
+        let candidates = vec![
+            json!({ "prev": "量測", "next": "儀器", "recommended_score": 26.5 }),
+            json!({ "prev": "0912", "next": "電話", "recommended_score": 30.0 }),
+            json!({ "prev": "太長名詞片語", "next": "詞", "recommended_score": 25.0 }),
+        ];
+
+        let res = client.promote_personal_bigrams(&candidates);
+        assert_eq!(res["status"], "ok");
+        assert_eq!(res["promoted"], 1);
+        let sid = res["snapshot_id"].as_str().expect("應回傳 snapshot_id").to_string();
+
+        let after_promote = fs::read_to_string(&client.user_tsv).unwrap();
+        assert!(after_promote.contains("量測\t儀器\t26.5\tpersonal_distilled\tLocal_Memory_Distilled"));
+        assert!(!after_promote.contains("0912"));
+
+        let rb = client.rollback_tailcat_snapshot(&sid);
+        assert_eq!(rb["status"], "ok");
+        assert_eq!(fs::read_to_string(&client.user_tsv).unwrap(), original_trans);
 
         let _ = fs::remove_dir_all(&sandbox_dir);
     }
