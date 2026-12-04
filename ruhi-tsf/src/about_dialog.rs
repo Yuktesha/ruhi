@@ -404,7 +404,7 @@ pub(crate) fn resolve_about_dark_theme() -> bool {
     CandidateWindow::resolve_dark_theme(&cfg.theme)
 }
 
-unsafe fn apply_dwm_window_theme(hwnd: HWND, is_dark: bool) {
+pub(crate) unsafe fn apply_dwm_window_theme(hwnd: HWND, is_dark: bool) {
     type PfnDwmSetWindowAttribute = unsafe extern "system" fn(
         hwnd: HWND,
         dw_attribute: u32,
@@ -444,7 +444,7 @@ unsafe fn apply_dwm_window_theme(hwnd: HWND, is_dark: bool) {
     }
 }
 
-unsafe fn create_hicon_from_premul_rgba(width: u32, height: u32, src_rgba: &[u8]) -> Option<HICON> {
+pub(crate) unsafe fn create_hicon_from_premul_rgba(width: u32, height: u32, src_rgba: &[u8]) -> Option<HICON> {
     if width == 0 || height == 0 {
         return None;
     }
@@ -549,7 +549,7 @@ unsafe fn create_hicon_from_premul_rgba(width: u32, height: u32, src_rgba: &[u8]
     hicon
 }
 
-unsafe fn create_ui_font(px_height: i32, weight: i32) -> HFONT {
+pub(crate) unsafe fn create_ui_font(px_height: i32, weight: i32) -> HFONT {
     let face: Vec<u16> = "Microsoft JhengHei UI".encode_utf16().chain(Some(0)).collect();
     CreateFontW(
         -px_height.max(10),
@@ -569,7 +569,7 @@ unsafe fn create_ui_font(px_height: i32, weight: i32) -> HFONT {
     )
 }
 
-unsafe fn draw_wide_text(
+pub(crate) unsafe fn draw_wide_text(
     hdc: HDC,
     font: HFONT,
     color: COLORREF,
@@ -1003,7 +1003,7 @@ unsafe extern "system" fn about_wnd_proc(
     res.unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
-unsafe fn compute_centered_window_rect(
+pub(crate) unsafe fn compute_centered_window_rect(
     owner_hwnd: HWND,
     client_w: i32,
     client_h: i32,

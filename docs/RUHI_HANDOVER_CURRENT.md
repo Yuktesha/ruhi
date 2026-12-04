@@ -85,6 +85,7 @@
 2. **四處資料鏡像與品質閘門**：[`ruhi_lexicon/data/`](../ruhi_lexicon/data/)、[`data/`](../data/)、[`scripts/data/`](../scripts/data/) 與 [`dist/data/`](../dist/data/) 之核心詞庫、本體論與模型檔必須維持位元組一致；修改構式／詞權後必須通過 `python scripts/lint_scoring_rules.py --full`（0 違規）與 `ruhi_eval.exe --set dev --gate`（`PASS`）。
 3. **本機環境工具鏈與 GUI 禁用規則**：嚴禁對 GUI 程式使用 `IsDaemon: true`；所有 `.ps1` 須保持 UTF-8 BOM 並以 Windows PowerShell 5.1 驗證語法；雲端訓練僅限 Colab H100/A100 且須於 `finally` 執行 `colab stop`（確認 `0` 活躍工作階段）。
 4. **盲測紀律**：禁止以 `test.tsv` 或 `typing_tw.tsv` 作為任何微調、權重調整或超參數挑選依據。
+5. **預設本機 Commit ＋ Google 雲端硬碟備份紅線**：除使用者特別請求推送至 GitHub 外，嚴禁主動執行 `git push`；所有更新版本一律於本機 `git commit` 後，建立完整 `git bundle`（`ruhi_<YYYYMMDD>_<short_hash>.bundle`）並上傳至 Google 雲端硬碟 **`RuhI`** 資料夾（ID：`1fLCxwtYrK2GEE55NlKbUyXysU7NAhfGR`）備份。
 
 ---
 

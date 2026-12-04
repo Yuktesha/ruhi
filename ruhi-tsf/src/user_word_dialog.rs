@@ -2,14 +2,1132 @@
 /// ruhi-tsf/src/user_word_dialog.rs
 
 use std::collections::HashSet;
+use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
-use windows_core::*;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use windows::core::PCWSTR;
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::Win32::UI::Controls::*;
-use crate::service::RuhiPaths;
+use crate::about_dialog::{
+    apply_dwm_window_theme, blit_premul_rgba_over_bgra_dib, compute_centered_window_rect,
+    create_hicon_from_premul_rgba, create_ui_font, draw_wide_text, render_ruhi_icon_premul_rgba,
+    resolve_about_dark_theme,
+};
 use crate::logger;
+use crate::service::RuhiPaths;
+
+/// 確認對話框語意色調（一般新增操作 vs. 刪除／抑制破壞性操作）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmDialogTone {
+    Primary,
+    Destructive,
+}
+
+/// 標記選取範圍後按 Enter / Shift+Enter 的動作分派
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionEnterAction {
+    AddCustomWord,
+    DeleteCustomWord,
+    SuppressBuiltinWord,
+}
+
+/// 依據目前詞彙是否已存在於自建詞庫與 Shift 鍵狀態，決定選取範圍按 Enter 的動作
+pub fn resolve_selection_enter_action(
+    paths: &RuhiPaths,
+    word: &str,
+    is_shift: bool,
+) -> SelectionEnterAction {
+    if is_in_user_dict(paths, word) {
+        SelectionEnterAction::DeleteCustomWord
+    } else if is_shift {
+        SelectionEnterAction::SuppressBuiltinWord
+    } else {
+        SelectionEnterAction::AddCustomWord
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ConfirmDialogPalette {
+    pub bg_main: COLORREF,
+    pub bg_footer: COLORREF,
+    pub divider: COLORREF,
+    pub ink_primary: COLORREF,
+    pub ink_secondary: COLORREF,
+    pub accent: COLORREF,
+    pub primary_bg: COLORREF,
+    pub primary_bg_hover: COLORREF,
+    pub primary_bg_pressed: COLORREF,
+    pub primary_border: COLORREF,
+    pub primary_text: COLORREF,
+    pub secondary_bg: COLORREF,
+    pub secondary_bg_hover: COLORREF,
+    pub secondary_bg_pressed: COLORREF,
+    pub secondary_border: COLORREF,
+    pub secondary_text: COLORREF,
+    pub chk_bg: COLORREF,
+    pub chk_border: COLORREF,
+    pub chk_border_hover: COLORREF,
+    pub chk_checked_bg: COLORREF,
+    pub chk_check_mark: COLORREF,
+    pub focus_ring: COLORREF,
+}
+
+impl ConfirmDialogPalette {
+    pub(crate) fn for_theme(is_dark: bool, tone: ConfirmDialogTone) -> Self {
+        if is_dark {
+            let (accent, primary_bg, primary_bg_hover, primary_bg_pressed, primary_border) =
+                match tone {
+                    ConfirmDialogTone::Primary => (
+                        COLORREF(0x0099D334), // #34D399
+                        COLORREF(0x00699605), // #059669
+                        COLORREF(0x0081B910), // #10B981
+                        COLORREF(0x00577804), // #047857
+                        COLORREF(0x0081B910), // #10B981
+                    ),
+                    ConfirmDialogTone::Destructive => (
+                        COLORREF(0x007171F8), // #F87171
+                        COLORREF(0x002626DC), // #DC2626
+                        COLORREF(0x004444EF), // #EF4444
+                        COLORREF(0x001C1CB9), // #B91C1C
+                        COLORREF(0x004444EF), // #EF4444
+                    ),
+                };
+            Self {
+                bg_main: COLORREF(0x00221E1E),            // #1E1E22
+                bg_footer: COLORREF(0x001E1A1A),          // #1A1A1E
+                divider: COLORREF(0x00423A3A),            // #3A3A42
+                ink_primary: COLORREF(0x00ECE8E8),        // #E8E8EC
+                ink_secondary: COLORREF(0x00C2B8B8),      // #B8B8C2
+                accent,
+                primary_bg,
+                primary_bg_hover,
+                primary_bg_pressed,
+                primary_border,
+                primary_text: COLORREF(0x00FFFFFF),       // #FFFFFF
+                secondary_bg: COLORREF(0x00352D2D),       // #2D2D35
+                secondary_bg_hover: COLORREF(0x00463B3B), // #3B3B46
+                secondary_bg_pressed: COLORREF(0x00292323), // #232329
+                secondary_border: COLORREF(0x005E5252),   // #52525E
+                secondary_text: COLORREF(0x00ECE8E8),     // #E8E8EC
+                chk_bg: COLORREF(0x002E2727),             // #27272E
+                chk_border: COLORREF(0x00665A5A),         // #5A5A66
+                chk_border_hover: COLORREF(0x00928282),   // #828292
+                chk_checked_bg: primary_bg,
+                chk_check_mark: COLORREF(0x00FFFFFF),
+                focus_ring: COLORREF(0x00ECE8E8),         // #E8E8EC
+            }
+        } else {
+            let (accent, primary_bg, primary_bg_hover, primary_bg_pressed, primary_border) =
+                match tone {
+                    ConfirmDialogTone::Primary => (
+                        COLORREF(0x00577804), // #047857
+                        COLORREF(0x00699605), // #059669
+                        COLORREF(0x00577804), // #047857
+                        COLORREF(0x00465F06), // #065F46
+                        COLORREF(0x00577804), // #047857
+                    ),
+                    ConfirmDialogTone::Destructive => (
+                        COLORREF(0x001C1CB9), // #B91C1C
+                        COLORREF(0x002626DC), // #DC2626
+                        COLORREF(0x001C1CB9), // #B91C1C
+                        COLORREF(0x001B1B99), // #991B1B
+                        COLORREF(0x001C1CB9), // #B91C1C
+                    ),
+                };
+            Self {
+                bg_main: COLORREF(0x00F0F5F7),            // #F7F5F0
+                bg_footer: COLORREF(0x00E5EDF0),          // #F0EDE5
+                divider: COLORREF(0x00CDD7DD),            // #DDD7CD
+                ink_primary: COLORREF(0x00211D1C),        // #1C1D21
+                ink_secondary: COLORREF(0x00574D4A),      // #4A4D57
+                accent,
+                primary_bg,
+                primary_bg_hover,
+                primary_bg_pressed,
+                primary_border,
+                primary_text: COLORREF(0x00FFFFFF),       // #FFFFFF
+                secondary_bg: COLORREF(0x00DAE3E7),       // #E7E3DA
+                secondary_bg_hover: COLORREF(0x00CAD6DC), // #DCD6CA
+                secondary_bg_pressed: COLORREF(0x00BAC8CF), // #CFC8BA
+                secondary_border: COLORREF(0x00A8B6BD),   // #BDB6A8
+                secondary_text: COLORREF(0x00211D1C),     // #1C1D21
+                chk_bg: COLORREF(0x00FFFFFF),             // #FFFFFF
+                chk_border: COLORREF(0x0088949A),         // #9A9488
+                chk_border_hover: COLORREF(0x0050575A),   // #5A5750
+                chk_checked_bg: primary_bg,
+                chk_check_mark: COLORREF(0x00FFFFFF),
+                focus_ring: COLORREF(0x00211D1C),         // #1C1D21
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfirmFocus {
+    Yes,
+    No,
+    Checkbox,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfirmHitTarget {
+    None,
+    Yes,
+    No,
+    Checkbox,
+}
+
+struct ConfirmDialogLayout {
+    client_w: i32,
+    client_h: i32,
+    icon_rect: RECT,
+    instr_rect: RECT,
+    divider_top_y: i32,
+    content_rect: RECT,
+    footer_top: i32,
+    chk_box_rect: RECT,
+    chk_label_rect: RECT,
+    chk_hit_rect: RECT,
+    yes_rect: RECT,
+    no_rect: RECT,
+}
+
+struct ConfirmDialogState {
+    is_dark: bool,
+    tone: ConfirmDialogTone,
+    dpi_scale: f32,
+    instruction: String,
+    content: String,
+    verification_text: String,
+    checked: bool,
+    confirmed: bool,
+    closed: bool,
+    focus: ConfirmFocus,
+    hovered: ConfirmHitTarget,
+    pressed: ConfirmHitTarget,
+    tracking_mouse: bool,
+    ruhi_icon_premul: Option<(u32, u32, Vec<u8>)>,
+    layout: ConfirmDialogLayout,
+}
+
+#[inline]
+fn pt_in_rect(rc: &RECT, x: i32, y: i32) -> bool {
+    x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom
+}
+
+#[inline]
+fn mouse_coords(lparam: LPARAM) -> (i32, i32) {
+    let raw = lparam.0 as u32;
+    ((raw & 0xFFFF) as i16 as i32, ((raw >> 16) & 0xFFFF) as i16 as i32)
+}
+
+unsafe fn measure_wrapped_text_height(hdc: HDC, font: HFONT, text: &str, max_w: i32) -> i32 {
+    if text.is_empty() || max_w <= 0 {
+        return 0;
+    }
+    let old_font = SelectObject(hdc, font);
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: max_w,
+        bottom: 0,
+    };
+    DrawTextW(hdc, &mut wide, &mut rc, DT_LEFT | DT_WORDBREAK | DT_CALCRECT);
+    SelectObject(hdc, old_font);
+    (rc.bottom - rc.top).max(0)
+}
+
+unsafe fn measure_single_line_width(hdc: HDC, font: HFONT, text: &str) -> i32 {
+    if text.is_empty() {
+        return 0;
+    }
+    let old_font = SelectObject(hdc, font);
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    DrawTextW(
+        hdc,
+        &mut wide,
+        &mut rc,
+        DT_LEFT | DT_SINGLELINE | DT_CALCRECT,
+    );
+    SelectObject(hdc, old_font);
+    (rc.right - rc.left).max(0)
+}
+
+unsafe fn compute_confirm_layout(
+    dpi_scale: f32,
+    instruction: &str,
+    content: &str,
+    verification_text: &str,
+) -> ConfirmDialogLayout {
+    let sc = |v: f32| -> i32 { (v * dpi_scale).round() as i32 };
+    let pad_x = sc(24.0);
+    let top_y = sc(20.0);
+    let icon_sz = sc(36.0);
+    let icon_gap = sc(12.0);
+    let btn_w = sc(88.0);
+    let btn_h = sc(34.0);
+    let btn_gap = sc(10.0);
+    let footer_h = sc(60.0);
+    let has_verif = !verification_text.trim().is_empty();
+
+    let screen_dc = GetDC(None);
+    let mem_dc = CreateCompatibleDC(screen_dc);
+    let _ = ReleaseDC(None, screen_dc);
+
+    let font_instr = create_ui_font(sc(17.0), FW_SEMIBOLD.0 as i32);
+    let font_body = create_ui_font(sc(14.0), FW_NORMAL.0 as i32);
+    let font_verif = create_ui_font(sc(13.0), FW_NORMAL.0 as i32);
+
+    let verif_text_w = if has_verif && !mem_dc.0.is_null() {
+        measure_single_line_width(mem_dc, font_verif, verification_text)
+    } else {
+        0
+    };
+    let chk_box_sz = sc(16.0);
+    let chk_gap = sc(8.0);
+    let footer_left_w = if has_verif {
+        chk_box_sz + chk_gap + verif_text_w + sc(16.0)
+    } else {
+        0
+    };
+    let footer_right_w = btn_w * 2 + btn_gap;
+    let min_w_for_footer = pad_x * 2 + footer_left_w + footer_right_w;
+    let client_w = sc(476.0).max(min_w_for_footer).min(sc(660.0));
+
+    let instr_left = pad_x + icon_sz + icon_gap;
+    let instr_max_w = (client_w - pad_x - instr_left).max(sc(120.0));
+    let content_max_w = (client_w - pad_x * 2).max(sc(160.0));
+
+    let instr_h = if !mem_dc.0.is_null() {
+        measure_wrapped_text_height(mem_dc, font_instr, instruction, instr_max_w)
+    } else {
+        sc(26.0)
+    }
+    .max(sc(24.0));
+
+    let content_h = if !mem_dc.0.is_null() {
+        measure_wrapped_text_height(mem_dc, font_body, content, content_max_w)
+    } else {
+        sc(80.0)
+    }
+    .max(sc(32.0));
+
+    let _ = DeleteObject(font_instr);
+    let _ = DeleteObject(font_body);
+    let _ = DeleteObject(font_verif);
+    if !mem_dc.0.is_null() {
+        let _ = DeleteDC(mem_dc);
+    }
+
+    let icon_rect = RECT {
+        left: pad_x,
+        top: top_y,
+        right: pad_x + icon_sz,
+        bottom: top_y + icon_sz,
+    };
+    let instr_top = if instr_h < icon_sz {
+        top_y + (icon_sz - instr_h) / 2
+    } else {
+        top_y
+    };
+    let instr_rect = RECT {
+        left: instr_left,
+        top: instr_top,
+        right: client_w - pad_x,
+        bottom: instr_top + instr_h,
+    };
+    let header_bottom = icon_rect.bottom.max(instr_rect.bottom);
+    let divider_top_y = header_bottom + sc(14.0);
+    let content_top = divider_top_y + sc(14.0);
+    let content_rect = RECT {
+        left: pad_x,
+        top: content_top,
+        right: client_w - pad_x,
+        bottom: content_top + content_h,
+    };
+    let footer_top = content_rect.bottom + sc(18.0);
+    let client_h = footer_top + footer_h;
+
+    let no_rect = RECT {
+        left: client_w - pad_x - btn_w,
+        top: footer_top + (footer_h - btn_h) / 2,
+        right: client_w - pad_x,
+        bottom: footer_top + (footer_h + btn_h) / 2,
+    };
+    let yes_rect = RECT {
+        left: no_rect.left - btn_gap - btn_w,
+        top: no_rect.top,
+        right: no_rect.left - btn_gap,
+        bottom: no_rect.bottom,
+    };
+
+    let (chk_box_rect, chk_label_rect, chk_hit_rect) = if has_verif {
+        let box_top = footer_top + (footer_h - chk_box_sz) / 2;
+        let b_rc = RECT {
+            left: pad_x,
+            top: box_top,
+            right: pad_x + chk_box_sz,
+            bottom: box_top + chk_box_sz,
+        };
+        let label_right = (yes_rect.left - sc(12.0)).min(b_rc.right + chk_gap + verif_text_w + sc(4.0));
+        let l_rc = RECT {
+            left: b_rc.right + chk_gap,
+            top: footer_top + sc(8.0),
+            right: label_right.max(b_rc.right + chk_gap),
+            bottom: footer_top + footer_h - sc(8.0),
+        };
+        let h_rc = RECT {
+            left: (b_rc.left - sc(4.0)).max(0),
+            top: footer_top + sc(8.0),
+            right: l_rc.right,
+            bottom: footer_top + footer_h - sc(8.0),
+        };
+        (b_rc, l_rc, h_rc)
+    } else {
+        (RECT::default(), RECT::default(), RECT::default())
+    };
+
+    ConfirmDialogLayout {
+        client_w,
+        client_h,
+        icon_rect,
+        instr_rect,
+        divider_top_y,
+        content_rect,
+        footer_top,
+        chk_box_rect,
+        chk_label_rect,
+        chk_hit_rect,
+        yes_rect,
+        no_rect,
+    }
+}
+
+unsafe fn draw_rounded_button(
+    hdc: HDC,
+    rect: RECT,
+    radius: i32,
+    bg: COLORREF,
+    border: COLORREF,
+    focus_ring: Option<COLORREF>,
+    font: HFONT,
+    text_color: COLORREF,
+    label: &str,
+) {
+    let brush = CreateSolidBrush(bg);
+    let pen = CreatePen(PS_SOLID, 1, border);
+    let old_brush = SelectObject(hdc, brush);
+    let old_pen = SelectObject(hdc, pen);
+    let _ = RoundRect(
+        hdc,
+        rect.left,
+        rect.top,
+        rect.right,
+        rect.bottom,
+        radius,
+        radius,
+    );
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    let _ = DeleteObject(brush);
+    let _ = DeleteObject(pen);
+
+    if let Some(ring_color) = focus_ring {
+        let null_brush = GetStockObject(NULL_BRUSH);
+        let ring_pen = CreatePen(PS_SOLID, 1, ring_color);
+        let ob = SelectObject(hdc, null_brush);
+        let op = SelectObject(hdc, ring_pen);
+        let _ = RoundRect(
+            hdc,
+            rect.left + 2,
+            rect.top + 2,
+            rect.right - 2,
+            rect.bottom - 2,
+            (radius - 2).max(4),
+            (radius - 2).max(4),
+        );
+        SelectObject(hdc, ob);
+        SelectObject(hdc, op);
+        let _ = DeleteObject(ring_pen);
+    }
+
+    draw_wide_text(
+        hdc,
+        font,
+        text_color,
+        rect,
+        label,
+        DT_CENTER | DT_SINGLELINE | DT_VCENTER,
+    );
+}
+
+unsafe fn paint_confirm_dialog(hwnd: HWND, hdc: HDC, state: &ConfirmDialogState) {
+    let mut client_rect = RECT::default();
+    if GetClientRect(hwnd, &mut client_rect).is_err() {
+        return;
+    }
+    let width = (client_rect.right - client_rect.left).max(1);
+    let height = (client_rect.bottom - client_rect.top).max(1);
+
+    let mem_dc = CreateCompatibleDC(hdc);
+    if mem_dc.0.is_null() {
+        return;
+    }
+    let mut bmi = BITMAPINFO::default();
+    bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+    bmi.bmiHeader.biWidth = width;
+    bmi.bmiHeader.biHeight = -height;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB.0;
+
+    let mut bits_ptr: *mut c_void = std::ptr::null_mut();
+    let mem_bmp = match CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0) {
+        Ok(b) if !b.0.is_null() && !bits_ptr.is_null() => b,
+        _ => {
+            let _ = DeleteDC(mem_dc);
+            return;
+        }
+    };
+    let old_bmp = SelectObject(mem_dc, mem_bmp);
+
+    let palette = ConfirmDialogPalette::for_theme(state.is_dark, state.tone);
+    let s = state.dpi_scale;
+    let sc = |v: f32| -> i32 { (v * s).round() as i32 };
+    let lay = &state.layout;
+    let footer_top = lay.footer_top.clamp(0, height);
+
+    let main_brush = CreateSolidBrush(palette.bg_main);
+    let footer_brush = CreateSolidBrush(palette.bg_footer);
+    let div_brush = CreateSolidBrush(palette.divider);
+    FillRect(
+        mem_dc,
+        &RECT {
+            left: 0,
+            top: 0,
+            right: width,
+            bottom: footer_top,
+        },
+        main_brush,
+    );
+    FillRect(
+        mem_dc,
+        &RECT {
+            left: 0,
+            top: footer_top,
+            right: width,
+            bottom: height,
+        },
+        footer_brush,
+    );
+    let div_h = sc(1.0).max(1);
+    FillRect(
+        mem_dc,
+        &RECT {
+            left: sc(24.0),
+            top: lay.divider_top_y,
+            right: width - sc(24.0),
+            bottom: lay.divider_top_y + div_h,
+        },
+        div_brush,
+    );
+    FillRect(
+        mem_dc,
+        &RECT {
+            left: 0,
+            top: footer_top,
+            right: width,
+            bottom: footer_top + div_h,
+        },
+        div_brush,
+    );
+    let _ = DeleteObject(main_brush);
+    let _ = DeleteObject(footer_brush);
+    let _ = DeleteObject(div_brush);
+
+    let _ = GdiFlush();
+
+    // 繪製橘色 RI 品牌圖示
+    let dib_len = (width as usize) * (height as usize) * 4;
+    let dib_slice = std::slice::from_raw_parts_mut(bits_ptr as *mut u8, dib_len);
+    if let Some((iw, ih, ref rgba)) = state.ruhi_icon_premul {
+        blit_premul_rgba_over_bgra_dib(
+            dib_slice,
+            width,
+            height,
+            rgba,
+            iw,
+            ih,
+            lay.icon_rect.left,
+            lay.icon_rect.top,
+            lay.icon_rect.right - lay.icon_rect.left,
+            lay.icon_rect.bottom - lay.icon_rect.top,
+        );
+    }
+
+    SetBkMode(mem_dc, TRANSPARENT);
+    let font_instr = create_ui_font(sc(17.0), FW_SEMIBOLD.0 as i32);
+    let font_body = create_ui_font(sc(14.0), FW_NORMAL.0 as i32);
+    let font_btn = create_ui_font(sc(13.5), FW_SEMIBOLD.0 as i32);
+    let font_verif = create_ui_font(sc(13.0), FW_NORMAL.0 as i32);
+
+    draw_wide_text(
+        mem_dc,
+        font_instr,
+        palette.accent,
+        lay.instr_rect,
+        &state.instruction,
+        DT_LEFT | DT_WORDBREAK,
+    );
+    draw_wide_text(
+        mem_dc,
+        font_body,
+        palette.ink_primary,
+        lay.content_rect,
+        &state.content,
+        DT_LEFT | DT_WORDBREAK,
+    );
+
+    // 繪製頁尾「不要再問我」核取方塊
+    if !state.verification_text.trim().is_empty() {
+        let chk_rc = lay.chk_box_rect;
+        let chk_bg = if state.checked {
+            palette.chk_checked_bg
+        } else {
+            palette.chk_bg
+        };
+        let chk_border = if state.checked {
+            palette.chk_checked_bg
+        } else if state.hovered == ConfirmHitTarget::Checkbox || state.focus == ConfirmFocus::Checkbox
+        {
+            palette.chk_border_hover
+        } else {
+            palette.chk_border
+        };
+        let cb_brush = CreateSolidBrush(chk_bg);
+        let cb_pen = CreatePen(PS_SOLID, 1, chk_border);
+        let ob = SelectObject(mem_dc, cb_brush);
+        let op = SelectObject(mem_dc, cb_pen);
+        let cb_rad = sc(4.0).max(3);
+        let _ = RoundRect(
+            mem_dc,
+            chk_rc.left,
+            chk_rc.top,
+            chk_rc.right,
+            chk_rc.bottom,
+            cb_rad,
+            cb_rad,
+        );
+        SelectObject(mem_dc, ob);
+        SelectObject(mem_dc, op);
+        let _ = DeleteObject(cb_brush);
+        let _ = DeleteObject(cb_pen);
+
+        if state.checked {
+            let cw = (chk_rc.right - chk_rc.left).max(8);
+            let ch = (chk_rc.bottom - chk_rc.top).max(8);
+            let pen_w = sc(2.0).max(2);
+            let tick_pen = CreatePen(PS_SOLID, pen_w, palette.chk_check_mark);
+            let old_tp = SelectObject(mem_dc, tick_pen);
+            let x1 = chk_rc.left + (cw * 23) / 100;
+            let y1 = chk_rc.top + (ch * 52) / 100;
+            let x2 = chk_rc.left + (cw * 43) / 100;
+            let y2 = chk_rc.top + (ch * 73) / 100;
+            let x3 = chk_rc.left + (cw * 78) / 100;
+            let y3 = chk_rc.top + (ch * 28) / 100;
+            let _ = MoveToEx(mem_dc, x1, y1, None);
+            let _ = LineTo(mem_dc, x2, y2);
+            let _ = LineTo(mem_dc, x3, y3);
+            SelectObject(mem_dc, old_tp);
+            let _ = DeleteObject(tick_pen);
+        }
+
+        if state.focus == ConfirmFocus::Checkbox {
+            let null_brush = GetStockObject(NULL_BRUSH);
+            let ring_pen = CreatePen(PS_SOLID, 1, palette.focus_ring);
+            let ob = SelectObject(mem_dc, null_brush);
+            let op = SelectObject(mem_dc, ring_pen);
+            let _ = RoundRect(
+                mem_dc,
+                lay.chk_hit_rect.left,
+                lay.chk_hit_rect.top + sc(4.0),
+                lay.chk_hit_rect.right + sc(2.0),
+                lay.chk_hit_rect.bottom - sc(4.0),
+                sc(5.0).max(4),
+                sc(5.0).max(4),
+            );
+            SelectObject(mem_dc, ob);
+            SelectObject(mem_dc, op);
+            let _ = DeleteObject(ring_pen);
+        }
+
+        draw_wide_text(
+            mem_dc,
+            font_verif,
+            palette.ink_secondary,
+            lay.chk_label_rect,
+            &state.verification_text,
+            DT_LEFT | DT_SINGLELINE | DT_VCENTER,
+        );
+    }
+
+    // 繪製「是 (Y)」與「否 (N)」按鈕
+    let radius = sc(8.0).max(6);
+    let yes_bg = if state.pressed == ConfirmHitTarget::Yes {
+        palette.primary_bg_pressed
+    } else if state.hovered == ConfirmHitTarget::Yes {
+        palette.primary_bg_hover
+    } else {
+        palette.primary_bg
+    };
+    draw_rounded_button(
+        mem_dc,
+        lay.yes_rect,
+        radius,
+        yes_bg,
+        palette.primary_border,
+        (state.focus == ConfirmFocus::Yes).then_some(palette.focus_ring),
+        font_btn,
+        palette.primary_text,
+        "是 (Y)",
+    );
+
+    let no_bg = if state.pressed == ConfirmHitTarget::No {
+        palette.secondary_bg_pressed
+    } else if state.hovered == ConfirmHitTarget::No {
+        palette.secondary_bg_hover
+    } else {
+        palette.secondary_bg
+    };
+    draw_rounded_button(
+        mem_dc,
+        lay.no_rect,
+        radius,
+        no_bg,
+        palette.secondary_border,
+        (state.focus == ConfirmFocus::No).then_some(palette.focus_ring),
+        font_btn,
+        palette.secondary_text,
+        "否 (N)",
+    );
+
+    let _ = DeleteObject(font_instr);
+    let _ = DeleteObject(font_body);
+    let _ = DeleteObject(font_btn);
+    let _ = DeleteObject(font_verif);
+
+    let _ = BitBlt(hdc, 0, 0, width, height, mem_dc, 0, 0, SRCCOPY);
+    SelectObject(mem_dc, old_bmp);
+    let _ = DeleteObject(mem_bmp);
+    let _ = DeleteDC(mem_dc);
+}
+
+fn hit_test_confirm(state: &ConfirmDialogState, x: i32, y: i32) -> ConfirmHitTarget {
+    if pt_in_rect(&state.layout.yes_rect, x, y) {
+        ConfirmHitTarget::Yes
+    } else if pt_in_rect(&state.layout.no_rect, x, y) {
+        ConfirmHitTarget::No
+    } else if !state.verification_text.trim().is_empty()
+        && pt_in_rect(&state.layout.chk_hit_rect, x, y)
+    {
+        ConfirmHitTarget::Checkbox
+    } else {
+        ConfirmHitTarget::None
+    }
+}
+
+unsafe extern "system" fn confirm_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ConfirmDialogState;
+        match msg {
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                if !hdc.0.is_null() {
+                    if let Some(state) = state_ptr.as_ref() {
+                        paint_confirm_dialog(hwnd, hdc, state);
+                    }
+                }
+                let _ = EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                if let Some(state) = state_ptr.as_mut() {
+                    let (x, y) = mouse_coords(lparam);
+                    let hov = hit_test_confirm(state, x, y);
+                    if hov != state.hovered {
+                        state.hovered = hov;
+                        let _ = InvalidateRect(hwnd, None, FALSE);
+                    }
+                    if !state.tracking_mouse {
+                        let mut tme = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        if TrackMouseEvent(&mut tme).is_ok() {
+                            state.tracking_mouse = true;
+                        }
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_MOUSELEAVE => {
+                if let Some(state) = state_ptr.as_mut() {
+                    state.tracking_mouse = false;
+                    if state.hovered != ConfirmHitTarget::None {
+                        state.hovered = ConfirmHitTarget::None;
+                        let _ = InvalidateRect(hwnd, None, FALSE);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONDOWN => {
+                if let Some(state) = state_ptr.as_mut() {
+                    let (x, y) = mouse_coords(lparam);
+                    let hit = hit_test_confirm(state, x, y);
+                    if hit != ConfirmHitTarget::None {
+                        state.pressed = hit;
+                        state.focus = match hit {
+                            ConfirmHitTarget::Yes => ConfirmFocus::Yes,
+                            ConfirmHitTarget::No => ConfirmFocus::No,
+                            ConfirmHitTarget::Checkbox => ConfirmFocus::Checkbox,
+                            ConfirmHitTarget::None => state.focus,
+                        };
+                        let _ = SetCapture(hwnd);
+                        let _ = InvalidateRect(hwnd, None, FALSE);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                if let Some(state) = state_ptr.as_mut() {
+                    if state.pressed != ConfirmHitTarget::None {
+                        let prev_pressed = state.pressed;
+                        state.pressed = ConfirmHitTarget::None;
+                        let _ = ReleaseCapture();
+                        let (x, y) = mouse_coords(lparam);
+                        let hit = hit_test_confirm(state, x, y);
+                        if hit == prev_pressed {
+                            match hit {
+                                ConfirmHitTarget::Yes => {
+                                    state.confirmed = true;
+                                    state.closed = true;
+                                    let _ = DestroyWindow(hwnd);
+                                    return LRESULT(0);
+                                }
+                                ConfirmHitTarget::No => {
+                                    state.confirmed = false;
+                                    state.closed = true;
+                                    let _ = DestroyWindow(hwnd);
+                                    return LRESULT(0);
+                                }
+                                ConfirmHitTarget::Checkbox => {
+                                    state.checked = !state.checked;
+                                }
+                                ConfirmHitTarget::None => {}
+                            }
+                        }
+                        let _ = InvalidateRect(hwnd, None, FALSE);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_KEYDOWN => {
+                if let Some(state) = state_ptr.as_mut() {
+                    let vk = wparam.0 as u16;
+                    const VK_N_KEY: u16 = 0x4E;
+                    const VK_Y_KEY: u16 = 0x59;
+                    if vk == VK_ESCAPE.0 || vk == VK_N_KEY {
+                        state.confirmed = false;
+                        state.closed = true;
+                        let _ = DestroyWindow(hwnd);
+                        return LRESULT(0);
+                    }
+                    if vk == VK_Y_KEY {
+                        state.confirmed = true;
+                        state.closed = true;
+                        let _ = DestroyWindow(hwnd);
+                        return LRESULT(0);
+                    }
+                    if vk == VK_RETURN.0 {
+                        state.confirmed = state.focus != ConfirmFocus::No;
+                        state.closed = true;
+                        let _ = DestroyWindow(hwnd);
+                        return LRESULT(0);
+                    }
+                    if vk == VK_SPACE.0 {
+                        match state.focus {
+                            ConfirmFocus::Checkbox => {
+                                state.checked = !state.checked;
+                                let _ = InvalidateRect(hwnd, None, FALSE);
+                            }
+                            ConfirmFocus::No => {
+                                state.confirmed = false;
+                                state.closed = true;
+                                let _ = DestroyWindow(hwnd);
+                            }
+                            ConfirmFocus::Yes => {
+                                state.confirmed = true;
+                                state.closed = true;
+                                let _ = DestroyWindow(hwnd);
+                            }
+                        }
+                        return LRESULT(0);
+                    }
+                    if vk == VK_TAB.0 {
+                        let has_verif = !state.verification_text.trim().is_empty();
+                        let shift_down = GetKeyState(VK_SHIFT.0 as i32) < 0;
+                        state.focus = match (state.focus, shift_down, has_verif) {
+                            (ConfirmFocus::Yes, false, _) => ConfirmFocus::No,
+                            (ConfirmFocus::No, false, true) => ConfirmFocus::Checkbox,
+                            (ConfirmFocus::No, false, false) => ConfirmFocus::Yes,
+                            (ConfirmFocus::Checkbox, false, _) => ConfirmFocus::Yes,
+                            (ConfirmFocus::Yes, true, true) => ConfirmFocus::Checkbox,
+                            (ConfirmFocus::Yes, true, false) => ConfirmFocus::No,
+                            (ConfirmFocus::No, true, _) => ConfirmFocus::Yes,
+                            (ConfirmFocus::Checkbox, true, _) => ConfirmFocus::No,
+                        };
+                        let _ = InvalidateRect(hwnd, None, FALSE);
+                        return LRESULT(0);
+                    }
+                    if vk == VK_LEFT.0 || vk == VK_RIGHT.0 {
+                        state.focus = match state.focus {
+                            ConfirmFocus::Yes => ConfirmFocus::No,
+                            ConfirmFocus::No | ConfirmFocus::Checkbox => ConfirmFocus::Yes,
+                        };
+                        let _ = InvalidateRect(hwnd, None, FALSE);
+                        return LRESULT(0);
+                    }
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            WM_SETTINGCHANGE => {
+                if let Some(state) = state_ptr.as_mut() {
+                    let new_dark = resolve_about_dark_theme();
+                    if new_dark != state.is_dark {
+                        state.is_dark = new_dark;
+                        apply_dwm_window_theme(hwnd, new_dark);
+                        let _ = InvalidateRect(hwnd, None, FALSE);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_CLOSE => {
+                if let Some(state) = state_ptr.as_mut() {
+                    state.confirmed = false;
+                    state.closed = true;
+                }
+                let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
+            WM_NCDESTROY => {
+                if let Some(state) = state_ptr.as_mut() {
+                    state.closed = true;
+                }
+                let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }));
+    res.unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+/// 顯示跟隨系統／如喜深淺色主題之自建詞確認對話框（支援 Primary / Destructive 語意色調）
+/// 回傳 (是否確認, 是否勾選不再詢問)
+pub fn show_confirm_dialog_with_tone(
+    title: &str,
+    instruction: &str,
+    content: &str,
+    verification_text: &str,
+    tone: ConfirmDialogTone,
+) -> (bool, bool) {
+    let is_dark = resolve_about_dark_theme();
+    let ruhi_icon_premul = render_ruhi_icon_premul_rgba();
+
+    unsafe {
+        let mut hinst = crate::dll_hinstance();
+        if hinst.0.is_null() {
+            hinst = GetModuleHandleW(None).unwrap_or_default().into();
+        }
+        let class_name_str = format!(
+            "RuhiConfirmDialog_{:x}",
+            confirm_wnd_proc as *const () as usize
+        );
+        let class_name_wide: Vec<u16> = class_name_str.encode_utf16().chain(Some(0)).collect();
+        let class_pcw = PCWSTR(class_name_wide.as_ptr());
+
+        let hicon = ruhi_icon_premul
+            .as_ref()
+            .and_then(|(w, h, rgba)| create_hicon_from_premul_rgba(*w, *h, rgba));
+
+        let wc = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(confirm_wnd_proc),
+            hInstance: hinst,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: class_pcw,
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+
+        struct ConfirmCleanup {
+            hinst: HINSTANCE,
+            class_wide: Vec<u16>,
+            hicon: Option<HICON>,
+            hwnd: HWND,
+        }
+        impl Drop for ConfirmCleanup {
+            fn drop(&mut self) {
+                unsafe {
+                    if !self.hwnd.0.is_null() && IsWindow(self.hwnd).as_bool() {
+                        let _ = SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+                        let _ = DestroyWindow(self.hwnd);
+                    }
+                    if let Some(ic) = self.hicon {
+                        let _ = DestroyIcon(ic);
+                    }
+                    let _ = UnregisterClassW(PCWSTR(self.class_wide.as_ptr()), self.hinst);
+                }
+            }
+        }
+
+        let mut cleanup = ConfirmCleanup {
+            hinst,
+            class_wide: class_name_wide.clone(),
+            hicon,
+            hwnd: HWND::default(),
+        };
+
+        let anchor_hwnd = GetForegroundWindow();
+        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+        let ex_style = WS_EX_DLGMODALFRAME | WS_EX_TOPMOST;
+        let title_wide: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
+
+        if let Ok(dlg_hwnd) = CreateWindowExW(
+            ex_style,
+            class_pcw,
+            PCWSTR(title_wide.as_ptr()),
+            style,
+            0,
+            0,
+            480,
+            260,
+            HWND::default(),
+            None,
+            hinst,
+            None,
+        ) {
+            if !dlg_hwnd.0.is_null() {
+                cleanup.hwnd = dlg_hwnd;
+                let dpi = GetDpiForWindow(dlg_hwnd);
+                let dpi_scale = if dpi > 0 {
+                    (dpi as f32 / 96.0).clamp(0.75, 4.0)
+                } else {
+                    1.0
+                };
+                let layout = compute_confirm_layout(dpi_scale, instruction, content, verification_text);
+                let (x, y, win_w, win_h) = compute_centered_window_rect(
+                    anchor_hwnd,
+                    layout.client_w,
+                    layout.client_h,
+                    style,
+                    ex_style,
+                );
+
+                let mut state = ConfirmDialogState {
+                    is_dark,
+                    tone,
+                    dpi_scale,
+                    instruction: instruction.to_string(),
+                    content: content.to_string(),
+                    verification_text: verification_text.to_string(),
+                    checked: false,
+                    confirmed: false,
+                    closed: false,
+                    focus: ConfirmFocus::Yes,
+                    hovered: ConfirmHitTarget::None,
+                    pressed: ConfirmHitTarget::None,
+                    tracking_mouse: false,
+                    ruhi_icon_premul,
+                    layout,
+                };
+
+                let _ = SetWindowLongPtrW(
+                    dlg_hwnd,
+                    GWLP_USERDATA,
+                    &mut state as *mut ConfirmDialogState as isize,
+                );
+                if let Some(ic) = hicon {
+                    let _ = SendMessageW(
+                        dlg_hwnd,
+                        WM_SETICON,
+                        WPARAM(ICON_SMALL as usize),
+                        LPARAM(ic.0 as isize),
+                    );
+                }
+                apply_dwm_window_theme(dlg_hwnd, is_dark);
+
+                let _ = SetWindowPos(dlg_hwnd, HWND_TOPMOST, x, y, win_w, win_h, SWP_NOACTIVATE);
+                let _ = ShowWindow(dlg_hwnd, SW_SHOW);
+                let _ = UpdateWindow(dlg_hwnd);
+                let _ = SetForegroundWindow(dlg_hwnd);
+
+                let mut msg = MSG::default();
+                while !state.closed && IsWindow(dlg_hwnd).as_bool() {
+                    let gm = GetMessageW(&mut msg, None, 0, 0);
+                    if gm.0 <= 0 {
+                        break;
+                    }
+                    if msg.message == WM_QUIT {
+                        PostQuitMessage(msg.wParam.0 as i32);
+                        break;
+                    }
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                return (state.confirmed, state.checked);
+            }
+        }
+    }
+
+    // 保底備援：僅於 CreateWindowExW 失敗時退回標準 MessageBoxW
+    let title_h = windows_core::HSTRING::from(title);
+    let msg = format!("{}\n\n{}", instruction, content);
+    let msg_h = windows_core::HSTRING::from(msg);
+    let res = unsafe {
+        MessageBoxW(
+            HWND(std::ptr::null_mut()),
+            PCWSTR(msg_h.as_ptr()),
+            PCWSTR(title_h.as_ptr()),
+            MB_YESNO | MB_ICONQUESTION | MB_TOPMOST,
+        )
+    };
+    (res == IDYES, false)
+}
 
 /// 顯示自建詞確認或抑制確認對話框
 /// 回傳 (是否確認, 是否勾選不再詢問)
@@ -19,73 +1137,13 @@ pub fn show_confirm_dialog(
     content: &str,
     verification_text: &str,
 ) -> (bool, bool) {
-    let title_h = HSTRING::from(title);
-    let instr_h = HSTRING::from(instruction);
-    let content_h = HSTRING::from(content);
-    let verif_h = HSTRING::from(verification_text);
-
-    let config = TASKDIALOGCONFIG {
-        cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
-        pszWindowTitle: PCWSTR(title_h.as_ptr()),
-        pszMainInstruction: PCWSTR(instr_h.as_ptr()),
-        pszContent: PCWSTR(content_h.as_ptr()),
-        pszVerificationText: PCWSTR(verif_h.as_ptr()),
-        dwCommonButtons: TDCBF_YES_BUTTON | TDCBF_NO_BUTTON,
-        ..Default::default()
-    };
-
-    let mut button_id = 0;
-    let mut radio_id = 0;
-    let mut verif_checked = BOOL::from(false);
-
-    // 動態載入 TaskDialogIndirect（防禦宿主環境如 conhost.exe、LibreOffice 等僅載入 ComCtl32 v5.82 導致進入點缺失！）
-    type PfnTaskDialogIndirect = unsafe extern "system" fn(
-        *const TASKDIALOGCONFIG,
-        *mut i32,
-        *mut i32,
-        *mut BOOL,
-    ) -> HRESULT;
-
-    let pfn: Option<PfnTaskDialogIndirect> = unsafe {
-        use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
-        use windows::core::s;
-        let h_mod = GetModuleHandleA(s!("comctl32.dll")).unwrap_or_default();
-        if !h_mod.is_invalid() {
-            GetProcAddress(h_mod, s!("TaskDialogIndirect")).map(|f| std::mem::transmute(f))
-        } else {
-            None
-        }
-    };
-
-    if let Some(task_dialog_indirect) = pfn {
-        let hr = unsafe {
-            task_dialog_indirect(
-                &config,
-                &mut button_id,
-                &mut radio_id,
-                &mut verif_checked,
-            )
-        };
-        if hr.is_ok() {
-            let confirmed = button_id == IDYES.0;
-            let do_not_ask = verif_checked.as_bool();
-            return (confirmed, do_not_ask);
-        }
-    }
-
-    // 備援：若宿主環境未載入 ComCtl32 v6，退回標準 MessageBoxW
-    let msg = format!("{}\n\n{}", instruction, content);
-    let msg_h = HSTRING::from(msg);
-    let res = unsafe {
-        MessageBoxW(
-            HWND(std::ptr::null_mut()),
-            PCWSTR(msg_h.as_ptr()),
-            PCWSTR(title_h.as_ptr()),
-            MB_YESNO | MB_ICONQUESTION | MB_TOPMOST,
-        )
-    };
-
-    (res == IDYES, false)
+    show_confirm_dialog_with_tone(
+        title,
+        instruction,
+        content,
+        verification_text,
+        ConfirmDialogTone::Primary,
+    )
 }
 
 /// 計算安全中立先驗權重（落實《嚴禁單字權重打地鼠守則》）
@@ -112,14 +1170,15 @@ pub fn load_deleted_words(paths: &RuhiPaths) -> HashSet<String> {
             let reader = BufReader::new(file);
             for line_res in reader.lines() {
                 if let Ok(line) = line_res {
-                    let trimmed = line.trim();
+                    let trimmed = line.trim_start_matches('\u{feff}').trim();
                     if trimmed.is_empty() || trimmed.starts_with('#') {
                         continue;
                     }
                     let parts: Vec<&str> = trimmed.split('\t').collect();
                     if let Some(w) = parts.first() {
-                        if !w.is_empty() {
-                            set.insert(w.to_string());
+                        let wt = w.trim_start_matches('\u{feff}').trim();
+                        if !wt.is_empty() {
+                            set.insert(wt.to_string());
                         }
                     }
                 }
@@ -145,13 +1204,13 @@ pub fn is_in_user_dict(paths: &RuhiPaths, word: &str) -> bool {
         let reader = BufReader::new(file);
         for line_res in reader.lines() {
             if let Ok(line) = line_res {
-                let trimmed = line.trim();
+                let trimmed = line.trim_start_matches('\u{feff}').trim();
                 if trimmed.is_empty() || trimmed.starts_with('#') {
                     continue;
                 }
-                let parts: Vec<&str> = trimmed.split('\t').collect();
-                if let Some(w) = parts.first() {
-                    if *w == word {
+                if let Some(w) = trimmed.split('\t').next() {
+                    let wt = w.trim_start_matches('\u{feff}').trim();
+                    if wt == word {
                         return true;
                     }
                 }
@@ -212,7 +1271,7 @@ pub fn add_user_word_entry(
             for l_res in BufReader::new(f_read).lines() {
                 if let Ok(l) = l_res {
                     if let Some(w) = l.split('\t').next() {
-                        let wt = w.trim();
+                        let wt = w.trim_start_matches('\u{feff}').trim();
                         if !wt.is_empty() && !wt.starts_with('#') {
                             existing_user_words.insert(wt.to_string());
                         }
@@ -244,10 +1303,13 @@ pub fn add_user_word_entry(
         }
         None => "TSF-Selection".to_string(),
     };
-    let entry_line = format!("{}\t{}\t{}\tuser\t{}\t{}\n", word, norm_bpm, weight, note_tag, hc);
-    if let Err(e) = file.write_all(entry_line.as_bytes()) {
-        logger::log(&format!("Failed to write entry to user_dict: {:?}", e));
-        return false;
+    if !existing_user_words.contains(word) {
+        let entry_line = format!("{}\t{}\t{}\tuser\t{}\t{}\n", word, norm_bpm, weight, note_tag, hc);
+        if let Err(e) = file.write_all(entry_line.as_bytes()) {
+            logger::log(&format!("Failed to write entry to user_dict: {:?}", e));
+            return false;
+        }
+        existing_user_words.insert(word.to_string());
     }
 
     for sub in &sub_entries {
@@ -362,8 +1424,12 @@ pub fn suppress_or_delete_entry(
             let mut kept_lines = Vec::new();
             for line_res in reader.lines() {
                 if let Ok(line) = line_res {
-                    let parts: Vec<&str> = line.split('\t').collect();
-                    if parts.first().map(|w| *w == word).unwrap_or(false) {
+                    let first_col = line
+                        .split('\t')
+                        .next()
+                        .map(|w| w.trim_start_matches('\u{feff}').trim())
+                        .unwrap_or("");
+                    if !first_col.is_empty() && !first_col.starts_with('#') && first_col == word {
                         continue;
                     }
                     kept_lines.push(line);
@@ -573,5 +1639,76 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_selection_enter_action_existing_custom_word_triggers_delete() {
+        let unique = format!(
+            "ruhi_uwd_del_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let tmp_dir: PathBuf = std::env::temp_dir().join(unique);
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let paths = make_temp_paths(&tmp_dir);
+
+        // 含 UTF-8 BOM 與重複列之 user_dict.tsv（模擬「舶塢」案例）
+        let raw = "\u{feff}舶塢\tㄅㄛˊ ㄨˋ\t750\tuser\tTSF-Selection\tㄅㄨ\n舶塢\tㄅㄛˊ ㄨˋ\t750\tuser\tTSF-Selection\tㄅㄨ\n測試詞\tㄘㄜˋ ㄕˋ ㄘˊ\t820\tuser\tTSF-Selection\tㄘㄕㄘ\n";
+        std::fs::write(&paths.user_dict, raw.as_bytes()).unwrap();
+
+        assert!(is_in_user_dict(&paths, "舶塢"));
+        assert_eq!(
+            resolve_selection_enter_action(&paths, "舶塢", false),
+            SelectionEnterAction::DeleteCustomWord
+        );
+        assert_eq!(
+            resolve_selection_enter_action(&paths, "舶塢", true),
+            SelectionEnterAction::DeleteCustomWord
+        );
+
+        // 非自建詞依 Shift 區分加詞與抑制
+        assert_eq!(
+            resolve_selection_enter_action(&paths, "新詞彙", false),
+            SelectionEnterAction::AddCustomWord
+        );
+        assert_eq!(
+            resolve_selection_enter_action(&paths, "新詞彙", true),
+            SelectionEnterAction::SuppressBuiltinWord
+        );
+
+        // 重複加詞不得再寫入重複列
+        assert!(add_user_word_entry(&paths, "舶塢", "ㄅㄛˊ ㄨˋ", 750, None));
+        let after_add = std::fs::read_to_string(&paths.user_dict).unwrap();
+        assert_eq!(
+            after_add.lines().filter(|l| l.contains("舶塢")).count(),
+            2
+        );
+
+        // 刪除應一次清光所有重複列並保留其他詞彙
+        let (ok, action) = suppress_or_delete_entry(&paths, "舶塢", "ㄅㄛˊ ㄨˋ");
+        assert!(ok);
+        assert_eq!(action, "deleted");
+        assert!(!is_in_user_dict(&paths, "舶塢"));
+        assert!(is_in_user_dict(&paths, "測試詞"));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_confirm_dialog_palette_theme_and_tone() {
+        let dark_primary = ConfirmDialogPalette::for_theme(true, ConfirmDialogTone::Primary);
+        let dark_destruct = ConfirmDialogPalette::for_theme(true, ConfirmDialogTone::Destructive);
+        let light_primary = ConfirmDialogPalette::for_theme(false, ConfirmDialogTone::Primary);
+        let light_destruct = ConfirmDialogPalette::for_theme(false, ConfirmDialogTone::Destructive);
+
+        assert_ne!(dark_primary.bg_main, light_primary.bg_main);
+        assert_ne!(dark_primary.ink_primary, light_primary.ink_primary);
+        assert_ne!(dark_primary.accent, dark_destruct.accent);
+        assert_ne!(dark_primary.primary_bg, dark_destruct.primary_bg);
+        assert_ne!(light_primary.accent, light_destruct.accent);
+        assert_ne!(light_primary.primary_bg, light_destruct.primary_bg);
     }
 }

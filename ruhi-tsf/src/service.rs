@@ -4832,10 +4832,24 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
             // 5. Enter / Shift+Enter 鍵：自建詞加詞 / 刪詞抑制，或全句結算送出
             if vk == VK_RETURN.0 as u32 {
                 if let Some((start, end)) = self.get_manual_selection_range() {
-                    if is_shift {
-                        return self.handle_suppress_or_delete_word(ctx, start, end);
+                    let (full_text, _) = self.get_full_display_and_cursor();
+                    let chars: Vec<char> = full_text.chars().collect();
+                    let word: String = if start < end && end <= chars.len() {
+                        chars[start..end].iter().collect()
                     } else {
-                        return self.handle_add_user_word(ctx, start, end);
+                        String::new()
+                    };
+                    let paths = RuhiPaths::resolve();
+                    match crate::user_word_dialog::resolve_selection_enter_action(
+                        &paths, &word, is_shift,
+                    ) {
+                        crate::user_word_dialog::SelectionEnterAction::DeleteCustomWord
+                        | crate::user_word_dialog::SelectionEnterAction::SuppressBuiltinWord => {
+                            return self.handle_suppress_or_delete_word(ctx, start, end);
+                        }
+                        crate::user_word_dialog::SelectionEnterAction::AddCustomWord => {
+                            return self.handle_add_user_word(ctx, start, end);
+                        }
                     }
                 }
                 let ar30_passthrough = {
@@ -7916,6 +7930,9 @@ impl RuhiTextService_Impl {
 
         let safe_weight = crate::user_word_dialog::calculate_safe_weight(&word);
         let paths = RuhiPaths::resolve();
+        if crate::user_word_dialog::is_in_user_dict(&paths, &word) {
+            return self.handle_suppress_or_delete_word(ctx, start, end);
+        }
 
         // 3. 確認對話框
         let need_confirm = self.config.lock().map(|c| c.confirm_add_word).unwrap_or(true);
@@ -7938,11 +7955,12 @@ impl RuhiTextService_Impl {
                 "詞彙：{}\n注音：{}\n安全基準權重：{}\n上下文引力前綴：{}{}",
                 word, bpmf, safe_weight, prev_display, sub_info
             );
-            let (confirmed, do_not_ask) = crate::user_word_dialog::show_confirm_dialog(
+            let (confirmed, do_not_ask) = crate::user_word_dialog::show_confirm_dialog_with_tone(
                 title,
                 &instr,
                 &content,
                 "不要再問我（日後直接加入）",
+                crate::user_word_dialog::ConfirmDialogTone::Primary,
             );
             if !confirmed {
                 return Ok(BOOL::from(true));
@@ -8035,11 +8053,12 @@ impl RuhiTextService_Impl {
                 )
             };
             let content = format!("詞彙：{}\n注音：{}\n說明：{}", word, bpmf, desc);
-            let (confirmed, do_not_ask) = crate::user_word_dialog::show_confirm_dialog(
+            let (confirmed, do_not_ask) = crate::user_word_dialog::show_confirm_dialog_with_tone(
                 title,
                 &instr,
                 &content,
                 "不要再問我（日後直接執行）",
+                crate::user_word_dialog::ConfirmDialogTone::Destructive,
             );
             if !confirmed {
                 return Ok(BOOL::from(true));

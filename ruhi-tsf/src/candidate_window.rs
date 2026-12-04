@@ -3428,7 +3428,7 @@ unsafe fn paint_candidate_window(hwnd: HWND, hdc: HDC) {
         let st_label = match eff_ui_lang {
             "en-US" => {
                 if state.selection_range.1 > state.selection_range.0 {
-                    "RuhI Desk  [Selected · Enter: Add / Shift+Enter: Hide]".to_string()
+                    "RuhI Desk  [Selected · Enter: Add/Del · Shift+Enter: Hide]".to_string()
                 } else if state.is_cand_selecting && total_pages > 1 {
                     format!("RuhI Desk  [Page {} / {} · PgUp/PgDn]", cur_page, total_pages)
                 } else if num_lines > 1 {
@@ -3439,7 +3439,7 @@ unsafe fn paint_candidate_window(hwnd: HWND, hdc: HDC) {
             }
             "ja-JP" => {
                 if state.selection_range.1 > state.selection_range.0 {
-                    "RuhI 入力座  [範囲選択中 · Enter 登録 / Shift+Enter 非表示]".to_string()
+                    "RuhI 入力座  [範囲選択中 · Enter 登録/削除 · Shift+Enter 非表示]".to_string()
                 } else if state.is_cand_selecting && total_pages > 1 {
                     format!("RuhI 入力座  [{} / {} 頁 · PgUp/PgDn]", cur_page, total_pages)
                 } else if num_lines > 1 {
@@ -3450,7 +3450,7 @@ unsafe fn paint_candidate_window(hwnd: HWND, hdc: HDC) {
             }
             "ko-KR" => {
                 if state.selection_range.1 > state.selection_range.0 {
-                    "RuhI 입력석  [범위 선택됨 · Enter 추가 / Shift+Enter 숨김]".to_string()
+                    "RuhI 입력석  [범위 선택됨 · Enter 추가/삭제 · Shift+Enter 숨김]".to_string()
                 } else if state.is_cand_selecting && total_pages > 1 {
                     format!("RuhI 입력석  [{} / {} 쪽 · PgUp/PgDn]", cur_page, total_pages)
                 } else if num_lines > 1 {
@@ -3461,7 +3461,7 @@ unsafe fn paint_candidate_window(hwnd: HWND, hdc: HDC) {
             }
             _ => {
                 if state.selection_range.1 > state.selection_range.0 {
-                    "如喜輸入座  [已標記範圍 · Enter 加詞 / Shift+Enter 刪詞]".to_string()
+                    "如喜輸入座  [已標記範圍 · Enter 加／刪自建詞 · Shift+Enter 抑制]".to_string()
                 } else if state.is_cand_selecting && total_pages > 1 {
                     format!("如喜輸入座  [{} / {} 頁 · PgUp/PgDn 翻頁]", cur_page, total_pages)
                 } else if num_lines > 1 {
@@ -3472,7 +3472,7 @@ unsafe fn paint_candidate_window(hwnd: HWND, hdc: HDC) {
             }
         };
         let _unused_st_label = if state.selection_range.1 > state.selection_range.0 {
-            "如喜輸入座  [已標記範圍 · Enter 加詞 / Shift+Enter 刪詞]".to_string()
+            "如喜輸入座  [已標記範圍 · Enter 加／刪自建詞 · Shift+Enter 抑制]".to_string()
         } else if state.is_cand_selecting && total_pages > 1 {
             format!("如喜輸入座  [{} / {} 頁 · PgUp/PgDn 翻頁]", cur_page, total_pages)
         } else if num_lines > 1 {
