@@ -632,6 +632,7 @@ def prepare_clean_corpus_txt(
     target_chars: int = 190_000_000,
     fineweb_timeout_sec: int = 900,
     max_trad_zh_docs: int = 500_000,
+    corpus_preset: str = "legacy",
 ) -> dict[str, Any]:
     scripts_dir = Path(__file__).resolve().parent
     if str(scripts_dir) not in sys.path:
@@ -646,57 +647,144 @@ def prepare_clean_corpus_txt(
         sink = _CorpusTextSink(f)
         ingestor = tnl.CorpusIngestor(purity, sink, target_chars, fineweb_timeout_sec)
 
-        ingestor.run_fineweb_tw(cap=70_000_000)
-        ingestor.run_common_voice_tw(cap=5_000_000)
-        ingestor.run_auto_repo_source("tw_chinese_chat", "lianghsun/tw-chinese-chat", "MIT", cap=15_000_000)
-        ingestor.run_auto_repo_source("coco_caption_zh_tw_val", "lianghsun/coco-caption-zh_tw-val", "CC-BY-4.0", cap=3_000_000)
-        ingestor.run_ivod(cap=20_000_000)
-        ingestor.run_ly_interpellation(cap=4_000_000)
-        ingestor.run_ly_bill(cap=2_000_000)
-        ingestor.run_parquet_source(
-            "tw_reasoning_instruct_50k",
-            "twinkle-ai/tw-reasoning-instruct-50k",
-            "data/datasets.parquet",
-            "MIT",
-            cap=20_000_000,
-            preferred_cols=("input", "output", "think"),
-        )
-        ingestor.run_parquet_source(
-            "tw_function_call_reasoning_10k",
-            "twinkle-ai/tw-function-call-reasoning-10k",
-            "data/train-00000-of-00001.parquet",
-            "CC-BY-4.0",
-            cap=2_500_000,
-            preferred_cols=("query_zhtw", "think"),
-        )
-        ingestor.run_parquet_source(
-            "tw_math_reasoning_2k",
-            "twinkle-ai/tw-math-reasoning-2k",
-            "data/train-00000-of-00001.parquet",
-            "MIT",
-            cap=1_500_000,
-        )
-        ingestor.run_jsonl_source(
-            "tw_processed_law_article",
-            "lianghsun/tw-processed-law-article",
-            "datasets.jsonl",
-            "CC-BY-4.0",
-            cap=3_500_000,
-        )
-        ingestor.run_jsonl_source(
-            "tw_processed_law_ctx",
-            "lianghsun/tw-processed-law-ctx",
-            "train.jsonl",
-            "Apache-2.0",
-            cap=2_500_000,
-        )
-        ingestor.run_auto_repo_source(
-            "traditional_chinese_odc",
-            "agentlans/traditional-chinese",
-            "ODC-BY",
-            cap=35_000_000,
-            max_docs=max_trad_zh_docs,
-        )
+        if corpus_preset == "c8":
+            cap_tsq = 140_000_000
+            st_tsq = ingestor._init_source(
+                "taiwan_style_quality",
+                "agentlans/traditional-chinese (taiwan-style-quality)",
+                "ODC-BY",
+                cap_tsq,
+            )
+            tsq_ok = False
+            try:
+                from datasets import load_dataset
+
+                ds = load_dataset(
+                    "agentlans/traditional-chinese",
+                    "taiwan-style-quality",
+                    split="train",
+                    streaming=True,
+                )
+                for row in ds:
+                    if (
+                        st_tsq["clean_chars"] >= cap_tsq
+                        or ingestor.total_clean_chars >= ingestor.target_chars
+                    ):
+                        break
+                    st_tsq["docs_scanned"] += 1
+                    buf: list[str] = []
+                    tnl.extract_strings_recursive(row, buf)
+                    for s in buf:
+                        ingestor._feed_text("taiwan_style_quality", s, cap_tsq)
+                st_tsq["status"] = "ok"
+                tsq_ok = st_tsq["clean_chars"] > 0
+            except Exception as exc:
+                st_tsq["status"] = "fallback"
+                st_tsq["error"] = str(exc)
+                print(f"[corpus] taiwan-style-quality 串流異常 ({exc})，改採 ODC 主儲存庫回退...", flush=True)
+
+            if not tsq_ok:
+                ingestor.run_auto_repo_source(
+                    "traditional_chinese_odc",
+                    "agentlans/traditional-chinese",
+                    "ODC-BY",
+                    cap=cap_tsq,
+                )
+
+            ingestor.run_fineweb_tw(cap=75_000_000)
+            ingestor.run_auto_repo_source("tw_chinese_chat", "lianghsun/tw-chinese-chat", "MIT", cap=15_000_000)
+            ingestor.run_ivod(cap=20_000_000)
+            ingestor.run_ly_interpellation(cap=4_000_000)
+            ingestor.run_ly_bill(cap=2_000_000)
+            ingestor.run_parquet_source(
+                "tw_reasoning_instruct_50k",
+                "twinkle-ai/tw-reasoning-instruct-50k",
+                "data/datasets.parquet",
+                "MIT",
+                cap=22_000_000,
+                preferred_cols=("input", "output", "think"),
+            )
+            ingestor.run_parquet_source(
+                "tw_function_call_reasoning_10k",
+                "twinkle-ai/tw-function-call-reasoning-10k",
+                "data/train-00000-of-00001.parquet",
+                "CC-BY-4.0",
+                cap=3_000_000,
+                preferred_cols=("query_zhtw", "think"),
+            )
+            ingestor.run_parquet_source(
+                "tw_math_reasoning_2k",
+                "twinkle-ai/tw-math-reasoning-2k",
+                "data/train-00000-of-00001.parquet",
+                "MIT",
+                cap=1_500_000,
+            )
+            ingestor.run_jsonl_source(
+                "tw_processed_law_article",
+                "lianghsun/tw-processed-law-article",
+                "datasets.jsonl",
+                "CC-BY-4.0",
+                cap=3_500_000,
+            )
+            ingestor.run_jsonl_source(
+                "tw_processed_law_ctx",
+                "lianghsun/tw-processed-law-ctx",
+                "train.jsonl",
+                "Apache-2.0",
+                cap=2_500_000,
+            )
+        else:
+            ingestor.run_fineweb_tw(cap=70_000_000)
+            ingestor.run_common_voice_tw(cap=5_000_000)
+            ingestor.run_auto_repo_source("tw_chinese_chat", "lianghsun/tw-chinese-chat", "MIT", cap=15_000_000)
+            ingestor.run_auto_repo_source("coco_caption_zh_tw_val", "lianghsun/coco-caption-zh_tw-val", "CC-BY-4.0", cap=3_000_000)
+            ingestor.run_ivod(cap=20_000_000)
+            ingestor.run_ly_interpellation(cap=4_000_000)
+            ingestor.run_ly_bill(cap=2_000_000)
+            ingestor.run_parquet_source(
+                "tw_reasoning_instruct_50k",
+                "twinkle-ai/tw-reasoning-instruct-50k",
+                "data/datasets.parquet",
+                "MIT",
+                cap=20_000_000,
+                preferred_cols=("input", "output", "think"),
+            )
+            ingestor.run_parquet_source(
+                "tw_function_call_reasoning_10k",
+                "twinkle-ai/tw-function-call-reasoning-10k",
+                "data/train-00000-of-00001.parquet",
+                "CC-BY-4.0",
+                cap=2_500_000,
+                preferred_cols=("query_zhtw", "think"),
+            )
+            ingestor.run_parquet_source(
+                "tw_math_reasoning_2k",
+                "twinkle-ai/tw-math-reasoning-2k",
+                "data/train-00000-of-00001.parquet",
+                "MIT",
+                cap=1_500_000,
+            )
+            ingestor.run_jsonl_source(
+                "tw_processed_law_article",
+                "lianghsun/tw-processed-law-article",
+                "datasets.jsonl",
+                "CC-BY-4.0",
+                cap=3_500_000,
+            )
+            ingestor.run_jsonl_source(
+                "tw_processed_law_ctx",
+                "lianghsun/tw-processed-law-ctx",
+                "train.jsonl",
+                "Apache-2.0",
+                cap=2_500_000,
+            )
+            ingestor.run_auto_repo_source(
+                "traditional_chinese_odc",
+                "agentlans/traditional-chinese",
+                "ODC-BY",
+                cap=35_000_000,
+                max_docs=max_trad_zh_docs,
+            )
 
     print("[corpus] 各語料來源清潔字數統計彙總:", flush=True)
     for src_key, src_info in ingestor.source_stats.items():
@@ -909,9 +997,10 @@ def encode_corpus_to_uint16_bin(
     out_bin: Path,
     val_fraction: float = 0.01,
     seed: int = 20261124,
-    block_size: int = 8,
+    block_size: int = 64,
+    reverse_r2l: bool = False,
 ) -> dict[str, Any]:
-    """將清洗純文字語料按微區塊洗牌後打包為 train/val uint16 token 陣列與 <bos> 句界索引。"""
+    """將清洗純文字語料按微區塊洗牌後打包為 train/val uint16 token 陣列與 <bos> 句界索引（支援 R2L 逆序區塊與字序反轉）。"""
     c2i = {ch: i for i, ch in enumerate(vocab)}
     lines: list[str] = []
     with open(corpus_txt, "r", encoding="utf-8") as fin:
@@ -952,6 +1041,8 @@ def encode_corpus_to_uint16_bin(
     ):
         for out_block_idx, orig_idx in enumerate(perm):
             blk = blocks[int(orig_idx)]
+            if reverse_r2l:
+                blk = [s[::-1] for s in reversed(blk)]
             is_val = (out_block_idx % val_mod) == 0
             dst_tok = buf_va if is_val else buf_tr
             dst_bos = bos_va if is_val else bos_tr
@@ -1300,6 +1391,7 @@ def run_torch_training(args: argparse.Namespace) -> int:
             target_chars=args.target_chars,
             fineweb_timeout_sec=args.fineweb_timeout_sec,
             max_trad_zh_docs=args.max_trad_zh_docs,
+            corpus_preset=args.corpus_preset,
         )
         print(f"[corpus] 準備完成: clean_chars={prep['total_clean_chars']:,}, lines={prep['lines']:,}", flush=True)
 
@@ -1322,7 +1414,15 @@ def run_torch_training(args: argparse.Namespace) -> int:
 
     work_dir = Path(args.work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
-    enc = encode_corpus_to_uint16_bin(corpus_txt, vocab, work_dir / "tokens", seed=args.seed)
+    enc = encode_corpus_to_uint16_bin(
+        corpus_txt,
+        vocab,
+        work_dir / "tokens",
+        seed=args.seed,
+        block_size=64,
+        reverse_r2l=bool(args.r2l),
+    )
+    print(f"[encode] r2l={bool(args.r2l)}, block_size={enc['block_size']}", flush=True)
     total_toks = enc["total_tokens"]
     block_size = enc["block_size"]
     train_mm = np.memmap(enc["train_path"], dtype=np.uint16, mode="r")
@@ -1391,13 +1491,30 @@ def run_torch_training(args: argparse.Namespace) -> int:
         idxs = rng.integers(0, n_clauses, size=bsz)
         seqs: list[np.ndarray] = []
         max_t = 2
-        half_bsz = bsz // 2
+        t1 = max(1, bsz // 3)
+        t2 = max(t1 + 1, (bsz * 2) // 3)
         for bi, raw_idx in enumerate(idxs):
             idx = int(raw_idx)
             b0 = int(bos_arr[idx])
             l0 = int(lens_arr[idx])
-            # 前半批次：單句冷啟動 [BOS] + clause + [EOS]；後半批次：雙句前綴對齊 [BOS] + c1 + c2 + [EOS]
-            if bi >= half_bsz and (idx + 1) < n_clauses and (idx // block_size) == ((idx + 1) // block_size):
+            # 前 34%：單句冷啟動 [BOS] + c1 + [EOS]；中 33%：雙句前綴對齊；後 33%：三句跨句脈絡對齊
+            if bi >= t2 and (idx + 2) < n_clauses and (idx // block_size) == ((idx + 2) // block_size):
+                b1 = int(bos_arr[idx + 1])
+                l1 = int(lens_arr[idx + 1])
+                b2 = int(bos_arr[idx + 2])
+                l2 = int(lens_arr[idx + 2])
+                if l0 + l1 + l2 - 4 <= seq_len + 1:
+                    c1 = mm[b0 : b0 + l0 - 1]
+                    c2 = mm[b1 + 1 : b1 + l1 - 1]
+                    c3 = mm[b2 + 1 : b2 + l2]
+                    seq = np.concatenate([c1, c2, c3])
+                elif l0 + l1 - 2 <= seq_len + 1:
+                    c1 = mm[b0 : b0 + l0 - 1]
+                    c2 = mm[b1 + 1 : b1 + l1]
+                    seq = np.concatenate([c1, c2])
+                else:
+                    seq = mm[b0 : b0 + l0]
+            elif bi >= t1 and (idx + 1) < n_clauses and (idx // block_size) == ((idx + 1) // block_size):
                 b1 = int(bos_arr[idx + 1])
                 l1 = int(lens_arr[idx + 1])
                 if l0 + l1 - 2 <= seq_len + 1:
@@ -1651,6 +1768,8 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--eval-nbest-numpy", help="以純 NumPy 載入 --out-bin 驗證 N-Best JSONL 離線重排")
 
     ap.add_argument("--corpus-txt", default="outputs/v10_clean_corpus.txt", help="純文字語料句段檔（每行一句）")
+    ap.add_argument("--corpus-preset", choices=["legacy", "c8"], default="legacy", help="語料串流配方（legacy 或 c8）")
+    ap.add_argument("--r2l", action="store_true", help="啟用逆向伴隨模型訓練模式（block 內句序與句內字序反轉）")
     ap.add_argument("--dev-hashes", help="開發／測試評測句子 SHA-256 雜湊名單 (.txt)")
     ap.add_argument("--lexicon", help="核心詞庫路徑 (供補充高頻單字至詞表)")
     ap.add_argument("--work-dir", default="outputs/v10_charlm_work", help="訓練暫存與斷點目錄")
@@ -1704,6 +1823,7 @@ def main() -> int:
             target_chars=args.target_chars,
             fineweb_timeout_sec=args.fineweb_timeout_sec,
             max_trad_zh_docs=args.max_trad_zh_docs,
+            corpus_preset=args.corpus_preset,
         )
         print(json.dumps({k: v for k, v in res.items() if k != "sources"}, ensure_ascii=False, indent=2))
         return 0

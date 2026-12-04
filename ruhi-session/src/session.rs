@@ -247,6 +247,10 @@ impl RuhiSession {
         engine.bind_user_cache_lm_path(&dir_path.join("user_cache_lm.tsv"));
         engine.bind_user_variant_prefs_path(&dir_path.join("variant_prefs.json"));
         engine.bind_user_western_prefs_path(&dir_path.join("user_western_prefs.json"));
+        let user_dict_path = dir_path.join("user_dict.tsv");
+        if user_dict_path.is_file() {
+            let _ = engine.lexicon.load_tsv(&user_dict_path, "user");
+        }
     }
 
     fn current_engine_addr(&self) -> usize {
@@ -388,7 +392,8 @@ impl RuhiSession {
     }
 
     pub fn from_config_json(data_dir: &str, config_json: &str) -> Self {
-        let cfg = serde_json::from_str::<RuhiSessionConfig>(config_json).unwrap_or_default();
+        let clean = config_json.trim_start_matches('\u{feff}').trim();
+        let cfg = serde_json::from_str::<RuhiSessionConfig>(clean).unwrap_or_default();
         Self::new(data_dir, cfg)
     }
 
@@ -2116,6 +2121,60 @@ pub(crate) mod tests {
         rr_cfg.korean_layout = "romaja".to_string();
         sess.apply_config(rr_cfg);
         assert!(!sess.engine.korean.is_dubeolsik_mode());
+
+        drop(sess);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_bom_config_json_and_korean_dubeolsik_deserialization() {
+        let _guard = lock_test_runtime();
+        let Some(data_dir) = repo_data_dir() else {
+            return;
+        };
+        let raw_with_bom = "\u{feff}{\"korean_layout\":\"dubeolsik\",\"initial_keyboard_mode\":\"korean\",\"enabled_keyboard_modes\":[\"hsu\",\"korean\"]}";
+        let mut sess = RuhiSession::from_config_json(&data_dir, raw_with_bom);
+        sess.ensure_runtime_bindings();
+        assert!(sess.engine.korean.is_dubeolsik_mode());
+        assert_eq!(sess.engine.keyboard_mode, "korean");
+    }
+
+    #[test]
+    fn test_western_mode_tab_custom_abbrev_expansion_coreldraw() {
+        let _guard = lock_test_runtime();
+        let Some(data_dir) = repo_data_dir() else {
+            return;
+        };
+        let tmp_dir = new_temp_user_dir("west_tab_cdr");
+        std::fs::write(
+            tmp_dir.join("user_dict.tsv"),
+            "\u{feff}# user dict\nCorelDRAW\t\t880\tuser\tAndroid\tcdr\n",
+        )
+        .unwrap();
+
+        let mut cfg = RuhiSessionConfig::default();
+        cfg.initial_keyboard_mode = "english".to_string();
+        cfg.enabled_keyboard_modes = vec!["hsu".to_string(), "english".to_string()];
+        cfg.user_data_dir = tmp_dir.to_string_lossy().to_string();
+
+        let mut sess = RuhiSession::new(&data_dir, cfg);
+        let typed = type_chars(&mut sess, "cdr");
+        assert_eq!(typed.keyboard_mode, "english");
+        let tab_snap = sess.process_key_str("Tab");
+        assert_eq!(
+            tab_snap.candidates.first().map(String::as_str),
+            Some("CorelDRAW"),
+            "歐文模式輸入 cdr 按 Tab 應展開 CorelDRAW，實際候選：{:?}",
+            tab_snap.candidates
+        );
+        let commit_snap = sess.process_key_str("1");
+        let space_snap = sess.process_key_str("Enter");
+        assert!(
+            commit_snap.committed_chunk.contains("CorelDRAW")
+                || commit_snap.composed.contains("CorelDRAW")
+                || space_snap.committed_chunk.contains("CorelDRAW"),
+            "選取候選後應輸出 CorelDRAW"
+        );
 
         drop(sess);
         let _ = std::fs::remove_dir_all(&tmp_dir);

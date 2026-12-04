@@ -24,13 +24,14 @@ mod tests {
 
     #[test]
     fn test_android_config_reexport_backward_compat() {
-        let cfg: AndroidConfig = serde_json::from_str(
-            r#"{"chinese_keyboard_mode":"daikien","initial_keyboard_mode":"english","punctuation_commit_mode":"B"}"#,
-        )
-        .expect("Android JSON must deserialize via ruhi-session");
+        let raw_with_bom = "\u{feff}{\"chinese_keyboard_mode\":\"daikien\",\"initial_keyboard_mode\":\"english\",\"punctuation_commit_mode\":\"B\",\"korean_layout\":\"dubeolsik\"}";
+        let clean = raw_with_bom.trim_start_matches('\u{feff}').trim();
+        let cfg: AndroidConfig = serde_json::from_str(clean)
+            .expect("Android JSON with optional UTF-8 BOM must deserialize via ruhi-session");
         assert_eq!(cfg.chinese_keyboard_mode, "daikien");
         assert_eq!(cfg.initial_keyboard_mode, "english");
         assert_eq!(cfg.punctuation_commit_mode, "B");
+        assert_eq!(cfg.korean_layout, "dubeolsik");
         assert_eq!(cfg.backtick_inline_mode, "user_abbrev");
         assert!(cfg.enabled_keyboard_modes.is_empty());
         assert!(!cfg.mount_extensions);

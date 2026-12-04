@@ -18,6 +18,7 @@ data class RuhiImeSettings(
   val preferredInitialMode: String = "hsu",
   val hardwareChineseMode: String = "hsu",
   val softChineseMode: String = "standard",
+  val koreanLayout: String = "romaja",
   val softKeyboardVisibilityMode: String = SOFT_KB_AUTO,
   val softKeyboardHeightScale: String = SOFT_KB_HEIGHT_NORMAL,
   val softKeyboardHapticEnabled: Boolean = true,
@@ -69,6 +70,7 @@ data class RuhiImeSettings(
       .put("enable_mixed_english", false)
       .put("initial_keyboard_mode", initialModeOverride ?: preferredInitialMode)
       .put("chinese_keyboard_mode", chineseModeOverride ?: hardwareChineseMode)
+      .put("korean_layout", koreanLayout)
       .put("variant_memory_enabled", variantMemoryEnabled)
       .put("variant_preset", variantPreset)
       .put("classical_mode", classicalMode)
@@ -108,6 +110,7 @@ object RuhiPrefs {
   private const val KEY_INITIAL_MODE = "preferred_initial_mode"
   private const val KEY_HARDWARE_CHINESE_MODE = "hardware_chinese_mode"
   private const val KEY_SOFT_CHINESE_MODE = "soft_chinese_mode"
+  private const val KEY_KOREAN_LAYOUT = "korean_layout"
   private const val KEY_SOFT_KB_VISIBILITY = "soft_keyboard_visibility_mode"
   private const val KEY_SOFT_KB_HEIGHT_SCALE = "soft_keyboard_height_scale"
   private const val KEY_SOFT_KB_HAPTIC = "soft_keyboard_haptic_enabled"
@@ -132,6 +135,15 @@ object RuhiPrefs {
       "standard",
       "et26" -> raw
       else -> fallback
+    }
+
+  fun normalizeKoreanLayout(raw: String?): String =
+    when (raw?.trim()?.lowercase()) {
+      "dubeolsik",
+      "korean_2set",
+      "2set",
+      "ko_2set" -> "dubeolsik"
+      else -> "romaja"
     }
 
   private fun normalizeKeyboardMode(raw: String?): String =
@@ -201,6 +213,7 @@ object RuhiPrefs {
       preferredInitialMode = normalizeKeyboardMode(s.preferredInitialMode),
       hardwareChineseMode = normalizeChineseMode(s.hardwareChineseMode, "hsu"),
       softChineseMode = normalizeChineseMode(s.softChineseMode, "standard"),
+      koreanLayout = normalizeKoreanLayout(s.koreanLayout),
       softKeyboardVisibilityMode = normalizeSoftKbVisibility(s.softKeyboardVisibilityMode),
       softKeyboardHeightScale = normalizeSoftKbHeightScale(s.softKeyboardHeightScale),
       deskDisplayMode = normalizeDeskMode(s.deskDisplayMode),
@@ -235,6 +248,7 @@ object RuhiPrefs {
           normalizeChineseMode(sp.getString(KEY_HARDWARE_CHINESE_MODE, "hsu"), "hsu"),
         softChineseMode =
           normalizeChineseMode(sp.getString(KEY_SOFT_CHINESE_MODE, "standard"), "standard"),
+        koreanLayout = normalizeKoreanLayout(sp.getString(KEY_KOREAN_LAYOUT, "romaja")),
         softKeyboardVisibilityMode =
           normalizeSoftKbVisibility(
             sp.getString(KEY_SOFT_KB_VISIBILITY, RuhiImeSettings.SOFT_KB_AUTO)
@@ -279,6 +293,7 @@ object RuhiPrefs {
       .putString(KEY_INITIAL_MODE, next.preferredInitialMode)
       .putString(KEY_HARDWARE_CHINESE_MODE, next.hardwareChineseMode)
       .putString(KEY_SOFT_CHINESE_MODE, next.softChineseMode)
+      .putString(KEY_KOREAN_LAYOUT, next.koreanLayout)
       .putString(KEY_SOFT_KB_VISIBILITY, next.softKeyboardVisibilityMode)
       .putString(KEY_SOFT_KB_HEIGHT_SCALE, next.softKeyboardHeightScale)
       .putBoolean(KEY_SOFT_KB_HAPTIC, next.softKeyboardHapticEnabled)

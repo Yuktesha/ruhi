@@ -85,7 +85,8 @@ pub extern "C" fn ruhi_session_apply_config(
     let Some(cfg_str) = c_str_to_rust(config_json) else {
         return std::ptr::null_mut();
     };
-    let cfg = serde_json::from_str::<RuhiSessionConfig>(cfg_str).unwrap_or_default();
+    let clean = cfg_str.trim_start_matches('\u{feff}').trim();
+    let cfg = serde_json::from_str::<RuhiSessionConfig>(clean).unwrap_or_default();
     with_session(handle, |sess| sess.apply_config(cfg))
 }
 

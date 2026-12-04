@@ -28,7 +28,8 @@ object RuhiAssetManager {
   private val OPTIONAL_ASSET_FILES = listOf("lexicon_core.bin")
 
   private const val DEFAULT_USER_DICT_CONTENT =
-    "# 如喜個人自訂詞庫（Tab 分隔：詞彙\\t注音[\\t權重][\\t自訂縮略碼]）\n"
+    "# 如喜個人自訂詞庫（Tab 分隔：詞彙\\t注音\\t權重\\t類別\\t備註\\t頭碼或自訂縮略碼）\n" +
+      "# 歐文範例（注音欄留空，第 6 欄起填寫縮略碼如 cdr）：CorelDRAW\\t\\t880\\tuser\\tAndroid\\tcdr\n"
 
   fun getDataDir(context: Context): File = File(context.filesDir, DATA_DIR_NAME)
 
@@ -88,18 +89,112 @@ object RuhiAssetManager {
   fun readUserDict(context: Context): String {
     val dir = ensureExtracted(context)
     val file = File(dir, "user_dict.tsv")
-    return if (file.exists()) file.readText(Charsets.UTF_8) else DEFAULT_USER_DICT_CONTENT
+    val raw = if (file.exists()) file.readText(Charsets.UTF_8) else DEFAULT_USER_DICT_CONTENT
+    return raw.removePrefix("\uFEFF")
   }
 
   fun writeUserDict(context: Context, content: String) {
     val dir = ensureExtracted(context)
     val file = File(dir, "user_dict.tsv")
     val tmp = File(dir, "user_dict.tsv.tmp")
-    tmp.writeText(content, Charsets.UTF_8)
+    val sanitized = content.removePrefix("\uFEFF")
+    tmp.writeText(sanitized, Charsets.UTF_8)
     if (!tmp.renameTo(file)) {
       tmp.copyTo(file, overwrite = true)
       tmp.delete()
     }
+  }
+
+  fun calculateSafeWeight(word: String): Int =
+    when (word.trim().codePointCount(0, word.trim().length)) {
+      0, 1 -> 600
+      2 -> 750
+      3 -> 820
+      else -> 880
+    }
+
+  fun parseAbbrevTokens(abbrevsRaw: String): List<String> {
+    val seen = LinkedHashSet<String>()
+    abbrevsRaw
+      .split(Regex("[\\s,;，；]+"))
+      .map { it.trim() }
+      .filter { it.isNotEmpty() }
+      .forEach { tok ->
+        val norm = if (tok.all { it.code < 128 }) tok.lowercase() else tok
+        seen.add(norm)
+      }
+    return seen.toList()
+  }
+
+  fun mergeQuickUserDictEntry(
+    existingContent: String,
+    word: String,
+    bopomofo: String,
+    abbrevsRaw: String,
+  ): String {
+    val cleanWord = word.trim().removePrefix("\uFEFF")
+    if (cleanWord.isEmpty()) return existingContent.removePrefix("\uFEFF")
+    val cleanBpm = bopomofo.trim()
+    val abbrevs = parseAbbrevTokens(abbrevsRaw)
+    val weight = calculateSafeWeight(cleanWord)
+
+    val lines =
+      existingContent
+        .removePrefix("\uFEFF")
+        .split('\n')
+        .map { it.trimEnd('\r') }
+        .toMutableList()
+    while (lines.isNotEmpty() && lines.last().isEmpty()) {
+      lines.removeAt(lines.lastIndex)
+    }
+    if (lines.isEmpty()) {
+      DEFAULT_USER_DICT_CONTENT.trimEnd('\n').split('\n').forEach { lines.add(it) }
+    }
+
+    var updated = false
+    for (i in lines.indices) {
+      val trimmed = lines[i].trim()
+      if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+      val cols = lines[i].split('\t').toMutableList()
+      if (cols.isNotEmpty() && cols[0].trim() == cleanWord) {
+        val rowBpm = if (cleanBpm.isNotEmpty()) cleanBpm else cols.getOrNull(1).orEmpty().trim()
+        val rowWeight = cols.getOrNull(2)?.trim()?.toIntOrNull() ?: weight
+        val rowCat = cols.getOrNull(3)?.trim()?.ifEmpty { "user" } ?: "user"
+        val rowNote = cols.getOrNull(4)?.trim()?.ifEmpty { "Android" } ?: "Android"
+        lines[i] =
+          if (abbrevs.isEmpty()) {
+            "$cleanWord\t$rowBpm\t$rowWeight\t$rowCat\t$rowNote"
+          } else {
+            "$cleanWord\t$rowBpm\t$rowWeight\t$rowCat\t$rowNote\t${abbrevs.joinToString(" ")}"
+          }
+        updated = true
+        break
+      }
+    }
+
+    if (!updated) {
+      val newLine =
+        if (abbrevs.isEmpty()) {
+          "$cleanWord\t$cleanBpm\t$weight\tuser\tAndroid"
+        } else {
+          "$cleanWord\t$cleanBpm\t$weight\tuser\tAndroid\t${abbrevs.joinToString(" ")}"
+        }
+      lines.add(newLine)
+    }
+
+    return lines.joinToString("\n") + "\n"
+  }
+
+  fun appendQuickUserDictEntry(
+    context: Context,
+    word: String,
+    bopomofo: String,
+    abbrevsRaw: String,
+  ): String {
+    val cur = readUserDict(context)
+    val merged = mergeQuickUserDictEntry(cur, word, bopomofo, abbrevsRaw)
+    writeUserDict(context, merged)
+    return merged
   }
 
   private fun readAssetText(context: Context, path: String): String? {

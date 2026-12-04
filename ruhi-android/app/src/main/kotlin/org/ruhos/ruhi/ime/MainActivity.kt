@@ -104,6 +104,9 @@ private fun RuhiSettingsScreen() {
   var testText by remember { mutableStateOf("") }
   var passwordTest by remember { mutableStateOf("") }
   var userDictText by remember { mutableStateOf(RuhiAssetManager.readUserDict(context)) }
+  var quickWord by remember { mutableStateOf("") }
+  var quickBpm by remember { mutableStateOf("") }
+  var quickAbbrevs by remember { mutableStateOf("") }
 
   DisposableEffect(lifecycleOwner) {
     val obs = LifecycleEventObserver { _, event ->
@@ -151,7 +154,7 @@ private fun RuhiSettingsScreen() {
       )
     }
     Text(
-      text = "Android 預發佈版 (v0.9.7.11.29) · 自適應軟硬鍵盤 × 即時頭碼展開",
+      text = "Android 預發佈版 (v0.9.10.12.4) · 自適應軟硬鍵盤 × 即時頭碼與歐文縮略碼展開",
       style = MaterialTheme.typography.bodyMedium,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -733,6 +736,26 @@ private fun RuhiSettingsScreen() {
 
         HorizontalDivider()
 
+        Text("韓語鍵盤配置", style = MaterialTheme.typography.labelLarge)
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          listOf(
+              "romaja" to "羅馬拼音 RR〔預設〕",
+              "dubeolsik" to "標準兩式 Dubeolsik",
+            )
+            .forEach { (id, label) ->
+              FilterChip(
+                selected = settings.koreanLayout == id,
+                onClick = { updateSettings { it.copy(koreanLayout = id) } },
+                label = { Text(label) },
+              )
+            }
+        }
+
+        HorizontalDivider()
+
         Text("歐文子語言套件", style = MaterialTheme.typography.labelLarge)
         FlowRow(
           horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -836,10 +859,60 @@ private fun RuhiSettingsScreen() {
           fontWeight = FontWeight.SemiBold,
         )
         Text(
-          text = "格式為「詞彙<Tab>注音[<Tab>權重][<Tab>縮略碼]」。儲存後於下次組字自動熱重載，更新 APK 亦不會覆蓋此檔。",
+          text =
+            "格式：「詞彙<Tab>注音[<Tab>權重][<Tab>縮略碼]」。中文詞支援自動注音頭碼（按 [↑頭碼] / ` 快查）；歐文詞可留空注音並設定縮略碼（如 cdr ➔ CorelDRAW），切至歐文模式輸入縮略碼按 Tab 即展開。儲存後下次組字自動熱重載，更新 APK 不會覆蓋此檔。",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          OutlinedTextField(
+            value = quickWord,
+            onValueChange = { quickWord = it },
+            label = { Text("詞彙（如 CorelDRAW）") },
+            singleLine = true,
+            modifier = Modifier.weight(1.2f),
+          )
+          OutlinedTextField(
+            value = quickAbbrevs,
+            onValueChange = { quickAbbrevs = it },
+            label = { Text("自訂縮略碼（如 cdr）") },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+          )
+        }
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          OutlinedTextField(
+            value = quickBpm,
+            onValueChange = { quickBpm = it },
+            label = { Text("注音（歐文可留空）") },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+          )
+          Button(
+            onClick = {
+              val w = quickWord.trim()
+              if (w.isEmpty()) {
+                Toast.makeText(context, "請先輸入詞彙名稱", Toast.LENGTH_SHORT).show()
+              } else {
+                userDictText =
+                  RuhiAssetManager.appendQuickUserDictEntry(context, w, quickBpm, quickAbbrevs)
+                quickWord = ""
+                quickBpm = ""
+                quickAbbrevs = ""
+                Toast.makeText(context, "已快速加入「$w」並儲存", Toast.LENGTH_SHORT).show()
+              }
+            }
+          ) {
+            Text("➕ 快速加入並儲存")
+          }
+        }
         OutlinedTextField(
           value = userDictText,
           onValueChange = { userDictText = it },

@@ -93,7 +93,8 @@ pub extern "system" fn Java_org_ruhos_ruhi_ime_nativebridge_RuhiNativeBridge_nat
         Ok(s) => s.into(),
         Err(_) => return std::ptr::null_mut(),
     };
-    let cfg = serde_json::from_str::<AndroidConfig>(&cfg_str).unwrap_or_default();
+    let clean = cfg_str.trim_start_matches('\u{feff}').trim();
+    let cfg = serde_json::from_str::<AndroidConfig>(clean).unwrap_or_default();
     with_session(&mut env, handle, |sess| sess.apply_config(cfg))
 }
 
