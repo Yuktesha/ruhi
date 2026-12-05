@@ -8152,8 +8152,9 @@ impl RuhiTextService_Impl {
                     i -= 1;
                 }
                 i
-            } else if cur > 0 && is_western_char(chars[cur - 1]) && !is_western_char(chars[cur]) {
-                // 當游標位於歐文單詞右緣與標點交界（如 "cafe|, world"），鎖定左側剛打完之歐文單詞
+            } else if cur > 0 && is_western_char(chars[cur - 1]) && chars[cur].is_ascii_punctuation() {
+                // 僅當游標位於歐文單詞右緣與 ASCII 標點交界（如 "cafe|, world"）時，向左鎖定剛打完之歐文單詞；
+                // 若右側為中文字或全形標點（如 "ruDraw|很讚"），必須留在 cur 供選取右側中文字詞候選。
                 cur - 1
             } else {
                 cur
@@ -8735,7 +8736,7 @@ impl RuhiTextService_Impl {
                     i -= 1;
                 }
                 i
-            } else if cur > 0 && is_western_char(chars[cur - 1]) && !is_western_char(chars[cur]) {
+            } else if cur > 0 && is_western_char(chars[cur - 1]) && chars[cur].is_ascii_punctuation() {
                 cur - 1
             } else {
                 cur
@@ -12231,5 +12232,58 @@ mod tests {
         let (_ti3, tr3, cands_c4d) = svc.detect_up_arrow_target_and_cands("c4d", 3);
         assert_eq!(tr3, (0, 3));
         assert_eq!(cands_c4d.first().map(String::as_str), Some("Cinema 4D"));
+    }
+
+    #[test]
+    fn test_mixed_western_cjk_boundary_down_and_up_arrow_targets_cjk() {
+        let svc = make_p1_t4_test_svc("hsu");
+        svc.clear_all_pending();
+        for ch in "ruDraw".chars() {
+            svc.insert_pending_char(ch, None);
+        }
+        svc.insert_pending_char('很', Some("ㄏㄣˇ".to_string()));
+        svc.insert_pending_char('讚', Some("ㄗㄢˋ".to_string()));
+
+        // 1. 游標位於 'ruDraw' 與 '很' 之間（cur = 6）：按 ↓ 與 ↑ 均必須鎖定右側漢字 '很'，不得搶回 'ruDraw'
+        let (ti_down, tr_down, cands_down) = svc.detect_target_word_and_cands("ruDraw很讚", 6);
+        assert_eq!(ti_down, 6);
+        assert!(tr_down.0 >= 6, "↓ 範圍不應回捲至歐文單詞，實際：{:?}", tr_down);
+        assert!(
+            cands_down.iter().any(|c| c.contains('很') || c == "狠"),
+            "↓ 應回傳「很」或其同音候選，實際：{:?}",
+            &cands_down[..cands_down.len().min(6)]
+        );
+        assert!(
+            !cands_down.iter().any(|c| c.starts_with("ruDra")),
+            "游標在「很」前不應彈出 ruDraw 重音變體：{:?}",
+            cands_down
+        );
+
+        let (ti_up, tr_up, _cands_up) = svc.detect_up_arrow_target_and_cands("ruDraw很讚", 6);
+        assert_eq!(ti_up, 6);
+        assert!(tr_up.0 >= 6, "↑ 範圍不應回捲至歐文單詞，實際：{:?}", tr_up);
+
+        // 2. 游標尚在歐文單詞內部（cur = 5，'w' 前）：仍應針對 'ruDraw' 提供重音變體候選
+        let (_ti_in, tr_in, cands_in) = svc.detect_target_word_and_cands("ruDraw很讚", 5);
+        assert_eq!(tr_in, (0, 6));
+        assert!(
+            cands_in.iter().any(|c| c.starts_with("ruDra")),
+            "游標在歐文詞內應保留 ruDraw 重音變體候選：{:?}",
+            cands_in
+        );
+
+        // 3. 游標位於歐文單詞右緣與 ASCII 標點交界（"cafe, world", cur = 4）：仍向左鎖定 'cafe'
+        svc.clear_all_pending();
+        for ch in "cafe, world".chars() {
+            svc.insert_pending_char(ch, None);
+        }
+        let (ti_comma, tr_comma, cands_comma) = svc.detect_target_word_and_cands("cafe, world", 4);
+        assert_eq!(ti_comma, 0);
+        assert_eq!(tr_comma, (0, 4));
+        assert!(
+            cands_comma.iter().any(|c| c == "café"),
+            "cafe| 逗點交界處按 ↓ 應保留向左鎖定 café：{:?}",
+            cands_comma
+        );
     }
 }
