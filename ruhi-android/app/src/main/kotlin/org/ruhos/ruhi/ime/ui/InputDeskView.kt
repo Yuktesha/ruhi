@@ -643,6 +643,7 @@ class InputDeskView(
           snap?.keyboardMode == "english" -> "歐文就緒 · Caps Lock 切換中文"
           snap?.keyboardMode == "standard" -> "大千注音就緒 · Caps Lock 切換歐文"
           snap?.keyboardMode == "et26" -> "倚天26就緒 · Caps Lock 切換歐文"
+          snap?.keyboardMode == "pinyin" -> "漢語／通用拼音就緒 · Caps Lock 切換歐文"
           else -> "許氏就緒 · Caps Lock 切換歐文"
         }
     }

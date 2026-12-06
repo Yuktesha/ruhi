@@ -37,6 +37,7 @@ fn normalize_android_chinese_mode(raw: &str) -> String {
     match RuhiEngine::normalize_keyboard_mode(raw).as_str() {
         "standard" => "standard".to_string(),
         "et26" => "et26".to_string(),
+        "pinyin" => "pinyin".to_string(),
         _ => "hsu".to_string(),
     }
 }
@@ -351,7 +352,7 @@ impl RuhiSession {
                 engine.set_keyboard_mode("english");
                 engine.last_keyboard_mode = chinese_mode;
             } else {
-                let active_cn = if matches!(init_norm.as_str(), "standard" | "et26")
+                let active_cn = if matches!(init_norm.as_str(), "standard" | "et26" | "pinyin")
                     && chinese_mode == "hsu"
                 {
                     init_norm
@@ -578,6 +579,7 @@ impl RuhiSession {
         !self.engine.composed_sentence.is_empty()
             || self.engine.fsm.has_pending()
             || !self.engine.raw_ascii_buffer.is_empty()
+            || ruhi::pinyin::has_buffer(self.engine.symbol_tree_key())
             || self.engine.inline_longkan_active
             || self.engine.mode != EngineMode::Normal
             || self.engine.is_backslash_escape_pending()
@@ -597,7 +599,9 @@ impl RuhiSession {
             self.engine.fsm.commit_current('1');
             self.engine.update_sentence_composition();
         }
-        let segment = if !self.engine.composed_sentence.is_empty() {
+        let segment = if ruhi::pinyin::has_buffer(self.engine.symbol_tree_key()) {
+            ruhi::pinyin::active_commit_text(self.engine.symbol_tree_key())
+        } else if !self.engine.composed_sentence.is_empty() {
             self.engine.composed_sentence.clone()
         } else if !self.engine.raw_ascii_buffer.is_empty() {
             self.engine.raw_ascii_buffer.clone()
@@ -924,7 +928,7 @@ impl RuhiSession {
                 self.engine.set_keyboard_mode(&target);
             }
         } else if target == "english" {
-            let cn_partner = if matches!(cur_norm.as_str(), "hsu" | "standard" | "et26") {
+            let cn_partner = if matches!(cur_norm.as_str(), "hsu" | "standard" | "et26" | "pinyin") {
                 cur_norm.clone()
             } else {
                 normalize_android_chinese_mode(&self.engine.last_keyboard_mode)

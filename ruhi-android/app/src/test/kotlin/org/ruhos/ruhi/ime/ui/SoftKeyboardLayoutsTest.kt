@@ -97,6 +97,15 @@ class SoftKeyboardLayoutsTest {
     assertEquals("ㄔㄟ", et26Map["q"]?.subLabel)
     assertEquals("ㄐ", et26Map["g"]?.subLabel)
     assertEquals("ㄏㄦ", et26Map["h"]?.subLabel)
+
+    val pinyinGrid = SoftKeyboardLayouts.buildGrid("pinyin", "pinyin", false, SoftShiftState.OFF)
+    val pinyinMap = pinyinGrid.mainRows.take(3).flatten().associateBy { it.payload }
+    assertEquals("q", pinyinMap["q"]?.label)
+    assertEquals("'", pinyinMap["'"]?.payload)
+
+    val pinyinEnGrid =
+      SoftKeyboardLayouts.buildGrid("english", "pinyin", false, SoftShiftState.OFF)
+    assertTrue(pinyinEnGrid.mainRows[3].any { it.action == SoftKeyActionKind.TOGGLE_MODE && it.label == "拼" })
   }
 
   @Test

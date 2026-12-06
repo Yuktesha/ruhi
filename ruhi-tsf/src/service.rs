@@ -3706,10 +3706,11 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                 }
             }
             if vk == VK_SPACE.0 as u32 && has_buffer {
-                let (is_jp_mode, has_jp_buf, is_kr_mode, has_kr_buf, has_fc_buf, has_lk_buf, has_pending_fsm, is_latin, has_shape_buf, passthrough_to_engine) = {
+                let (is_jp_mode, has_jp_buf, is_kr_mode, has_kr_buf, is_py_mode, has_py_buf, has_fc_buf, has_lk_buf, has_pending_fsm, is_latin, has_shape_buf, passthrough_to_engine) = {
                     let engine = self.engine.lock().unwrap();
                     let jp_buf = engine.japanese.has_buffer();
                     let kr_buf = engine.korean.has_buffer();
+                    let py_buf = ruhi::pinyin::has_buffer(engine.symbol_tree_key());
                     let fc_buf = engine.four_corner.has_buffer();
                     let lk_buf = engine.longkan.has_buffer();
                     let passthrough = engine.inline_longkan_active
@@ -3726,11 +3727,16 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                         jp_buf,
                         matches!(engine.keyboard_mode.as_str(), "korean" | "ko" | "hangul" | "romaja"),
                         kr_buf,
+                        matches!(
+                            engine.keyboard_mode.as_str(),
+                            "pinyin" | "py" | "hanyu" | "tongyong" | "hanyupinyin" | "tongyongpinyin"
+                        ),
+                        py_buf,
                         fc_buf,
                         lk_buf,
                         engine.fsm.has_pending(),
                         engine.is_latin_mode,
-                        engine.cangjie.has_buffer() || engine.array30.has_buffer() || fc_buf || lk_buf || jp_buf || kr_buf,
+                        engine.cangjie.has_buffer() || engine.array30.has_buffer() || fc_buf || lk_buf || jp_buf || kr_buf || py_buf,
                         passthrough,
                     )
                 };
@@ -3785,6 +3791,11 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                         } else {
                             self.insert_pending_char(' ', None);
                         }
+                        self.sync_input_display(ctx)?;
+                        return Ok(BOOL::from(true));
+                    }
+                    if is_py_mode && has_py_buf {
+                        self.consolidate_engine_to_pending();
                         self.sync_input_display(ctx)?;
                         return Ok(BOOL::from(true));
                     }
@@ -3940,6 +3951,12 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                                 | "daikien"
                                 | "et26"
                                 | "eten26"
+                                | "pinyin"
+                                | "py"
+                                | "hanyu"
+                                | "tongyong"
+                                | "hanyupinyin"
+                                | "tongyongpinyin"
                         );
                     let raw_sub = eng.longkan.has_buffer()
                         || (eng.inline_longkan_active
@@ -4964,6 +4981,13 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                             let _ = engine.process_key('\x08');
                         }
                         true
+                    } else if ruhi::pinyin::has_buffer(engine.symbol_tree_key()) {
+                        if is_ctrl || is_shift {
+                            engine.reset_buffer();
+                        } else {
+                            let _ = engine.process_key('\x08');
+                        }
+                        true
                     } else if engine.cangjie.has_buffer() {
                         if is_ctrl || is_shift {
                             let _ = engine.cangjie.process_key_str("Shift+BackSpace");
@@ -5126,6 +5150,7 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                         || engine.longkan.has_buffer()
                         || engine.japanese.has_buffer()
                         || engine.korean.has_buffer()
+                        || ruhi::pinyin::has_buffer(engine.symbol_tree_key())
                         || engine.inline_longkan_active
                         || engine.is_backslash_escape_pending()
                         || matches!(
@@ -5225,6 +5250,11 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                     let is_jp_romaji_key = is_jp && matches!(ch, '-' | '\'');
                     let is_kr = matches!(engine.keyboard_mode.as_str(), "korean" | "ko" | "hangul" | "romaja");
                     let is_kr_romaja_key = is_kr && engine.korean.has_buffer() && ch == '-';
+                    let is_py = matches!(
+                        engine.keyboard_mode.as_str(),
+                        "pinyin" | "py" | "hanyu" | "tongyong" | "hanyupinyin" | "tongyongpinyin"
+                    );
+                    let is_py_key = is_py && ch == '\'';
                     let is_cj = matches!(engine.keyboard_mode.as_str(), "cangjie" | "cj");
                     let is_cj_key = is_cj
                         && engine.cangjie.has_buffer()
@@ -5273,6 +5303,7 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                         && !is_inline_digit_op
                         && !is_jp_romaji_key
                         && !is_kr_romaja_key
+                        && !is_py_key
                         && ch != '\\'
                         && !bs_pending
                         && !matches!(engine.mode, ruhi::engine::EngineMode::QuickNum | ruhi::engine::EngineMode::TemplateSelect | ruhi::engine::EngineMode::LexiconSwitch)
@@ -5291,6 +5322,7 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                         && !engine.array30.has_buffer()
                         && !engine.four_corner.has_buffer()
                         && !engine.longkan.has_buffer()
+                        && !ruhi::pinyin::has_buffer(engine.symbol_tree_key())
                         && !engine.japanese.has_buffer()
                         && engine.fsm.has_pending();
                     let digit_consolidate = ch.is_ascii_digit()
@@ -5301,6 +5333,7 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                         && !engine.array30.has_buffer()
                         && !engine.four_corner.has_buffer()
                         && !engine.longkan.has_buffer()
+                        && !ruhi::pinyin::has_buffer(engine.symbol_tree_key())
                         && !matches!(engine.mode, ruhi::engine::EngineMode::QuickNum | ruhi::engine::EngineMode::TemplateSelect | ruhi::engine::EngineMode::LexiconSwitch)
                         && (!engine.fsm.syllables.is_empty() || engine.fsm.has_pending() || engine.japanese.has_buffer() || engine.korean.has_buffer());
                     if (punct_consolidate || digit_consolidate) && engine.fsm.has_pending() {
@@ -5595,6 +5628,7 @@ impl RuhiTextService_Impl {
             || engine.longkan.has_buffer()
             || engine.japanese.has_buffer()
             || engine.korean.has_buffer()
+            || ruhi::pinyin::has_buffer(engine.symbol_tree_key())
             || engine.inline_longkan_active
             || engine.is_backslash_escape_pending()
             || matches!(
@@ -7193,16 +7227,19 @@ impl RuhiTextService_Impl {
         let engine = self.engine.lock().unwrap();
         let saved_fused = engine.get_last_fused_longkan();
         let is_kr_chunk = engine.korean.has_buffer();
+        let is_py_chunk = ruhi::pinyin::has_buffer(engine.symbol_tree_key());
         let is_fc_chunk = engine.four_corner.has_buffer();
         let is_lk_chunk = engine.longkan.has_buffer();
         let has_bs_pending = !engine.is_english_keyboard_mode()
             && !engine.is_latin_mode
             && engine.is_backslash_escape_pending();
-        let has_composed = !engine.composed_sentence.is_empty() || is_kr_chunk || is_fc_chunk || is_lk_chunk;
+        let has_composed = !engine.composed_sentence.is_empty() || is_kr_chunk || is_py_chunk || is_fc_chunk || is_lk_chunk;
         let has_pending = engine.fsm.has_pending();
         if has_composed || has_pending || has_bs_pending {
             let composed_for_ctx = if is_kr_chunk {
                 engine.korean.finalized_commit_text()
+            } else if is_py_chunk {
+                ruhi::pinyin::active_commit_text(engine.symbol_tree_key())
             } else if is_fc_chunk {
                 if (engine.four_corner.buffer == "-" || engine.four_corner.buffer == ".")
                     && !engine.four_corner.is_selecting_candidate
@@ -7238,6 +7275,8 @@ impl RuhiTextService_Impl {
             let is_jp_chunk = !engine.japanese.raw_romaji.is_empty();
             let raw_ascii = if is_kr_chunk {
                 engine.korean.raw_romaja.clone()
+            } else if is_py_chunk {
+                ruhi::pinyin::make_preedit(engine.symbol_tree_key())
             } else if is_jp_chunk {
                 engine.japanese.raw_romaji.clone()
             } else if !engine.cangjie.buffer.is_empty() {
@@ -7261,7 +7300,7 @@ impl RuhiTextService_Impl {
             let mut eng_segs: Vec<(usize, usize, String, String)> = engine.segments.iter()
                 .map(|n| (n.start_idx, n.end_idx, n.word.clone(), n.bopomofo.clone()))
                 .collect();
-            if (is_jp_chunk || is_kr_chunk || (is_fc_chunk && eng_count > 1)) && eng_segs.is_empty() && eng_count > 0 {
+            if (is_jp_chunk || is_kr_chunk || is_py_chunk || (is_fc_chunk && eng_count > 1)) && eng_segs.is_empty() && eng_count > 0 {
                 eng_segs.push((0, eng_count, composed_for_ctx.clone(), raw_ascii.clone()));
             }
             if has_pending {
@@ -9881,6 +9920,7 @@ impl RuhiTextService_Impl {
                 || engine.longkan.has_buffer()
                 || engine.japanese.has_buffer()
                 || engine.korean.has_buffer()
+                || ruhi::pinyin::has_buffer(engine.symbol_tree_key())
                 || engine.inline_longkan_active
                 || matches!(
                     engine.mode,
@@ -11346,6 +11386,7 @@ mod tests {
             "hsu",
             "standard",
             "et26",
+            "pinyin",
             "cangjie",
             "array30",
             "four_corner",

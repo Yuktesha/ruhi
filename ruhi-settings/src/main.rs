@@ -1862,6 +1862,15 @@ impl RuhiStudioApp {
                 "經典倚天 26 鍵英文字母鍵位映射，將聲母與韻母收斂於三排字母區，減輕小指與數字列負擔。",
             );
 
+            ui.add_space(8.0);
+            self.render_spectrum_method_node(
+                ui,
+                Some("pinyin"),
+                "漢語／通用拼音（Hanyu / Tongyong Pinyin · 拼）",
+                "CJK ▸ C ▸ 雙拼無縫相容",
+                "原生相容漢語拼音與通用拼音雙軌混打（如 zhongwen／jhongwun、si／ci 語境消歧），免切換直接共用如喜 Viterbi／C6 語意構式引擎，並支援隔音符 (') 與選填聲調濾波。",
+            );
+
             ui.add_space(10.0);
             egui::CollapsingHeader::new(
                 egui::RichText::new("🔌 漢語音韻分支預留槽位（歐亞全譜系樹・實作後直接掛載）")
@@ -1871,14 +1880,6 @@ impl RuhiStudioApp {
             .default_open(true)
             .show(ui, |ui| {
                 ui.add_space(4.0);
-                self.render_spectrum_method_node(
-                    ui,
-                    None,
-                    "漢語拼音／通用拼音音韻轉寫 (Mandarin Pinyin / Tongyong Pinyin)",
-                    "CJK ▸ C ▸ 羅馬拼音預留槽",
-                    "預留拉丁字母音節解析器 (Syllable Transducer) 與雙拼方案介面，底層直接共用如喜漢語語法構式引擎。",
-                );
-                ui.add_space(6.0);
                 self.render_spectrum_method_node(
                     ui,
                     None,
@@ -2150,7 +2151,7 @@ impl RuhiStudioApp {
             // I. 東亞漢字文化圈 (CJK Sphere)
             egui::CollapsingHeader::new(
                 egui::RichText::new(
-                    "🌏 I. 東亞漢字文化圈 (CJK Sphere — Sinitic, Japonic & Koreanic) ［9 項已掛載］",
+                    "🌏 I. 東亞漢字文化圈 (CJK Sphere — Sinitic, Japonic & Koreanic) ［10 項已掛載］",
                 )
                 .size(14.0 * scale)
                 .strong(),
@@ -2172,7 +2173,7 @@ impl RuhiStudioApp {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
                                 egui::RichText::new(
-                                    "🇹🇼 漢語支 (C — Sinitic)：已掛載 7 種輸入法（音韻注音系 3 種 ＋ 形音／字形數位系 4 種）",
+                                    "🇹🇼 漢語支 (C — Sinitic)：已掛載 8 種輸入法（音韻注音／拼音系 4 種 ＋ 形音／字形數位系 4 種）",
                                 )
                                 .size(13.0 * scale)
                                 .strong(),
@@ -4734,7 +4735,7 @@ impl RuhiStudioApp {
             ui.label(
                 egui::RichText::new(format!(
                     "核心版本：RuhI v{} (100% Pure Rust — ruhi-core + ruhi-tsf + ruhi-settings + atg_lib)",
-                    "0.9.9.12.3"
+                    "0.9.9.12.6"
                 ))
                 .strong(),
             );

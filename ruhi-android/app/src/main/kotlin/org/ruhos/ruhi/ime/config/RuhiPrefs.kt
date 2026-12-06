@@ -133,7 +133,8 @@ object RuhiPrefs {
     when (raw) {
       "hsu",
       "standard",
-      "et26" -> raw
+      "et26",
+      "pinyin" -> raw
       else -> fallback
     }
 
@@ -151,7 +152,8 @@ object RuhiPrefs {
       "english",
       "hsu",
       "standard",
-      "et26" -> raw
+      "et26",
+      "pinyin" -> raw
       else -> "hsu"
     }
 

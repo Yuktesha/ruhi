@@ -171,7 +171,7 @@ private func runSessionBridgeEndToEndTests() {
     cfg.backtick_inline_mode = "aux_ime"
     cfg.enable_neural_reranker = false
     cfg.enabled_keyboard_modes = [
-        "hsu", "standard", "et26", "longkan", "four_corner",
+        "hsu", "standard", "et26", "pinyin", "longkan", "four_corner",
         "cangjie", "array30", "japanese", "korean", "english",
     ]
 

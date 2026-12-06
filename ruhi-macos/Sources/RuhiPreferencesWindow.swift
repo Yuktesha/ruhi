@@ -16,6 +16,7 @@ private let ruhiAllModeOptions: [RuhiModeOption] = [
     RuhiModeOption(id: "hsu", label: "許氏雙拼 (許)"),
     RuhiModeOption(id: "standard", label: "標準大千 (注)"),
     RuhiModeOption(id: "et26", label: "倚天26鍵 (倚)"),
+    RuhiModeOption(id: "pinyin", label: "漢語／通用拼音 (拼)"),
     RuhiModeOption(id: "longkan", label: "龍龕形音 (龍)"),
     RuhiModeOption(id: "four_corner", label: "四角號碼 (四)"),
     RuhiModeOption(id: "cangjie", label: "倉頡拆碼 (倉)"),
@@ -52,6 +53,7 @@ public struct RuhiPreferencesView: View {
                         Text("許氏雙拼 (hsu)").tag("hsu")
                         Text("標準大千 (standard)").tag("standard")
                         Text("倚天26鍵 (et26)").tag("et26")
+                        Text("漢語／通用拼音 (pinyin)").tag("pinyin")
                     }
 
                     Picker("預設起始模式", selection: $config.initial_keyboard_mode) {

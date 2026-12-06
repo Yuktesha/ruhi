@@ -1,5 +1,21 @@
 # 如喜（RuhI）通用智慧型輸入法 — 改版說明 (Changelog)
 
+## v0.9.9.12.6 (2026-12-06) — 第十一種輸入模式「漢語／通用拼音」免切換雙軌混打暨全端整合
+
+### 🔤 全新第十一種輸入模式：`[拼] 漢語／通用拼音`（免切換雙軌相容）
+- **核心拼音模組與動態規劃音節切分（[`ruhi-core/src/pinyin/`](ruhi-core/src/pinyin/mod.rs)、[`lattice.rs`](ruhi-core/src/router/lattice.rs)）**：
+  - 建立涵蓋 416+ 漢語音節之漢語拼音與通用拼音對照表（[`table.rs`](ruhi-core/src/pinyin/table.rs)），完整支援兩者混打（如 `zhongwen`／`jhongwun` 同句混打、`jyu/cyu/syu`、`nyu/lyu`、`-iou/-uei/-uen` 與無聲母/零聲母音節），其中僅 `si`（`ㄙ`/`ㄒㄧ`）與 `ci`（`ㄘ`/`ㄑㄧ`）兩組音節跨軌重疊，於 [`LatticeDAG::build_dag_from_pinyin_slots`](ruhi-core/src/router/lattice.rs) 自動以多基底槽位送入 `ViterbiRouter` 與 `TransitionEngine` 依前後語境消歧（如 `sihuan` ➔ `喜歡`、`sikao` ➔ `思考`、`cishi` 同時提供 `辭世`/`其實` 並支援階段選字記憶置頂）。
+  - [`segmenter.rs`](ruhi-core/src/pinyin/segmenter.rs) 支援連續無間隔拼音 DP 切分（最少音節數＋平方長度優先）、未決前綴保留（`pending_tail`）、隔音符 `'`（如 `xi'an`）、選填顯式聲調濾波（`'1..=5` 如 `si'4`）及 `ü`／`u:` 正規化。
+  - 透過 `OnceLock<Mutex<HashMap<usize, ...>>>` 旁表索引 `engine.symbol_tree_key()` 管理執行期緩衝與階段記憶，**零 `RuhiEngine`／`TransitionEngine`／`RuhiTextService` COM ABI 結構變動**（並於 `reset_buffer()` 與 `ruhi_engine_destroy()` 自動釋放清理）。
+- **全端與跨平台整合（Windows TSF／`ruhi-session`／`ruhi-settings`／Linux／macOS／Android／文件）**：
+  - 註冊為 [`ALL_MODES`](ruhi-core/src/engine.rs) 第 11 種正式模式（ID `"pinyin"`，徽章 `"拼"`，名稱 `"漢語／通用拼音"`，置於 `"et26"` 與 `"japanese"` 之間，預設 `1..=9` 選字鍵），同步更新 Windows TSF 右鍵選單（命令 ID `2015`）與組字／標點／退格／Blank 結算管線（[`service.rs`](ruhi-tsf/src/service.rs)、[`candidate_window.rs`](ruhi-tsf/src/candidate_window.rs)）。
+  - 於偏好設定中心 [`ruhi-settings`](ruhi-settings/src/main.rs) 將「漢語／通用拼音」自歐亞譜系樹預留槽位正式掛載為可用模式，並於 [`ruhi-session`](ruhi-session/src/session.rs)、[`ruhi-linux`](ruhi-linux/src/ruhi_fcitx5.cpp)、[`ruhi-macos`](ruhi-macos/Sources/RuhiInputController.swift) 與 [`ruhi-android`](ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/ui/SoftKeyboardLayouts.kt) 補齊設定選項與 QWERTY 軟鍵盤格局。
+- **版本號對齊 `v0.9.9.12.6` 暨全套品質閘門通過（429 passed; 0 failed）**：
+  - Crates／CMake 維持 `0.9.9`，顯示與各平台封裝版號統一升版為 **`0.9.9.12.6`**（Windows Setup / `about_dialog` / `ruhi-settings` / macOS `Info.plist` / Linux `PKGBUILD` / Android `versionCode = 14`, `versionName = "0.9.9.12.6"`）。
+  - 全套驗證：`lint_scoring_rules.py --full` **`0` 違規**（`70,257` 行）、`ruhi-core --release --lib` **`341 passed; 0 failed; 9 ignored`**（含 `test_array_collision_audit_and_auto_handover_delivery_261019` 與拼音雙軌專項測試）、`ruhi-tsf --lib` **`41 passed; 0 failed`**（`--release` **`0` 警告**）、`ruhi-session` **`25 passed; 0 failed`**、`ruhi-settings` **`22 passed; 0 failed`**、`ruhi-android-jni` `cargo check` **`0` 錯誤**、`ruhi_eval --set dev --gate` **`PASS`**（離線 CER `3.09%` / `1,387` 字錯 / 整句 `76.46%`，無任何迴歸）。
+
+---
+
 ## v0.9.9.12.3 (2026-12-03) — Windows 正式安裝版先行發布：BOM 雙層防護、安裝目錄腳本相容、韓文兩式 Shift 修補與零編譯警告封裝
 
 ### 🛡️ 全新安裝設定檔 UTF-8 BOM 根治與雙層防護

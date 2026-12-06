@@ -271,6 +271,7 @@ object SoftKeyboardLayouts {
     when (activeChineseMode) {
       "standard" -> "注"
       "et26" -> "倚"
+      "pinyin" -> "拼"
       else -> "許"
     }
 
@@ -558,6 +559,34 @@ object SoftKeyboardLayouts {
       label = ch,
       payload = ch,
       action = SoftKeyActionKind.ENGINE_KEY,
+    )
+  }
+
+  private fun buildPinyinGrid(activePanel: SoftPanelMode = SoftPanelMode.ALPHA): SoftKeyboardGrid {
+    val row1 = listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p").map {
+      englishLetterKey(it, false)
+    }
+    val row2 = listOf("a", "s", "d", "f", "g", "h", "j", "k", "l").map {
+      englishLetterKey(it, false)
+    }
+    val row3 =
+      buildList {
+        listOf("z", "x", "c", "v", "b", "n", "m").forEach { add(englishLetterKey(it, false)) }
+        add(englishLetterKey("'", false))
+        add(
+          SoftKeySpec(
+            label = "⌫",
+            action = SoftKeyActionKind.BACKSPACE,
+            weight = 1.5f,
+            isFunction = true,
+            isRepeatable = true,
+          )
+        )
+      }
+    return SoftKeyboardGrid(
+      utilityRow = utilityRow(activePanel),
+      mainRows = listOf(row1, row2, row3, chineseBottomActionRow()),
+      isFourAlphaRows = false,
     )
   }
 
@@ -966,6 +995,7 @@ object SoftKeyboardLayouts {
         when (layoutId) {
           "standard" -> buildStandardGrid(effectivePanel)
           "et26" -> buildEt26Grid(effectivePanel)
+          "pinyin" -> buildPinyinGrid(effectivePanel)
           "english" -> buildEnglishGrid(activeChineseMode, shiftState, effectivePanel)
           else -> buildHsuGrid(effectivePanel)
         }

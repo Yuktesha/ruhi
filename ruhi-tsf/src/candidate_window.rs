@@ -184,6 +184,7 @@ pub fn resolve_mru_toggle_target(
             "longkan".to_string(),
             "standard".to_string(),
             "et26".to_string(),
+            "pinyin".to_string(),
             "english".to_string(),
         ]
     } else {
@@ -233,6 +234,7 @@ pub fn mode_code_from_menu_cmd_id(cmd: u32) -> Option<&'static str> {
         2009 => Some("korean"),
         2010 => Some("four_corner"),
         2013 => Some("longkan"),
+        2015 => Some("pinyin"),
         _ => None,
     }
 }
@@ -283,7 +285,7 @@ pub fn get_mode_badge_and_name_i18n(kb_mode: &str, is_caps: bool, ui_lang: &str)
                 "longkan" | "lk" => ("LK", "Longkan Morpho-Phonetic 4-Code"),
                 "et26" | "eten26" => ("ET", "Eten 26 Bopomofo"),
                 "et41" => ("41", "Eten 41 Bopomofo"),
-                "pinyin" => ("PY", "Hanyu Pinyin"),
+                "pinyin" | "py" | "hanyu" | "tongyong" | "hanyupinyin" | "tongyongpinyin" => ("PY", "Hanyu / Tongyong Pinyin"),
                 _ => ("ZH", "Chinese Input"),
             }
         }
@@ -303,7 +305,7 @@ pub fn get_mode_badge_and_name_i18n(kb_mode: &str, is_caps: bool, ui_lang: &str)
                 "longkan" | "lk" => ("龍", "龍龕形音 4 碼"),
                 "et26" | "eten26" => ("倚", "倚天 26 鍵"),
                 "et41" => ("41", "倚天 41 鍵"),
-                "pinyin" => ("拼", "ピンイン"),
+                "pinyin" | "py" | "hanyu" | "tongyong" | "hanyupinyin" | "tongyongpinyin" => ("拼", "漢語／通用ピンイン"),
                 _ => ("中", "中国語入力"),
             }
         }
@@ -323,7 +325,7 @@ pub fn get_mode_badge_and_name_i18n(kb_mode: &str, is_caps: bool, ui_lang: &str)
                 "longkan" | "lk" => ("龍", "용감형음 4마"),
                 "et26" | "eten26" => ("倚", "이천 26키"),
                 "et41" => ("41", "이천 41키"),
-                "pinyin" => ("拼", "한어병음"),
+                "pinyin" | "py" | "hanyu" | "tongyong" | "hanyupinyin" | "tongyongpinyin" => ("拼", "한어/통용 병음"),
                 _ => ("中", "중국어 입력"),
             }
         }
@@ -343,7 +345,7 @@ pub fn get_mode_badge_and_name_i18n(kb_mode: &str, is_caps: bool, ui_lang: &str)
                 "longkan" | "lk" => ("龍", "龍龕形音輸入法 (4碼)"),
                 "et26" | "eten26" => ("倚", "倚天 26 鍵注音"),
                 "et41" => ("41", "倚天 41 鍵注音"),
-                "pinyin" => ("拼", "漢語拼音"),
+                "pinyin" | "py" | "hanyu" | "tongyong" | "hanyupinyin" | "tongyongpinyin" => ("拼", "漢語／通用拼音"),
                 _ => ("中", "中文輸入"),
             }
         }
@@ -362,6 +364,7 @@ pub fn get_mode_menu_items_i18n(ui_lang: &str) -> &'static [(u32, &'static str, 
             (2013, "longkan", "Longkan Morpho-Phonetic 4-Code (LK)\tCtrl/Shift + CapsLock"),
             (2002, "standard", "Standard Bopomofo (BPM)\tCtrl/Shift + CapsLock"),
             (2003, "et26", "Eten 26 Bopomofo (ET)\tCtrl/Shift + CapsLock"),
+            (2015, "pinyin", "Hanyu / Tongyong Pinyin (PY)\tCtrl/Shift + CapsLock"),
         ],
         "ja-JP" => &[
             (2001, "hsu", "許氏双拼注音 (許)\tCtrl/Shift + CapsLock"),
@@ -373,6 +376,7 @@ pub fn get_mode_menu_items_i18n(ui_lang: &str) -> &'static [(u32, &'static str, 
             (2013, "longkan", "龍龕形音 4 碼入力 (龍)\tCtrl/Shift + CapsLock"),
             (2002, "standard", "標準大千注音 (注)\tCtrl/Shift + CapsLock"),
             (2003, "et26", "倚天 26 鍵注音 (倚)\tCtrl/Shift + CapsLock"),
+            (2015, "pinyin", "漢語／通用ピンイン (拼)\tCtrl/Shift + CapsLock"),
         ],
         "ko-KR" => &[
             (2001, "hsu", "허씨 쌍핀 주음 (許)\tCtrl/Shift + CapsLock"),
@@ -384,6 +388,7 @@ pub fn get_mode_menu_items_i18n(ui_lang: &str) -> &'static [(u32, &'static str, 
             (2013, "longkan", "용감형음 4마 입력기 (龍)\tCtrl/Shift + CapsLock"),
             (2002, "standard", "표준 주음 (注)\tCtrl/Shift + CapsLock"),
             (2003, "et26", "이천 26키 주음 (倚)\tCtrl/Shift + CapsLock"),
+            (2015, "pinyin", "한어/통용 병음 (拼)\tCtrl/Shift + CapsLock"),
         ],
         _ => &[
             (2001, "hsu", "許氏雙拼注音 (許)\tCtrl/Shift + CapsLock"),
@@ -395,6 +400,7 @@ pub fn get_mode_menu_items_i18n(ui_lang: &str) -> &'static [(u32, &'static str, 
             (2013, "longkan", "龍龕形音 4 碼輸入法 (龍)\tCtrl/Shift + CapsLock"),
             (2002, "standard", "標準大千注音 (注)\tCtrl/Shift + CapsLock"),
             (2003, "et26", "倚天 26 鍵注音 (倚)\tCtrl/Shift + CapsLock"),
+            (2015, "pinyin", "漢語／通用拼音 (拼)\tCtrl/Shift + CapsLock"),
         ],
     }
 }

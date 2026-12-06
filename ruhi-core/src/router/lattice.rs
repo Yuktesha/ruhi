@@ -5,6 +5,13 @@ use std::collections::HashMap;
 use crate::fsm::HsuSyllable;
 use crate::lexicon::LexiconManager;
 
+/// 漢語／通用雙拼兼容槽位（支援單讀音或 `si`/`ci` 雙讀音同時進入詞格消歧）
+#[derive(Debug, Clone)]
+pub struct PinyinSlot {
+    pub bases: Vec<String>,
+    pub explicit_tone: Option<char>,
+}
+
 #[derive(Debug, Clone)]
 pub struct LatticeNode {
     pub start_idx: usize,
@@ -178,6 +185,115 @@ impl<'a> LatticeDAG<'a> {
                 let single_syl = &syllables[i];
                 let display = single_syl.bopomofo_display();
                 dag.get_mut(&i).unwrap().push(LatticeNode::new(i, i + 1, &display, 1, &display));
+            }
+        }
+
+        dag
+    }
+
+    /// 針對漢語／通用雙拼相容槽位建構詞網格圖（無聲調比對，支援 `si`/`ci` 多讀音笛卡兒積與顯式聲調濾波）
+    pub fn build_dag_from_pinyin_slots(&self, slots: &[PinyinSlot]) -> HashMap<usize, Vec<LatticeNode>> {
+        let n = slots.len();
+        let mut dag: HashMap<usize, Vec<LatticeNode>> = HashMap::new();
+        for i in 0..n {
+            dag.insert(i, Vec::new());
+        }
+        if n == 0 {
+            return dag;
+        }
+
+        let max_word_len = std::cmp::min(10, n);
+        for i in 0..n {
+            let mut seen_at_i: HashMap<(usize, String), usize> = HashMap::new();
+
+            for length in 1..=std::cmp::min(max_word_len, n - i) {
+                let j = i + length;
+                let sub_slots = &slots[i..j];
+
+                // 展開 sub_slots[..].bases 笛卡兒積（上限 16 組合）
+                let mut combos: Vec<Vec<&str>> = vec![Vec::with_capacity(length)];
+                for slot in sub_slots {
+                    if slot.bases.is_empty() {
+                        combos.clear();
+                        break;
+                    }
+                    let mut next_combos = Vec::with_capacity(combos.len() * slot.bases.len().min(4));
+                    for prefix in &combos {
+                        for b in &slot.bases {
+                            if next_combos.len() >= 16 {
+                                break;
+                            }
+                            let mut c = prefix.clone();
+                            c.push(b.as_str());
+                            next_combos.push(c);
+                        }
+                        if next_combos.len() >= 16 {
+                            break;
+                        }
+                    }
+                    combos = next_combos;
+                }
+
+                let has_explicit_tone = sub_slots.iter().any(|s| s.explicit_tone.is_some());
+                let bucket = dag.get_mut(&i).unwrap();
+
+                for combo in combos {
+                    let notone_bpm = combo.join(" ");
+                    self.lexicon.for_each_bopomofo_match(&notone_bpm, false, |entry| {
+                        if n >= 3
+                            && length == 2
+                            && (entry.weight < 90 || entry.category == "moe_unattested2")
+                            && !super::morpheme_ontology::MorphemeOntology::global().has_class(
+                                entry.word,
+                                super::morpheme_ontology::MorphemeClass::ModernLowWeightCompound2,
+                            )
+                        {
+                            return;
+                        }
+                        if has_explicit_tone {
+                            let mut entry_syls = entry.bopomofo.split_whitespace();
+                            for slot in sub_slots {
+                                let Some(syl_str) = entry_syls.next() else {
+                                    return;
+                                };
+                                if let Some(exp_t) = slot.explicit_tone {
+                                    let matched_tone = HsuSyllable::from_bopomofo_display(syl_str)
+                                        .map(|hs| hs.tone == exp_t)
+                                        .unwrap_or(false);
+                                    if !matched_tone {
+                                        return;
+                                    }
+                                }
+                            }
+                            if entry_syls.next().is_some() {
+                                return;
+                            }
+                        }
+
+                        let key = (j, entry.word.to_string());
+                        if let Some(&pos) = seen_at_i.get(&key) {
+                            if entry.weight > bucket[pos].weight {
+                                bucket[pos].weight = entry.weight;
+                                bucket[pos].bopomofo = entry.bopomofo.to_string();
+                            }
+                        } else {
+                            let pos = bucket.len();
+                            seen_at_i.insert(key, pos);
+                            bucket.push(LatticeNode::new(i, j, entry.word, entry.weight, entry.bopomofo));
+                        }
+                    });
+                }
+            }
+
+            if dag.get(&i).unwrap().is_empty() {
+                let fallback = slots[i]
+                    .bases
+                    .first()
+                    .map(|s| s.as_str())
+                    .unwrap_or("˙");
+                dag.get_mut(&i)
+                    .unwrap()
+                    .push(LatticeNode::new(i, i + 1, fallback, 1, fallback));
             }
         }
 

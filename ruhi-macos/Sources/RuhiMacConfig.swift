@@ -100,6 +100,7 @@ public struct RuhiMacConfig: Codable, Equatable, Sendable {
         "hsu",
         "standard",
         "et26",
+        "pinyin",
         "longkan",
         "four_corner",
         "cangjie",

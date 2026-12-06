@@ -9,6 +9,7 @@ public final class RuhiInputController: IMKInputController {
         ("hsu", "許氏雙拼 (許)"),
         ("standard", "標準大千 (注)"),
         ("et26", "倚天26鍵 (倚)"),
+        ("pinyin", "漢語／通用拼音 (拼)"),
         ("longkan", "龍龕形音 (龍)"),
         ("four_corner", "四角號碼 (四)"),
         ("cangjie", "倉頡拆碼 (倉)"),
@@ -26,7 +27,7 @@ public final class RuhiInputController: IMKInputController {
     private var lastCapsLockState: Bool?
     private var lastModifierCycleTime: TimeInterval = 0
     private var configObserver: NSObjectProtocol?
-    private let appDisplayVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.9.7.11.29"
+    private let appDisplayVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.9.9.12.6"
 
     public override init!(server: IMKServer!, delegate: Any!, client inputClient: Any!) {
         super.init(server: server, delegate: delegate, client: inputClient)

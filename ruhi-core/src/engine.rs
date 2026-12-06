@@ -62,6 +62,19 @@ pub const ALL_MODES: &[ModeDescriptor] = &[
         aliases: &["et26", "eten26"],
     },
     ModeDescriptor {
+        id: "pinyin",
+        display_name: "漢語／通用拼音",
+        short_badge: "拼",
+        aliases: &[
+            "pinyin",
+            "py",
+            "hanyu",
+            "tongyong",
+            "hanyupinyin",
+            "tongyongpinyin",
+        ],
+    },
+    ModeDescriptor {
         id: "japanese",
         display_name: "日文漢字",
         short_badge: "日",
@@ -688,7 +701,7 @@ impl RuhiEngine {
     fn ensure_active_mode_table_loaded(&mut self) {
         if !matches!(
             self.keyboard_mode.as_str(),
-            "hsu" | "standard" | "et26" | "english" | "longkan"
+            "hsu" | "standard" | "et26" | "pinyin" | "english" | "longkan"
         ) {
             let mode = self.keyboard_mode.clone();
             self.ensure_mode_table_loaded(&mode);
@@ -757,6 +770,7 @@ impl RuhiEngine {
         self.japanese.reset();
         self.korean.reset();
         self.western.reset();
+        crate::pinyin::reset_state(self.symbol_tree_key());
         crate::symbol_tree::clear_active_session(self.symbol_tree_key());
         crate::extensions::reset_active_sessions(self.symbol_tree_key());
         self.mode = EngineMode::Normal;
@@ -1681,7 +1695,7 @@ impl RuhiEngine {
                     }
                 }
             }
-            "hsu" | "standard" | "et26" => {
+            "hsu" | "standard" | "et26" | "pinyin" => {
                 let mut bpms = Vec::new();
                 self.lexicon.for_each_word_match(&ch_str, |entry| {
                     let norm_b = crate::lexicon::LexiconEntry::normalize_bpm(entry.bopomofo);
@@ -2400,7 +2414,7 @@ impl RuhiEngine {
     }
 
     #[inline]
-    fn symbol_tree_key(&self) -> usize {
+    pub fn symbol_tree_key(&self) -> usize {
         (self as *const Self) as usize
     }
 
@@ -2578,6 +2592,9 @@ impl RuhiEngine {
             "four_corner" | "4corner" | "fc" => self.four_corner.has_buffer(),
             "japanese" | "jp" | "romaji" => self.japanese.has_buffer(),
             "korean" | "ko" | "hangul" | "romaja" => self.korean.has_buffer(),
+            "pinyin" | "py" | "hanyu" | "tongyong" | "hanyupinyin" | "tongyongpinyin" => {
+                crate::pinyin::has_buffer(self.symbol_tree_key())
+            }
             "hsu" | "standard" | "daikien" | "et26" | "eten26" => {
                 self.inline_bpmf_fsm.has_pending() || !self.inline_bpmf_fsm.syllables.is_empty()
             }
@@ -2595,6 +2612,7 @@ impl RuhiEngine {
         self.four_corner.reset();
         self.japanese.reset();
         self.korean.reset();
+        crate::pinyin::reset_state(self.symbol_tree_key());
         self.inline_bpmf_fsm.reset();
     }
 
@@ -2630,7 +2648,7 @@ impl RuhiEngine {
         // "auto" or empty
         if kb == "hsu" || kb == "et26" {
             "asdf"
-        } else if kb == "standard" {
+        } else if kb == "standard" || kb == "pinyin" {
             "1234"
         } else {
             let has_standard = self.enabled_keyboard_modes.iter().any(|m| {
@@ -2829,6 +2847,20 @@ impl RuhiEngine {
                     ("🇰🇷".to_string(), "🇰🇷韓文臨打".to_string())
                 }
             }
+            "pinyin" | "py" | "hanyu" | "tongyong" | "hanyupinyin" | "tongyongpinyin" => {
+                let k = self.symbol_tree_key();
+                if crate::pinyin::has_buffer(k) {
+                    let act = crate::pinyin::active_commit_text(k);
+                    let pre = if act.is_empty() {
+                        format!("拼{}", crate::pinyin::make_preedit(k))
+                    } else {
+                        format!("拼{}", act)
+                    };
+                    (pre.clone(), pre)
+                } else {
+                    ("拼".to_string(), "拼拼音臨打".to_string())
+                }
+            }
             "hsu" | "standard" | "daikien" | "et26" | "eten26" => {
                 let top = self
                     .current_candidates
@@ -3017,6 +3049,14 @@ impl RuhiEngine {
             "korean" => {
                 if self.korean.has_buffer() {
                     self.korean.make_preedit()
+                } else {
+                    String::new()
+                }
+            }
+            "pinyin" => {
+                let k = self.symbol_tree_key();
+                if crate::pinyin::has_buffer(k) {
+                    crate::pinyin::active_commit_text(k)
                 } else {
                     String::new()
                 }
@@ -4193,6 +4233,32 @@ impl RuhiEngine {
             }
             return resp;
         }
+        if matches!(
+            self.keyboard_mode.as_str(),
+            "pinyin" | "py" | "hanyu" | "tongyong" | "hanyupinyin" | "tongyongpinyin"
+        ) {
+            let k = self.symbol_tree_key();
+            let last_cw = self.last_committed_word.clone();
+            let resp = crate::pinyin::process_key_str(
+                k,
+                "Down",
+                false,
+                &self.lexicon,
+                &self.router,
+                &mut self.transitions,
+                &last_cw,
+            );
+            self.composed_sentence = resp.composed.clone();
+            self.sentence_chars = self.composed_sentence.chars().map(|c| c.to_string()).collect();
+            self.cursor_pos = resp.cursor_pos;
+            self.candidate_target_range = Some((0, self.sentence_chars.len()));
+            self.current_candidates = resp.candidates.clone();
+            self.candidate_cycle_idx = resp.candidate_idx;
+            if !resp.candidates.is_empty() {
+                self.mode = EngineMode::CandidatePopup;
+            }
+            return resp;
+        }
         if self.fsm.has_pending() && !self.is_latin_mode {
             self.fsm.commit_current('1');
             self.update_sentence_composition();
@@ -5030,6 +5096,13 @@ impl RuhiEngine {
             }
             return resp;
         }
+        if matches!(
+            self.keyboard_mode.as_str(),
+            "pinyin" | "py" | "hanyu" | "tongyong" | "hanyupinyin" | "tongyongpinyin"
+        ) && crate::pinyin::has_buffer(self.symbol_tree_key())
+        {
+            return self.open_down_arrow_candidates();
+        }
 
         // 0b. 倉頡模式：優先處理跨軌歐文縮寫救援或三字詞以上（>= 3 字）倉頡首碼頭碼展開
         if self.keyboard_mode == "cangjie" {
@@ -5789,6 +5862,21 @@ impl RuhiEngine {
                 self.korean.candidate_idx = digit_idx;
                 return Some(chosen);
             }
+            if matches!(
+                self.keyboard_mode.as_str(),
+                "pinyin" | "py" | "hanyu" | "tongyong" | "hanyupinyin" | "tongyongpinyin"
+            ) {
+                let k = self.symbol_tree_key();
+                if let Some(chosen) = crate::pinyin::set_candidate_idx(k, digit_idx) {
+                    let act = crate::pinyin::active_commit_text(k);
+                    let display = if act.is_empty() { chosen } else { act };
+                    self.composed_sentence = display.clone();
+                    self.sentence_chars = display.chars().map(|c| c.to_string()).collect();
+                    self.cursor_pos = self.sentence_chars.len();
+                    self.candidate_cycle_idx = digit_idx;
+                    return Some(display);
+                }
+            }
             if self.keyboard_mode == "cangjie" && digit_idx < self.cangjie.candidates.len() {
                 let chosen = self.cangjie.candidates[digit_idx].clone();
                 self.composed_sentence = chosen.clone();
@@ -6311,6 +6399,27 @@ impl RuhiEngine {
                             self.current_candidates = resp.candidates;
                             self.candidate_cycle_idx = resp.candidate_idx;
                         }
+                        "pinyin" | "py" | "hanyu" | "tongyong" | "hanyupinyin" | "tongyongpinyin"
+                            if crate::pinyin::has_buffer(self.symbol_tree_key()) =>
+                        {
+                            let k = self.symbol_tree_key();
+                            let last_cw = self.last_committed_word.clone();
+                            let resp = crate::pinyin::process_key_str(
+                                k,
+                                mapped_key_str,
+                                true,
+                                &self.lexicon,
+                                &self.router,
+                                &mut self.transitions,
+                                &last_cw,
+                            );
+                            self.composed_sentence = resp.composed;
+                            self.sentence_chars =
+                                self.composed_sentence.chars().map(|c| c.to_string()).collect();
+                            self.cursor_pos = resp.cursor_pos;
+                            self.current_candidates = resp.candidates;
+                            self.candidate_cycle_idx = resp.candidate_idx;
+                        }
                         _ => {
                             if matches!(
                                 mapped_key_str,
@@ -6498,6 +6607,58 @@ impl RuhiEngine {
                 self.mode = EngineMode::CandidatePopup;
             } else {
                 self.mode = EngineMode::Normal;
+            }
+            return resp;
+        }
+        if matches!(
+            self.keyboard_mode.as_str(),
+            "pinyin" | "py" | "hanyu" | "tongyong" | "hanyupinyin" | "tongyongpinyin"
+        ) {
+            if (key_str == "Up" || key_str == "up")
+                && !crate::pinyin::has_buffer(self.symbol_tree_key())
+            {
+                return self.open_up_arrow_candidates();
+            }
+            if key_str == "Down" || key_str == "down" {
+                return self.open_down_arrow_candidates();
+            }
+            if key_str.chars().count() == 1 {
+                return self.process_key(key_str.chars().next().unwrap());
+            }
+            let k = self.symbol_tree_key();
+            let last_cw = self.last_committed_word.clone();
+            let from_popup = self.mode == EngineMode::CandidatePopup;
+            let resp = crate::pinyin::process_key_str(
+                k,
+                key_str,
+                from_popup,
+                &self.lexicon,
+                &self.router,
+                &mut self.transitions,
+                &last_cw,
+            );
+            if resp.action == "commit" || resp.action == "clear" {
+                if !resp.committed_chunk.is_empty() {
+                    self.record_committed(&resp.committed_chunk);
+                }
+                self.composed_sentence.clear();
+                self.sentence_chars.clear();
+                self.current_candidates.clear();
+                self.candidate_cycle_idx = 0;
+                self.cursor_pos = 0;
+                self.mode = EngineMode::Normal;
+            } else {
+                self.composed_sentence = resp.composed.clone();
+                self.sentence_chars =
+                    self.composed_sentence.chars().map(|c| c.to_string()).collect();
+                self.current_candidates = resp.candidates.clone();
+                self.candidate_cycle_idx = resp.candidate_idx;
+                self.cursor_pos = resp.cursor_pos;
+                if resp.mode == "candidates" {
+                    self.mode = EngineMode::CandidatePopup;
+                } else {
+                    self.mode = EngineMode::Normal;
+                }
             }
             return resp;
         }
@@ -7236,6 +7397,20 @@ impl RuhiEngine {
                             self.current_candidates = r.candidates;
                             self.candidate_cycle_idx = 0;
                         }
+                        "pinyin" | "py" | "hanyu" | "tongyong" | "hanyupinyin" | "tongyongpinyin" => {
+                            let k = self.symbol_tree_key();
+                            let last_cw = self.last_committed_word.clone();
+                            let r = crate::pinyin::process_key(
+                                k,
+                                '\x08',
+                                &self.lexicon,
+                                &self.router,
+                                &mut self.transitions,
+                                &last_cw,
+                            );
+                            self.current_candidates = r.candidates;
+                            self.candidate_cycle_idx = r.candidate_idx;
+                        }
                         "hsu" | "standard" | "daikien" | "et26" | "eten26" => {
                             if !self.inline_bpmf_fsm.raw_keys.is_empty() {
                                 self.inline_bpmf_fsm.raw_keys.pop();
@@ -7601,6 +7776,31 @@ impl RuhiEngine {
                     }
                     self.current_candidates = self.korean.candidates.clone();
                     self.candidate_cycle_idx = self.korean.candidate_idx;
+                    return self.build_response("update_preedit", "");
+                }
+                "pinyin" | "py" | "hanyu" | "tongyong" | "hanyupinyin" | "tongyongpinyin" => {
+                    let k = self.symbol_tree_key();
+                    let last_cw = self.last_committed_word.clone();
+                    let resp = crate::pinyin::process_key(
+                        k,
+                        key,
+                        &self.lexicon,
+                        &self.router,
+                        &mut self.transitions,
+                        &last_cw,
+                    );
+                    if resp.action == "commit" && !resp.committed_chunk.is_empty() {
+                        self.inline_longkan_active = false;
+                        self.backtick_press_count = 0;
+                        crate::pinyin::reset_state(k);
+                        return self.commit_inline_or_special_text(
+                            &resp.committed_chunk,
+                            Vec::new(),
+                            "commit_inline_longkan",
+                        );
+                    }
+                    self.current_candidates = resp.candidates;
+                    self.candidate_cycle_idx = resp.candidate_idx;
                     return self.build_response("update_preedit", "");
                 }
                 "hsu" | "standard" | "daikien" | "et26" | "eten26" => {
@@ -8178,6 +8378,93 @@ impl RuhiEngine {
         }
         if matches!(self.keyboard_mode.as_str(), "korean" | "ko" | "hangul" | "romaja") {
             let resp = self.korean.process_key(key);
+            self.composed_sentence = resp.composed.clone();
+            self.sentence_chars = self.composed_sentence.chars().map(|c| c.to_string()).collect();
+            self.current_candidates = resp.candidates.clone();
+            self.candidate_cycle_idx = resp.candidate_idx;
+            self.cursor_pos = resp.cursor_pos;
+            if resp.mode == "candidates" {
+                self.mode = EngineMode::CandidatePopup;
+            } else {
+                self.mode = EngineMode::Normal;
+            }
+            return resp;
+        }
+        if matches!(
+            self.keyboard_mode.as_str(),
+            "pinyin" | "py" | "hanyu" | "tongyong" | "hanyupinyin" | "tongyongpinyin"
+        ) {
+            let k = self.symbol_tree_key();
+            let last_cw = self.last_committed_word.clone();
+            let resp = crate::pinyin::process_key(
+                k,
+                key,
+                &self.lexicon,
+                &self.router,
+                &mut self.transitions,
+                &last_cw,
+            );
+            if resp.action == "pass" {
+                let mut prefix = String::new();
+                if crate::pinyin::has_buffer(k) {
+                    let c_resp = crate::pinyin::process_key(
+                        k,
+                        ' ',
+                        &self.lexicon,
+                        &self.router,
+                        &mut self.transitions,
+                        &last_cw,
+                    );
+                    if !c_resp.committed_chunk.is_empty() {
+                        self.record_committed(&c_resp.committed_chunk);
+                        prefix.push_str(&c_resp.committed_chunk);
+                    }
+                    self.composed_sentence.clear();
+                    self.sentence_chars.clear();
+                    self.current_candidates.clear();
+                    self.candidate_cycle_idx = 0;
+                    self.cursor_pos = 0;
+                    self.mode = EngineMode::Normal;
+                }
+                if let Some(punct) = self.resolve_punctuation_char(key) {
+                    self.record_committed(&punct);
+                    prefix.push_str(&punct);
+                    let action = if prefix == punct {
+                        "commit_punctuation"
+                    } else {
+                        "commit"
+                    };
+                    return self.build_response(action, &prefix);
+                }
+                if !prefix.is_empty() {
+                    if !key.is_ascii_control() {
+                        let tail_ch = if self.fullwidth_mode && key.is_ascii() {
+                            Self::to_fullwidth_ascii(key).to_string()
+                        } else {
+                            key.to_string()
+                        };
+                        self.record_committed(&tail_ch);
+                        prefix.push_str(&tail_ch);
+                    }
+                    return self.build_response("commit", &prefix);
+                }
+                if key == ' ' && self.fullwidth_mode {
+                    return self.build_response("pass", "\u{3000}");
+                }
+                return resp;
+            }
+            if resp.action == "commit" || resp.action == "clear" {
+                if !resp.committed_chunk.is_empty() {
+                    self.record_committed(&resp.committed_chunk);
+                }
+                self.composed_sentence.clear();
+                self.sentence_chars.clear();
+                self.current_candidates.clear();
+                self.candidate_cycle_idx = 0;
+                self.cursor_pos = 0;
+                self.mode = EngineMode::Normal;
+                return resp;
+            }
             self.composed_sentence = resp.composed.clone();
             self.sentence_chars = self.composed_sentence.chars().map(|c| c.to_string()).collect();
             self.current_candidates = resp.candidates.clone();
@@ -9775,6 +10062,12 @@ impl RuhiEngine {
     }
 
     pub fn pop_component(&mut self) -> EngineResponse {
+        if matches!(
+            self.keyboard_mode.as_str(),
+            "pinyin" | "py" | "hanyu" | "tongyong" | "hanyupinyin" | "tongyongpinyin"
+        ) {
+            return self.process_key('\x08');
+        }
         if matches!(self.keyboard_mode.as_str(), "japanese" | "jp" | "romaji" | "korean" | "ko" | "hangul" | "romaja") {
             return self.process_key_str("BackSpace");
         }
@@ -9846,6 +10139,12 @@ impl RuhiEngine {
     }
 
     pub fn pop_syllable(&mut self) -> EngineResponse {
+        if matches!(
+            self.keyboard_mode.as_str(),
+            "pinyin" | "py" | "hanyu" | "tongyong" | "hanyupinyin" | "tongyongpinyin"
+        ) {
+            return self.process_key('\x08');
+        }
         if matches!(self.keyboard_mode.as_str(), "japanese" | "jp" | "romaji" | "korean" | "ko" | "hangul" | "romaja") {
             return self.process_key_str("Shift+BackSpace");
         }
@@ -9897,6 +10196,13 @@ impl RuhiEngine {
     }
 
     pub fn pop_word(&mut self) -> EngineResponse {
+        if matches!(
+            self.keyboard_mode.as_str(),
+            "pinyin" | "py" | "hanyu" | "tongyong" | "hanyupinyin" | "tongyongpinyin"
+        ) {
+            self.reset_buffer();
+            return self.build_response("backspace", "");
+        }
         if matches!(self.keyboard_mode.as_str(), "japanese" | "jp" | "romaji" | "korean" | "ko" | "hangul" | "romaja") {
             return self.process_key_str("Ctrl+BackSpace");
         }
@@ -19614,7 +19920,7 @@ mod tests {
 
     #[test]
     fn test_mode_registry_single_source_and_english_picker_order() {
-        assert_eq!(ALL_MODES.len(), 10);
+        assert_eq!(ALL_MODES.len(), 11);
         for d in ALL_MODES {
             assert_eq!(RuhiEngine::normalize_keyboard_mode(d.id), d.id);
             assert_eq!(RuhiEngine::mode_display_name(d.id), d.display_name);
@@ -19632,11 +19938,11 @@ mod tests {
         let mut engine = RuhiEngine::new_without_core_lexicon(".");
         engine.set_keyboard_mode("longkan");
         let opts = engine.get_shift_down_mode_picker_options();
-        assert_eq!(opts.len(), 9);
+        assert_eq!(opts.len(), 10);
         assert_eq!(opts[0].0, "hsu");
         assert_eq!(opts[1].0, "array30");
-        assert_eq!(opts[8].0, "english");
-        assert_eq!(opts[8].1, "歐文羅馬(歐)");
+        assert_eq!(opts[9].0, "english");
+        assert_eq!(opts[9].1, "歐文羅馬(歐)");
     }
 
     #[test]
@@ -26992,7 +27298,7 @@ mod tests {
     #[test]
     fn test_engine_korean_dubeolsik_mode_switch_and_hanja() {
         let mut engine = RuhiEngine::new();
-        assert_eq!(ALL_MODES.len(), 10, "ALL_MODES 須維持既有 10 模式不相容破壞");
+        assert_eq!(ALL_MODES.len(), 11, "ALL_MODES 須維持 11 種正式輸入模式註冊");
 
         engine.set_keyboard_mode("dubeolsik");
         assert_eq!(engine.keyboard_mode, "korean");
@@ -27018,5 +27324,143 @@ mod tests {
             engine.process_key(ch);
         }
         assert_eq!(engine.korean.make_preedit(), "한국");
+    }
+
+    #[test]
+    fn test_engine_pinyin_hybrid_hanyu_tongyong_si_ci_and_regression() {
+        let mut engine = RuhiEngine::new();
+        engine.set_keyboard_mode("pinyin");
+        assert_eq!(engine.keyboard_mode, "pinyin");
+        assert_eq!(engine.effective_candidate_quick_key(), "1234");
+
+        // 1. 漢語拼音與通用拼音混打（無需切換）+ `si`/`ci` 雙軌語境消歧
+        for &(inp, expect) in &[
+            ("nihao", "你好"),
+            ("zhongwen", "中文"),
+            ("jhongwun", "中文"),
+            ("shihjie", "世界"),
+            ("shijie", "世界"),
+            ("sihuan", "喜歡"),
+            ("sikao", "思考"),
+            ("siesie", "謝謝"),
+            ("cingwen", "請問"),
+            ("ciguai", "奇怪"),
+            ("cihui", "詞彙"),
+        ] {
+            engine.last_committed_word.clear();
+            for ch in inp.chars() {
+                engine.process_key(ch);
+            }
+            let r = engine.process_key(' ');
+            assert_eq!(r.action, "commit");
+            assert_eq!(
+                r.committed_chunk, expect,
+                "pinyin '{}' expected '{}', got '{}'",
+                inp, expect, r.committed_chunk
+            );
+        }
+
+        // 1b. 跨軌高歧義組合 `cishi`：候選清單同時涵蓋通用「其實」與漢語「此時／辭世」，且選字後自動階段記憶置頂
+        engine.last_committed_word.clear();
+        for ch in "cishi".chars() {
+            engine.process_key(ch);
+        }
+        assert!(
+            engine.current_candidates.iter().any(|c| c == "其實"),
+            "cishi candidates missing '其實': {:?}",
+            engine.current_candidates
+        );
+        assert!(
+            engine.current_candidates.iter().any(|c| c == "辭世" || c == "此時"),
+            "cishi candidates missing '辭世'/'此時': {:?}",
+            engine.current_candidates
+        );
+        let qishi_idx = engine
+            .current_candidates
+            .iter()
+            .position(|c| c == "其實")
+            .expect("cishi must contain '其實'");
+        if qishi_idx < 9 {
+            let pick_ch = char::from_digit((qishi_idx + 1) as u32, 10).unwrap();
+            let r_pick_qishi = engine.process_key(pick_ch);
+            assert_eq!(r_pick_qishi.action, "commit");
+            assert_eq!(r_pick_qishi.committed_chunk, "其實");
+        } else {
+            let _ = engine.select_candidate(qishi_idx);
+            let r_commit_qishi = engine.process_key(' ');
+            assert_eq!(r_commit_qishi.committed_chunk, "其實");
+        }
+        engine.last_committed_word.clear();
+        for ch in "cishi".chars() {
+            engine.process_key(ch);
+        }
+        assert_eq!(
+            engine.current_candidates.first().map(String::as_str),
+            Some("其實"),
+            "cishi second input should prioritize remembered '其實': {:?}",
+            engine.current_candidates
+        );
+        let r_mem_qishi = engine.process_key(' ');
+        assert_eq!(r_mem_qishi.committed_chunk, "其實");
+
+        // 2. 隔音符號與顯式聲調濾波（xi'an、si'4）
+        for ch in "xi'an".chars() {
+            engine.process_key(ch);
+        }
+        let r_xian = engine.process_key(' ');
+        assert_eq!(r_xian.action, "commit");
+        assert!(!r_xian.committed_chunk.is_empty());
+
+        for ch in "si'4".chars() {
+            engine.process_key(ch);
+        }
+        assert!(
+            engine.current_candidates.iter().any(|c| c == "四" || c == "是" || c == "係"),
+            "si'4 candidates: {:?}",
+            engine.current_candidates
+        );
+        let r_esc = engine.process_key('\x1b');
+        assert_eq!(r_esc.action, "clear");
+        assert!(!crate::pinyin::has_buffer(engine.symbol_tree_key()));
+
+        // 3. 退格、候選彈窗、翻頁與數字選字
+        for ch in "shi".chars() {
+            engine.process_key(ch);
+        }
+        let r_down = engine.process_key_str("Down");
+        assert_eq!(r_down.action, "show_candidate_popup");
+        assert!(!engine.current_candidates.is_empty());
+        let first_cand = engine.current_candidates[0].clone();
+        let r_pg = engine.process_key_str("PageDown");
+        assert_eq!(r_pg.action, "show_candidate_popup");
+        let _ = engine.process_key_str("PageUp");
+        let r_pick = engine.process_key('1');
+        assert_eq!(r_pick.action, "commit");
+        assert_eq!(r_pick.committed_chunk, first_cand);
+
+        // 4. 退格清空
+        engine.process_key('a');
+        let r_bs = engine.process_key('\x08');
+        assert_eq!(r_bs.action, "clear");
+        assert!(!crate::pinyin::has_buffer(engine.symbol_tree_key()));
+
+        // 5. 既有許氏與標準大千迴歸驗證
+        engine.last_committed_word.clear();
+        engine.set_keyboard_mode("hsu");
+        for ch in "cxrxj".chars() {
+            engine.process_key(ch);
+        }
+        assert_eq!(engine.get_display_text(), "輸入");
+        let r_hsu = engine.process_key('\n');
+        assert_eq!(r_hsu.committed_chunk, "輸入");
+
+        engine.last_committed_word.clear();
+        engine.set_keyboard_mode("standard");
+        for ch in "su3cl3".chars() {
+            engine.process_key(ch);
+        }
+        assert_eq!(engine.get_display_text(), "你好");
+        let r_std = engine.process_key('\n');
+        assert_eq!(r_std.committed_chunk, "你好");
     }
 }

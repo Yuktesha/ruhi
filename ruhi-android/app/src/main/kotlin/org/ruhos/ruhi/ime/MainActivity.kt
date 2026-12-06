@@ -272,6 +272,7 @@ private fun RuhiSettingsScreen() {
               "hsu" to "許氏鍵盤（預設）",
               "standard" to "標準大千",
               "et26" to "倚天 26 鍵",
+              "pinyin" to "漢語／通用拼音",
             )
             .forEach { (id, label) ->
               FilterChip(
@@ -291,6 +292,7 @@ private fun RuhiSettingsScreen() {
               "standard" to "標準大千（預設）",
               "hsu" to "許氏鍵盤",
               "et26" to "倚天 26 鍵",
+              "pinyin" to "漢語／通用拼音",
             )
             .forEach { (id, label) ->
               FilterChip(

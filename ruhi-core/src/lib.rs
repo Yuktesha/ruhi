@@ -15,6 +15,7 @@ pub mod longkan;
 pub mod japanese;
 pub mod korean;
 pub mod western;
+pub mod pinyin;
 pub mod reverse_coach;
 pub mod engine;
 pub mod extensions;
@@ -64,6 +65,7 @@ pub extern "C" fn ruhi_engine_destroy(engine: *mut RuhiEngine) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if !engine.is_null() {
             crate::extensions::clear_engine_runtime(engine as usize);
+            crate::pinyin::clear_engine_state(engine as usize);
             unsafe {
                 drop(Box::from_raw(engine));
             }

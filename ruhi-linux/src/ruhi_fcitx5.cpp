@@ -212,7 +212,7 @@ std::string RuhiFcitx5Engine::buildConfigJson(const std::string &dataDir,
         !cfg["enabled_keyboard_modes"].is_array() ||
         cfg["enabled_keyboard_modes"].empty()) {
         cfg["enabled_keyboard_modes"] = nlohmann::json::array({
-            "hsu", "standard", "et26", "longkan", "four_corner",
+            "hsu", "standard", "et26", "pinyin", "longkan", "four_corner",
             "cangjie", "array30", "japanese", "korean", "english"
         });
     }
