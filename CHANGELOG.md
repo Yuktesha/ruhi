@@ -10,9 +10,16 @@
 - **全端與跨平台整合（Windows TSF／`ruhi-session`／`ruhi-settings`／Linux／macOS／Android／文件）**：
   - 註冊為 [`ALL_MODES`](ruhi-core/src/engine.rs) 第 11 種正式模式（ID `"pinyin"`，徽章 `"拼"`，名稱 `"漢語／通用拼音"`，置於 `"et26"` 與 `"japanese"` 之間，預設 `1..=9` 選字鍵），同步更新 Windows TSF 右鍵選單（命令 ID `2015`）與組字／標點／退格／Blank 結算管線（[`service.rs`](ruhi-tsf/src/service.rs)、[`candidate_window.rs`](ruhi-tsf/src/candidate_window.rs)）。
   - 於偏好設定中心 [`ruhi-settings`](ruhi-settings/src/main.rs) 將「漢語／通用拼音」自歐亞譜系樹預留槽位正式掛載為可用模式，並於 [`ruhi-session`](ruhi-session/src/session.rs)、[`ruhi-linux`](ruhi-linux/src/ruhi_fcitx5.cpp)、[`ruhi-macos`](ruhi-macos/Sources/RuhiInputController.swift) 與 [`ruhi-android`](ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/ui/SoftKeyboardLayouts.kt) 補齊設定選項與 QWERTY 軟鍵盤格局。
-- **版本號對齊 `v0.9.9.12.6` 暨全套品質閘門通過（429 passed; 0 failed）**：
+- **全新品牌標誌更新（[`LOGO.svg`](LOGO.svg)、[`about_dialog.rs`](ruhi-tsf/src/about_dialog.rs)、[`ruhi-settings/src/main.rs`](ruhi-settings/src/main.rs) 與 Android 圖示）**：
+  - 依新版 `#F58634`（`evenOdd` 幾何筆畫）`LOGO.svg` 重建多解析度 Windows `.ico`（`assets/ruhi.ico`）、`512×512` 預覽圖、`128×128` 內嵌 RLE 圖資，以及 Android Vector／Adaptive Icon（`ic_ruhi_logo.xml`、`ic_launcher_foreground.xml`、`mipmap-*`）。
+- **實戰語意構式精修、英文後中文句號規則與工作列右鍵選單主題一致化**：
+  - **文言／現代白話邊界精修（[`classical_register.rs`](ruhi-core/src/router/classical_register.rs)）**：於自動偵測增列「所以＋可以」現代白話否定條件與軟體介面詞錨點（`預設`、`勾選`、`點選` 等）並收斂 `X 可 X` 對稱偵測，根治「所以可以預設勾選此項？」誤入文言而錯選 `欲社`／`此像`。
+  - **四維構式新增 `slot_d291`（[`constructions.rs`](ruhi-core/src/router/constructions.rs)）**：新增 `並換了` vs `病患了`（精準比對輕聲 `˙ㄌㄜ`，同時保護 `病患需要`／`病患了解`）、`換了新` vs `換了心`（中英名詞 `LOGO` 斷詞處選 `新`，保護 `變了心`／`傷了心`／`死了心`）、`對齊` vs `對＋其`（保護 `對其進行`）、目的連詞 `以對齊` vs 完成體 `已對齊完畢`；並補齊標準大千與許氏雙拼驗證測試 `test_live_six_fixes_standard_and_hsu_261206`。
+  - **混合全形標點對英文結尾 `.` 輸出句號 `。`（[`engine.rs`](ruhi-core/src/engine.rs)）**：調整 `resolve_punctuation_char` 在 `halfwidth_punct_mode == "fullwidth"` 下緊鄰英文縮寫／單字（如 `APP`）按 `.` 輸出全形句號 `。`，同時完整維持小數與版號（`1.5`、`v0.9`）及工程連接符號（`C++`、`R&D`、`UTF-8`、`TCP/IP`）為半形。
+  - **右下角工作列右鍵選單深淺色一致化（[`candidate_window.rs`](ruhi-tsf/src/candidate_window.rs)）**：重構 `show_taskbar_ri_menu` 為自繪主題化選單（`PopupMenuThemePalette` ＋ `RuhIPopupMenuHost` ＋ `MENUINFO` 底色刷），與候選窗及「關於如喜」同步套用 `#1E1E22` 深色／`#F7F5F0` 淺色調色盤與翠玉綠高亮。
+- **版本號對齊 `v0.9.9.12.6` 暨全套品質閘門通過（435 passed; 0 failed）**：
   - Crates／CMake 維持 `0.9.9`，顯示與各平台封裝版號統一升版為 **`0.9.9.12.6`**（Windows Setup / `about_dialog` / `ruhi-settings` / macOS `Info.plist` / Linux `PKGBUILD` / Android `versionCode = 14`, `versionName = "0.9.9.12.6"`）。
-  - 全套驗證：`lint_scoring_rules.py --full` **`0` 違規**（`70,257` 行）、`ruhi-core --release --lib` **`341 passed; 0 failed; 9 ignored`**（含 `test_array_collision_audit_and_auto_handover_delivery_261019` 與拼音雙軌專項測試）、`ruhi-tsf --lib` **`41 passed; 0 failed`**（`--release` **`0` 警告**）、`ruhi-session` **`25 passed; 0 failed`**、`ruhi-settings` **`22 passed; 0 failed`**、`ruhi-android-jni` `cargo check` **`0` 錯誤**、`ruhi_eval --set dev --gate` **`PASS`**（離線 CER `3.09%` / `1,387` 字錯 / 整句 `76.46%`，無任何迴歸）。
+  - 全套驗證：`lint_scoring_rules.py --full` **`0` 違規**（`70,494` 行）、`ruhi-core --release --lib` **`342 passed; 0 failed; 9 ignored`**＋整合測試 **`4 passed; 0 failed; 1 ignored`**（含 `test_array_collision_audit_and_auto_handover_delivery_261019`、拼音雙軌測試與雙鍵盤實戰迴歸測試）、`ruhi-tsf --lib` **`42 passed; 0 failed`**（`--release` **`0` 警告**）、`ruhi-session` **`25 passed; 0 failed`**、`ruhi-settings` **`22 passed; 0 failed`**、`ruhi-android-jni` `cargo check` **`0` 錯誤**、`ruhi_eval --set dev --gate` **`PASS`**（離線 CER `3.09%` / `1,387` 字錯 / 整句 `76.46%`，無任何迴歸）。
 
 ---
 

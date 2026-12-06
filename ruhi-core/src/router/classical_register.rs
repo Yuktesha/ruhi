@@ -105,6 +105,19 @@ impl ClassicalRegisterProfile {
                         }
                     }
                 }
+                // 嚴格現代白話否定條件 4：「所以可以」連用屬典型現代白話語塊（文言用「故可」「是以可」）
+                for pos in 0..n_syllables.saturating_sub(3) {
+                    let has_suoyi = dag
+                        .get(&pos)
+                        .is_some_and(|ns| ns.iter().any(|n| n.word == "所以" && n.end_idx == pos + 2));
+                    let has_keyi = has_suoyi
+                        && dag
+                            .get(&(pos + 2))
+                            .is_some_and(|ns| ns.iter().any(|n| n.word == "可以"));
+                    if has_keyi {
+                        return Self::inactive(pivot_mask, 0);
+                    }
+                }
 
                 let mut score: u32 = 0;
                 let mut has_clause_final_particle = false;
@@ -264,6 +277,10 @@ impl ClassicalRegisterProfile {
                 }
                 let has_aba_symmetry = (0..n_syllables.saturating_sub(2)).any(|p| {
                     !syls[p].is_empty()
+                        && !matches!(syls[p], "ㄧˇ" | "ㄎㄜˇ" | "ㄅㄨˋ" | "ㄉㄜ˙" | "ㄌㄜ˙")
+                        && !pivot_blocked[p]
+                        && !pivot_blocked[p + 1]
+                        && !pivot_blocked[p + 2]
                         && syls[p] == syls[p + 2]
                         && matches!(syls[p + 1], "ㄎㄜˇ" | "ㄦˊ")
                 });
@@ -1134,6 +1151,21 @@ fn is_modern_anchor(w: &str) -> bool {
             | "完全"
             | "給予"
             | "能夠"
+            | "預設"
+            | "勾選"
+            | "點選"
+            | "按鈕"
+            | "視窗"
+            | "介面"
+            | "設定"
+            | "安裝"
+            | "下載"
+            | "上傳"
+            | "檔案"
+            | "版本"
+            | "帳號"
+            | "密碼"
+            | "圖示"
     )
 }
 

@@ -6121,8 +6121,8 @@ impl RuhiEngine {
     /// - 半形模式 (`fullwidth_mode == false`)：
     ///   - 若 `halfwidth_punct_mode` 為 `"consistent"` / `"halfwidth"` / `"ascii"`：一律輸出半形標點（如 `,` -> `,`、`.` -> `.`）
     ///   - 若 `halfwidth_punct_mode` 為 `"fullwidth"`（預設，自然輸入法智慧半全形模式）：
-    ///     1. 當緊鄰前字為「半形阿拉伯數字 (`0-9`)」或「半形百分比 (`%`)」時：數值與算術符號（`%`、`+`、`-`、`*`、`/`、`=`、`.`、`:`）自動給予半形（如 `1%`、`3+3`、`1.5`、`12:30`）。
-    ///     2. 當緊鄰前字為「半形英文字母 (`A-Z`, `a-z`)」時：工程與歐文連接符號（`%`、`+`、`-`、`*`、`/`、`=`、`.`、`:`、`@`、`#`、`$`、`&`、`_`）自動給予半形（如 `C++`、`C#`、`R&D`、`UTF-8`、`TCP/IP`）。
+    ///     1. 當緊鄰前字為「半形阿拉伯數字 (`0-9`)」或「半形百分比 (`%`)」時：數值與算術符號（`%`、`+`、`-`、`*`、`/`、`=`、`.`、`:`）自動給予半形（如 `1%`、`3+3`、`1.5`、`v0.9`、`12:30`）。
+    ///     2. 當緊鄰前字為「半形英文字母 (`A-Z`, `a-z`)」時：工程與歐文連接符號（`%`、`+`、`-`、`*`、`/`、`=`、`:`、`@`、`#`、`$`、`&`、`_`）自動給予半形（如 `C++`、`C#`、`R&D`、`UTF-8`、`TCP/IP`）；句點 `.` 則於中文混打語境維持全形句號 `。`（如 `其他APP。`）。
     ///     3. 當緊鄰前字為「中文漢字」或位於句首時：輸出標準中文全形標點與符號（如 `，`、`。`、`、`、`；`、`：`、`？`、`！`、`「`、`」`）。
     pub fn resolve_punctuation_char(&mut self, key: char) -> Option<String> {
         if self.fullwidth_mode {
@@ -6158,7 +6158,7 @@ impl RuhiEngine {
                     c.is_ascii_alphabetic()
                         || matches!(
                             c,
-                            '+' | '-' | '*' | '/' | '=' | '.' | ':' | '_' | '@' | '#' | '$' | '&'
+                            '+' | '-' | '*' | '/' | '=' | ':' | '_' | '@' | '#' | '$' | '&'
                         )
                 })
                 .unwrap_or(false);
@@ -6169,7 +6169,7 @@ impl RuhiEngine {
             } else if prev_is_halfwidth_alpha
                 && matches!(
                     key,
-                    '%' | '+' | '-' | '*' | '/' | '=' | '.' | ':' | '@' | '#' | '$' | '&' | '_'
+                    '%' | '+' | '-' | '*' | '/' | '=' | ':' | '@' | '#' | '$' | '&' | '_'
                 )
             {
                 Some(key.to_string())
@@ -27462,5 +27462,142 @@ mod tests {
         assert_eq!(engine.get_display_text(), "你好");
         let r_std = engine.process_key('\n');
         assert_eq!(r_std.committed_chunk, "你好");
+    }
+
+    #[test]
+    fn test_live_six_fixes_standard_and_hsu_261206() {
+        let mut engine = RuhiEngine::new_with_data_dir(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .unwrap()
+                .join("ruhi_lexicon/data")
+                .to_str()
+                .unwrap(),
+        );
+        engine.halfwidth_punct_mode = "fullwidth".to_string();
+
+        let type_events = |eng: &mut RuhiEngine, events: &[&str]| -> String {
+            eng.reset_buffer();
+            eng.last_committed_word.clear();
+            let mut out = String::new();
+            for ev in events {
+                if let Some(ks) = ev.strip_prefix("KEY:") {
+                    let r = eng.process_key_str(ks);
+                    out.push_str(&r.committed_chunk);
+                } else if let Some(en) = ev.strip_prefix("EN:") {
+                    let r_flush = eng.process_key('\n');
+                    out.push_str(&r_flush.committed_chunk);
+                    let prev_mode = eng.keyboard_mode.clone();
+                    eng.set_keyboard_mode("english");
+                    for ch in en.chars() {
+                        let r = eng.process_key(ch);
+                        out.push_str(&r.committed_chunk);
+                    }
+                    let r_commit = eng.process_key('\n');
+                    out.push_str(&r_commit.committed_chunk);
+                    eng.set_keyboard_mode(&prev_mode);
+                } else {
+                    for ch in ev.chars() {
+                        let r = eng.process_key(ch);
+                        out.push_str(&r.committed_chunk);
+                    }
+                }
+            }
+            let r_enter = eng.process_key('\n');
+            out.push_str(&r_enter.committed_chunk);
+            out
+        };
+
+        // ── 一、許氏雙拼模式驗證 ──
+        engine.set_keyboard_mode("hsu");
+        assert_eq!(
+            type_events(
+                &mut engine,
+                &[
+                    "hojjgfsxmjcjbwfleod", // 後者算是保留
+                    "CorelDRAW",
+                    "ujcgjaw zxhjfk fyf",  // 預設操作方法
+                    ",",
+                    "sxhfefkgfefujcgjgo cumfafcekj", // 所以可以預設勾選此項
+                    "?",
+                ]
+            ),
+            "後者算是保留CorelDRAW預設操作方法，所以可以預設勾選此項？"
+        );
+        assert_eq!(
+            type_events(
+                &mut engine,
+                &[
+                    "efxmdgxl ",           // 已完工
+                    ",",
+                    "beljhxmjlgscen ",     // 並換了新
+                    "LOGO",
+                    "efdxajvedmxjvemdki fy dgsvedty ", // 以對齊目前開發的其他
+                    "APP.",
+                ]
+            ),
+            "已完工，並換了新LOGO以對齊目前開發的其他APP。"
+        );
+        // 許氏對照防誤傷驗證
+        assert_eq!(type_events(&mut engine, &["beljhxmjcu ewj"]), "病患需要");
+        assert_eq!(type_events(&mut engine, &["beljhxmjlewfjeef"]), "病患了解");
+        assert_eq!(type_events(&mut engine, &["bemjlgscen "]), "變了心");
+        assert_eq!(type_events(&mut engine, &["ck lgscen "]), "傷了心");
+        assert_eq!(type_events(&mut engine, &["sflgscen "]), "死了心");
+        assert_eq!(type_events(&mut engine, &["dxajvedjenjceld"]), "對其進行");
+        assert_eq!(type_events(&mut engine, &["efdxajvedxmdbej"]), "已對齊完畢");
+        assert_eq!(type_events(&mut engine, &["1.5"]), "1.5");
+        assert_eq!(type_events(&mut engine, &["C++"]), "C++");
+        assert_eq!(type_events(&mut engine, &["R&D"]), "R&D");
+        assert_eq!(type_events(&mut engine, &["UTF-8"]), "UTF-8");
+        assert_eq!(type_events(&mut engine, &["TCP/IP"]), "TCP/IP");
+
+        // ── 二、標準大千模式驗證 ──
+        engine.set_keyboard_mode("standard");
+        assert_eq!(
+            type_events(
+                &mut engine,
+                &[
+                    "c.45k3nj04g41l3xu.6", // 後者算是保留
+                    "EN:CorelDRAW",
+                    "m4gk4hl yji4z; z83",  // 預設操作方法
+                    "KEY:Ctrl+,",
+                    "nji3u3dk3u3m4gk4e. vm03h3vu;4", // 所以可以預設勾選此項
+                    "?",
+                ]
+            ),
+            "後者算是保留CorelDRAW預設操作方法，所以可以預設勾選此項？"
+        );
+        assert_eq!(
+            type_events(
+                &mut engine,
+                &[
+                    "u3j06ej/ ",           // 已完工
+                    "KEY:Ctrl+,",
+                    "1u/4cj04xk7vup ",     // 並換了新
+                    "EN:LOGO",
+                    "u32jo4fu6aj4fu06d9 z8 2k7fu6w8 ", // 以對齊目前開發的其他
+                    "EN:APP",
+                ]
+            ),
+            "已完工，並換了新LOGO以對齊目前開發的其他APP"
+        );
+        // 標準大千對照防誤傷驗證
+        assert_eq!(type_events(&mut engine, &["1u/4cj04vm ul4"]), "病患需要");
+        assert_eq!(type_events(&mut engine, &["1u/4cj04xul3ru,3"]), "病患了解");
+        assert_eq!(type_events(&mut engine, &["1u04xk7vup "]), "變了心");
+        assert_eq!(type_events(&mut engine, &["g; xk7vup "]), "傷了心");
+        assert_eq!(type_events(&mut engine, &["n3xk7vup "]), "死了心");
+        assert_eq!(type_events(&mut engine, &["2jo4fu6rup4vu/6"]), "對其進行");
+        assert_eq!(type_events(&mut engine, &["u32jo4fu6j061u4"]), "已對齊完畢");
+
+        // 混合半形數字／符號連結驗證（resolve_punctuation_char）
+        engine.reset_buffer();
+        engine.last_committed_word = "0".to_string();
+        assert_eq!(engine.resolve_punctuation_char('.').as_deref(), Some("."));
+        engine.last_committed_word = "APP".to_string();
+        assert_eq!(engine.resolve_punctuation_char('.').as_deref(), Some("。"));
+        assert_eq!(engine.resolve_punctuation_char('/').as_deref(), Some("/"));
+        assert_eq!(engine.resolve_punctuation_char('-').as_deref(), Some("-"));
     }
 }

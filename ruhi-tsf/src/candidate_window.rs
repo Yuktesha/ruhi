@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::panic::catch_unwind;
 use windows_core::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_SELECTED, ODT_MENU};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::HiDpi::*;
@@ -4085,9 +4086,336 @@ pub unsafe fn show_mode_switch_menu(hwnd: HWND) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PopupMenuThemePalette {
+    pub bg: COLORREF,
+    pub hover_bg: COLORREF,
+    pub accent: COLORREF,
+    pub text: COLORREF,
+    pub shortcut: COLORREF,
+    pub divider: COLORREF,
+    pub chevron: COLORREF,
+}
+
+impl PopupMenuThemePalette {
+    pub(crate) fn for_theme(is_dark: bool) -> Self {
+        if is_dark {
+            Self {
+                bg: COLORREF(0x00221E1E),       // #1E1E22（與候選窗／關於對話框一致）
+                hover_bg: COLORREF(0x00362E2E), // #2E2E36 懸停高亮底色
+                accent: COLORREF(0x0099D334),   // #34D399 翠玉綠強調色
+                text: COLORREF(0x00ECE8E8),     // #E8E8EC 主文字墨色
+                shortcut: COLORREF(0x008A8080), // #80808A 快速鍵次要文字
+                divider: COLORREF(0x00423A3A),  // #3A3A42 分隔線
+                chevron: COLORREF(0x00B8B0B0),  // #B0B0B8 子選單箭頭
+            }
+        } else {
+            Self {
+                bg: COLORREF(0x00F0F5F7),       // #F7F5F0 宣紙淺色底
+                hover_bg: COLORREF(0x00D9E3E8), // #E8E3D9 懸停高亮底色
+                accent: COLORREF(0x00699605),   // #059669 翠玉深綠強調色
+                text: COLORREF(0x00211D1C),     // #1C1D21 主文字墨色
+                shortcut: COLORREF(0x00786E6A), // #6A6E78 快速鍵次要文字
+                divider: COLORREF(0x00CDD7DD),  // #DDD7CD 分隔線
+                chevron: COLORREF(0x00574D4A),  // #4A4D57 子選單箭頭
+            }
+        }
+    }
+}
+
+pub(crate) fn split_menu_label_shortcut(raw: &str) -> (&str, Option<&str>) {
+    match raw.split_once('\t') {
+        Some((left, right)) if !right.is_empty() => (left, Some(right)),
+        Some((left, _)) => (left, None),
+        None => (raw, None),
+    }
+}
+
+struct OwnerDrawMenuItem {
+    left: String,
+    shortcut: Option<String>,
+    is_separator: bool,
+    is_checked: bool,
+    is_submenu: bool,
+}
+
+struct OwnerDrawMenuContext {
+    palette: PopupMenuThemePalette,
+    dpi_scale: f32,
+    font: HFONT,
+    items: Vec<OwnerDrawMenuItem>,
+}
+
+unsafe fn append_themed_menu_item(
+    hmenu: HMENU,
+    ctx: &mut OwnerDrawMenuContext,
+    cmd_id: u32,
+    raw_label: &str,
+    checked: bool,
+    submenu: Option<HMENU>,
+) {
+    let (left, shortcut) = split_menu_label_shortcut(raw_label);
+    let idx = ctx.items.len();
+    ctx.items.push(OwnerDrawMenuItem {
+        left: left.to_string(),
+        shortcut: shortcut.map(|s| s.to_string()),
+        is_separator: false,
+        is_checked: checked,
+        is_submenu: submenu.is_some(),
+    });
+    let mut fmask = MIIM_ID | MIIM_FTYPE | MIIM_STATE | MIIM_DATA;
+    let mut hsub = HMENU::default();
+    if let Some(sub) = submenu {
+        fmask |= MIIM_SUBMENU;
+        hsub = sub;
+    }
+    let mii = MENUITEMINFOW {
+        cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+        fMask: fmask,
+        fType: MFT_OWNERDRAW,
+        fState: if checked { MFS_CHECKED } else { MFS_ENABLED },
+        wID: cmd_id,
+        hSubMenu: hsub,
+        dwItemData: idx,
+        ..Default::default()
+    };
+    let count = GetMenuItemCount(hmenu).max(0) as u32;
+    let _ = InsertMenuItemW(hmenu, count, true, &mii);
+}
+
+unsafe fn append_themed_menu_separator(hmenu: HMENU, ctx: &mut OwnerDrawMenuContext) {
+    let idx = ctx.items.len();
+    ctx.items.push(OwnerDrawMenuItem {
+        left: String::new(),
+        shortcut: None,
+        is_separator: true,
+        is_checked: false,
+        is_submenu: false,
+    });
+    let mii = MENUITEMINFOW {
+        cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+        fMask: MIIM_FTYPE | MIIM_DATA,
+        fType: MFT_OWNERDRAW | MFT_SEPARATOR,
+        dwItemData: idx,
+        ..Default::default()
+    };
+    let count = GetMenuItemCount(hmenu).max(0) as u32;
+    let _ = InsertMenuItemW(hmenu, count, true, &mii);
+}
+
+unsafe fn apply_themed_menu_info(hmenu: HMENU, bg_brush: HBRUSH) {
+    let mi = MENUINFO {
+        cbSize: std::mem::size_of::<MENUINFO>() as u32,
+        fMask: MIM_STYLE | MIM_BACKGROUND | MIM_APPLYTOSUBMENUS,
+        dwStyle: MNS_NOCHECK,
+        cyMax: 0,
+        hbrBack: bg_brush,
+        dwContextHelpID: 0,
+        dwMenuData: 0,
+    };
+    let _ = SetMenuInfo(hmenu, &mi);
+}
+
+unsafe extern "system" fn popup_menu_host_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let res = catch_unwind(|| match msg {
+        WM_MEASUREITEM => {
+            let ctx_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const OwnerDrawMenuContext;
+            let mis = lparam.0 as *mut MEASUREITEMSTRUCT;
+            if ctx_ptr.is_null() || mis.is_null() {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
+            let mis_ref = &mut *mis;
+            if mis_ref.CtlType != ODT_MENU {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
+            let ctx = &*ctx_ptr;
+            let Some(item) = ctx.items.get(mis_ref.itemData) else {
+                return LRESULT(0);
+            };
+            let s = ctx.dpi_scale.max(1.0);
+            if item.is_separator {
+                mis_ref.itemWidth = (180.0 * s).round() as u32;
+                mis_ref.itemHeight = (9.0 * s).round().max(6.0) as u32;
+                return LRESULT(1);
+            }
+            let mut left_w = 0i32;
+            let mut right_w = 0i32;
+            let hdc = GetDC(hwnd);
+            if !hdc.0.is_null() {
+                let old_font = SelectObject(hdc, ctx.font);
+                let mut left_u16: Vec<u16> = item.left.encode_utf16().collect();
+                if !left_u16.is_empty() {
+                    let mut rc = RECT::default();
+                    DrawTextW(
+                        hdc,
+                        &mut left_u16,
+                        &mut rc,
+                        DT_SINGLELINE | DT_CALCRECT | DT_HIDEPREFIX,
+                    );
+                    left_w = rc.right - rc.left;
+                }
+                if let Some(ref sc) = item.shortcut {
+                    let mut sc_u16: Vec<u16> = sc.encode_utf16().collect();
+                    if !sc_u16.is_empty() {
+                        let mut rc = RECT::default();
+                        DrawTextW(
+                            hdc,
+                            &mut sc_u16,
+                            &mut rc,
+                            DT_SINGLELINE | DT_CALCRECT | DT_NOPREFIX,
+                        );
+                        right_w = rc.right - rc.left;
+                    }
+                }
+                let _ = SelectObject(hdc, old_font);
+                let _ = ReleaseDC(hwnd, hdc);
+            }
+            let left_gutter = (32.0 * s).round() as i32;
+            let sc_gap = if right_w > 0 { (24.0 * s).round() as i32 } else { 0 };
+            let right_gutter = (30.0 * s).round() as i32;
+            mis_ref.itemWidth = (left_gutter + left_w + sc_gap + right_w + right_gutter).max(160) as u32;
+            mis_ref.itemHeight = (28.0 * s).round().max(22.0) as u32;
+            LRESULT(1)
+        }
+        WM_DRAWITEM => {
+            let ctx_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const OwnerDrawMenuContext;
+            let dis = lparam.0 as *const DRAWITEMSTRUCT;
+            if ctx_ptr.is_null() || dis.is_null() {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
+            let dis_ref = &*dis;
+            if dis_ref.CtlType != ODT_MENU {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
+            let ctx = &*ctx_ptr;
+            let Some(item) = ctx.items.get(dis_ref.itemData) else {
+                return LRESULT(0);
+            };
+            let hdc = dis_ref.hDC;
+            let rc = dis_ref.rcItem;
+            let s = ctx.dpi_scale.max(1.0);
+            let is_selected = (dis_ref.itemState.0 & ODS_SELECTED.0) != 0 && !item.is_separator;
+
+            let bg_color = if is_selected { ctx.palette.hover_bg } else { ctx.palette.bg };
+            let bg_brush = CreateSolidBrush(bg_color);
+            let _ = FillRect(hdc, &rc, bg_brush);
+            let _ = DeleteObject(bg_brush);
+
+            if item.is_separator {
+                let mid_y = (rc.top + rc.bottom) / 2;
+                let line_rc = RECT {
+                    left: rc.left + (10.0 * s).round() as i32,
+                    top: mid_y,
+                    right: rc.right - (10.0 * s).round() as i32,
+                    bottom: mid_y + 1,
+                };
+                let div_brush = CreateSolidBrush(ctx.palette.divider);
+                let _ = FillRect(hdc, &line_rc, div_brush);
+                let _ = DeleteObject(div_brush);
+                return LRESULT(1);
+            }
+
+            if is_selected {
+                let bar_rc = RECT {
+                    left: rc.left + (2.0 * s).round() as i32,
+                    top: rc.top + (4.0 * s).round() as i32,
+                    right: rc.left + (5.0 * s).round() as i32,
+                    bottom: rc.bottom - (4.0 * s).round() as i32,
+                };
+                let acc_brush = CreateSolidBrush(ctx.palette.accent);
+                let _ = FillRect(hdc, &bar_rc, acc_brush);
+                let _ = DeleteObject(acc_brush);
+            }
+
+            let old_bk = SetBkMode(hdc, TRANSPARENT);
+            let old_font = SelectObject(hdc, ctx.font);
+
+            if item.is_checked {
+                SetTextColor(hdc, ctx.palette.accent);
+                let mut check_rc = RECT {
+                    left: rc.left + (6.0 * s).round() as i32,
+                    top: rc.top,
+                    right: rc.left + (28.0 * s).round() as i32,
+                    bottom: rc.bottom,
+                };
+                let mut chk: Vec<u16> = "✓".encode_utf16().collect();
+                DrawTextW(hdc, &mut chk, &mut check_rc, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            }
+
+            let text_left = rc.left + (30.0 * s).round() as i32;
+            let chevron_strip = (24.0 * s).round() as i32;
+            let text_right = rc.right - if item.is_submenu { chevron_strip + (4.0 * s).round() as i32 } else { (12.0 * s).round() as i32 };
+
+            SetTextColor(hdc, ctx.palette.text);
+            let mut left_rc = RECT {
+                left: text_left,
+                top: rc.top,
+                right: text_right,
+                bottom: rc.bottom,
+            };
+            let mut left_u16: Vec<u16> = item.left.encode_utf16().collect();
+            if !left_u16.is_empty() {
+                DrawTextW(
+                    hdc,
+                    &mut left_u16,
+                    &mut left_rc,
+                    DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_HIDEPREFIX,
+                );
+            }
+
+            if let Some(ref sc) = item.shortcut {
+                SetTextColor(hdc, ctx.palette.shortcut);
+                let mut sc_rc = RECT {
+                    left: text_left,
+                    top: rc.top,
+                    right: text_right,
+                    bottom: rc.bottom,
+                };
+                let mut sc_u16: Vec<u16> = sc.encode_utf16().collect();
+                if !sc_u16.is_empty() {
+                    DrawTextW(
+                        hdc,
+                        &mut sc_u16,
+                        &mut sc_rc,
+                        DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX,
+                    );
+                }
+            }
+
+            if item.is_submenu {
+                SetTextColor(hdc, if is_selected { ctx.palette.accent } else { ctx.palette.chevron });
+                let mut chev_rc = RECT {
+                    left: rc.right - chevron_strip,
+                    top: rc.top,
+                    right: rc.right - (4.0 * s).round() as i32,
+                    bottom: rc.bottom,
+                };
+                let mut chev: Vec<u16> = "›".encode_utf16().collect();
+                DrawTextW(hdc, &mut chev, &mut chev_rc, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                // 排除右側箭頭區域，避免 Windows 預設黑色子選單三角符號覆寫深色主題繪圖
+                let _ = ExcludeClipRect(hdc, rc.right - chevron_strip, rc.top, rc.right, rc.bottom);
+            }
+
+            let _ = SelectObject(hdc, old_font);
+            if old_bk != 0 {
+                SetBkMode(hdc, BACKGROUND_MODE(old_bk as _));
+            }
+            LRESULT(1)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    });
+    res.unwrap_or(LRESULT(0))
+}
+
 /// 統一由右下角工作列 TSF 圖示（RI / 許 / 英 / 日）或輸入座喚起完整功能選單。
 /// 自動於當前執行緒建立輕量無 WS_EX_NOACTIVATE 之宿主視窗承載 TrackPopupMenu，
-/// 徹底解決跨程序 HWND 導致選單不彈出或點擊外部無法收合之問題。
+/// 並依目前深淺色主題繪製一致性調色盤（`#1E1E22` 深色／`#F7F5F0` 淺色與翠玉綠高亮），
+/// 徹底解決跨程序 HWND 導致選單不彈出或背景維持傳統灰白外觀之問題。
 pub unsafe fn show_taskbar_ri_menu(pt_opt: Option<POINT>) {
     let mut pt = pt_opt.unwrap_or_default();
     if pt.x == 0 && pt.y == 0 {
@@ -4098,8 +4426,10 @@ pub unsafe fn show_taskbar_ri_menu(pt_opt: Option<POINT>) {
     let hw_caps = (GetKeyState(VK_CAPITAL.0 as i32) as u16 & 0x0001) != 0;
     let paths = crate::service::RuhiPaths::resolve();
     let latest_cfg = crate::service::load_ruhi_config(&paths);
+    let is_dark = CandidateWindow::resolve_dark_theme(&latest_cfg.theme);
     let (cur_kb, enabled_modes, cur_fs, cur_cfs, cur_op, cur_mc, cur_tuner_bar) = write_candidate_state(|s| {
         s.is_caps_on = false;
+        s.is_dark_theme = is_dark;
         s.keyboard_mode = latest_cfg.keyboard_mode.clone();
         s.enabled_keyboard_modes = latest_cfg.enabled_keyboard_modes.clone();
         s.font_size = (latest_cfg.font_size as f32).clamp(16.0, 96.0);
@@ -4129,9 +4459,18 @@ pub unsafe fn show_taskbar_ri_menu(pt_opt: Option<POINT>) {
     });
 
     let instance = GetModuleHandleW(None).unwrap_or_default();
+    let host_class = w!("RuhIPopupMenuHost");
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(popup_menu_host_wnd_proc),
+        hInstance: instance.into(),
+        lpszClassName: host_class,
+        ..Default::default()
+    };
+    let _ = RegisterClassW(&wc);
+
     let host_hwnd = CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-        w!("STATIC"),
+        host_class,
         w!("RuhIPopupMenuHost"),
         WS_POPUP,
         pt.x,
@@ -4169,6 +4508,35 @@ pub unsafe fn show_taskbar_ri_menu(pt_opt: Option<POINT>) {
         return;
     }
 
+    let dpi = GetDpiForWindow(menu_owner);
+    let dpi_scale = if dpi > 0 { (dpi as f32) / 96.0 } else { 1.0 }.clamp(1.0, 3.0);
+    let palette = PopupMenuThemePalette::for_theme(is_dark);
+    let bg_brush = CreateSolidBrush(palette.bg);
+    let font_name: Vec<u16> = "Microsoft JhengHei UI".encode_utf16().chain(Some(0)).collect();
+    let menu_font = CreateFontW(
+        -(14.0 * dpi_scale).round() as i32,
+        0,
+        0,
+        0,
+        FW_NORMAL.0 as i32,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET.0 as u32,
+        OUT_DEFAULT_PRECIS.0 as u32,
+        CLIP_DEFAULT_PRECIS.0 as u32,
+        CLEARTYPE_QUALITY.0 as u32,
+        (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+        PCWSTR(font_name.as_ptr()),
+    );
+
+    let mut menu_ctx = OwnerDrawMenuContext {
+        palette,
+        dpi_scale,
+        font: menu_font,
+        items: Vec::with_capacity(64),
+    };
+
     if let Ok(hmenu) = CreatePopupMenu() {
         if !hmenu.0.is_null() {
             let menu_ui_lang = crate::service::resolve_effective_ui_lang(&latest_cfg.ui_lang);
@@ -4190,9 +4558,7 @@ pub unsafe fn show_taskbar_ri_menu(pt_opt: Option<POINT>) {
                     continue;
                 }
                 let is_active = cur_kb == mode_code || cur_mode_id == mode_code;
-                let wide: Vec<u16> = label.encode_utf16().chain(Some(0)).collect();
-                let flags = if is_active { MF_STRING | MF_CHECKED } else { MF_STRING };
-                let _ = AppendMenuW(hmenu, flags, id as usize, PCWSTR(wide.as_ptr()));
+                append_themed_menu_item(hmenu, &mut menu_ctx, id, label, is_active, None);
             }
 
             let is_en_active = matches!(cur_kb.as_str(), "english" | "en" | "latin" | "western" | "euro" | "sanskrit");
@@ -4201,7 +4567,7 @@ pub unsafe fn show_taskbar_ri_menu(pt_opt: Option<POINT>) {
                 || normalized_enabled.iter().any(|m| m == "english")
                 || is_en_active;
             if show_english_item {
-                let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
+                append_themed_menu_separator(hmenu, &mut menu_ctx);
             }
             let is_direct_en_caps = latest_cfg.capslock_switch == "english_direct";
             let is_none_caps = latest_cfg.capslock_switch == "none";
@@ -4212,9 +4578,7 @@ pub unsafe fn show_taskbar_ri_menu(pt_opt: Option<POINT>) {
                     "ko-KR" => if is_direct_en_caps { "범유럽 / 로마자 모드 (EU)\tCapsLock" } else { "범유럽 / 로마자 모드 (EU)\tCtrl/Shift + CapsLock" },
                     _ => if is_direct_en_caps { "泛歐／羅馬字模式 (歐)\tCapsLock" } else { "泛歐／羅馬字模式 (歐)\tCtrl/Shift + CapsLock" },
                 };
-                let en_wide: Vec<u16> = en_label.encode_utf16().chain(Some(0)).collect();
-                let en_flags = if is_en_active { MF_STRING | MF_CHECKED } else { MF_STRING };
-                let _ = AppendMenuW(hmenu, en_flags, 2006, PCWSTR(en_wide.as_ptr()));
+                append_themed_menu_item(hmenu, &mut menu_ctx, 2006, en_label, is_en_active, None);
             }
 
             let (cur_badge, _) = get_mode_badge_and_name_i18n(&latest_cfg.keyboard_mode, false, menu_ui_lang);
@@ -4234,8 +4598,7 @@ pub unsafe fn show_taskbar_ri_menu(pt_opt: Option<POINT>) {
                         "ko-KR" => format!("최근 두 입력 모드 빠른 전환 ({} ⇄ {})\tCapsLock", cur_badge, last_badge),
                         _ => format!("最後兩種輸入模式快速切換 ({} ⇄ {})\tCapsLock", cur_badge, last_badge),
                     };
-                    let mru_wide: Vec<u16> = mru_label.encode_utf16().chain(Some(0)).collect();
-                    let _ = AppendMenuW(hmenu, MF_STRING, 2008, PCWSTR(mru_wide.as_ptr()));
+                    append_themed_menu_item(hmenu, &mut menu_ctx, 2008, &mru_label, false, None);
                 }
             }
 
@@ -4270,27 +4633,10 @@ pub unsafe fn show_taskbar_ri_menu(pt_opt: Option<POINT>) {
                         "不接管／還原系統原生大寫鎖定 CapsLock（單一模式推薦）".to_string(),
                     ),
                 };
-                let opt_direct: Vec<u16> = opt_direct_str.encode_utf16().chain(Some(0)).collect();
-                let opt_mru: Vec<u16> = opt_mru_str.encode_utf16().chain(Some(0)).collect();
-                let opt_none: Vec<u16> = opt_none_str.encode_utf16().chain(Some(0)).collect();
-                let _ = AppendMenuW(
-                    caps_cfg_menu,
-                    if is_direct_en_caps { MF_STRING | MF_CHECKED } else { MF_STRING },
-                    2011,
-                    PCWSTR(opt_direct.as_ptr()),
-                );
-                let _ = AppendMenuW(
-                    caps_cfg_menu,
-                    if !is_direct_en_caps && !is_none_caps { MF_STRING | MF_CHECKED } else { MF_STRING },
-                    2012,
-                    PCWSTR(opt_mru.as_ptr()),
-                );
-                let _ = AppendMenuW(
-                    caps_cfg_menu,
-                    if is_none_caps { MF_STRING | MF_CHECKED } else { MF_STRING },
-                    2014,
-                    PCWSTR(opt_none.as_ptr()),
-                );
+                append_themed_menu_item(caps_cfg_menu, &mut menu_ctx, 2011, &opt_direct_str, is_direct_en_caps, None);
+                append_themed_menu_item(caps_cfg_menu, &mut menu_ctx, 2012, &opt_mru_str, !is_direct_en_caps && !is_none_caps, None);
+                append_themed_menu_item(caps_cfg_menu, &mut menu_ctx, 2014, &opt_none_str, is_none_caps, None);
+                apply_themed_menu_info(caps_cfg_menu, bg_brush);
                 let sub_title = match menu_ui_lang {
                     "en-US" => if is_none_caps {
                         "CapsLock Behavior: OS Native CapsLock..."
@@ -4321,11 +4667,10 @@ pub unsafe fn show_taskbar_ri_menu(pt_opt: Option<POINT>) {
                         "CapsLock 按鍵設定：最後兩種輸入模式快速切換..."
                     },
                 };
-                let sub_wide: Vec<u16> = sub_title.encode_utf16().chain(Some(0)).collect();
-                let _ = AppendMenuW(hmenu, MF_POPUP, caps_cfg_menu.0 as usize, PCWSTR(sub_wide.as_ptr()));
+                append_themed_menu_item(hmenu, &mut menu_ctx, 0, sub_title, false, Some(caps_cfg_menu));
             }
 
-            let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
+            append_themed_menu_separator(hmenu, &mut menu_ctx);
 
             // ── 輸入座 UI 快速外觀調校子選單 ──
             let toggle_bar_str = match menu_ui_lang {
@@ -4334,63 +4679,54 @@ pub unsafe fn show_taskbar_ri_menu(pt_opt: Option<POINT>) {
                 "ko-KR" => "입력석 내장 조정 바 표시 (조정 ▾)\t[-]/[+] 클릭으로 조정",
                 _ => "顯示輸入座內嵌調校列 (調校 ▾)\t直接點擊 [-]/[+] 調整",
             };
-            let toggle_bar_lbl: Vec<u16> = toggle_bar_str.encode_utf16().chain(Some(0)).collect();
-            let _ = AppendMenuW(
-                hmenu,
-                if cur_tuner_bar { MF_STRING | MF_CHECKED } else { MF_STRING },
-                3001,
-                PCWSTR(toggle_bar_lbl.as_ptr()),
-            );
+            append_themed_menu_item(hmenu, &mut menu_ctx, 3001, toggle_bar_str, cur_tuner_bar, None);
 
             // 1. 不透明度子選單 (3100 + pct)
             if let Ok(op_menu) = CreatePopupMenu() {
                 for &pct in &[100u32, 95, 90, 85, 80, 70, 60, 50, 40] {
-                    let lbl: Vec<u16> = format!("{} %", pct).encode_utf16().chain(Some(0)).collect();
-                    let fl = if cur_op == pct { MF_STRING | MF_CHECKED } else { MF_STRING };
-                    let _ = AppendMenuW(op_menu, fl, (3100 + pct) as usize, PCWSTR(lbl.as_ptr()));
+                    let lbl = format!("{} %", pct);
+                    append_themed_menu_item(op_menu, &mut menu_ctx, 3100 + pct, &lbl, cur_op == pct, None);
                 }
+                apply_themed_menu_info(op_menu, bg_brush);
                 let op_title_str = match menu_ui_lang {
                     "en-US" => format!("Desk Opacity (Current {}%)...", cur_op),
                     "ja-JP" => format!("入力座の不透明度 (現在 {}%)...", cur_op),
                     "ko-KR" => format!("입력석 불투명도 (현재 {}%)...", cur_op),
                     _ => format!("輸入座不透明度 (目前 {}%)...", cur_op),
                 };
-                let op_title: Vec<u16> = op_title_str.encode_utf16().chain(Some(0)).collect();
-                let _ = AppendMenuW(hmenu, MF_POPUP, op_menu.0 as usize, PCWSTR(op_title.as_ptr()));
+                append_themed_menu_item(hmenu, &mut menu_ctx, 0, &op_title_str, false, Some(op_menu));
             }
 
             // 2. 輸入座字體大小子選單 (3300 + px)
             if let Ok(fs_menu) = CreatePopupMenu() {
                 for &px in &[20u32, 24, 28, 32, 36, 40, 48, 56, 64, 72, 84, 96] {
-                    let lbl: Vec<u16> = format!("{} px", px).encode_utf16().chain(Some(0)).collect();
-                    let fl = if cur_fs == px { MF_STRING | MF_CHECKED } else { MF_STRING };
-                    let _ = AppendMenuW(fs_menu, fl, (3300 + px) as usize, PCWSTR(lbl.as_ptr()));
+                    let lbl = format!("{} px", px);
+                    append_themed_menu_item(fs_menu, &mut menu_ctx, 3300 + px, &lbl, cur_fs == px, None);
                 }
+                apply_themed_menu_info(fs_menu, bg_brush);
                 let fs_title_str = match menu_ui_lang {
                     "en-US" => format!("Desk Font Size (Current {} px)...", cur_fs),
                     "ja-JP" => format!("入力座の文字サイズ (現在 {} px)...", cur_fs),
                     "ko-KR" => format!("입력석 글꼴 크기 (현재 {} px)...", cur_fs),
                     _ => format!("輸入座字體大小 (目前 {} px)...", cur_fs),
                 };
-                let fs_title: Vec<u16> = fs_title_str.encode_utf16().chain(Some(0)).collect();
-                let _ = AppendMenuW(hmenu, MF_POPUP, fs_menu.0 as usize, PCWSTR(fs_title.as_ptr()));
+                append_themed_menu_item(hmenu, &mut menu_ctx, 0, &fs_title_str, false, Some(fs_menu));
             }
 
             // 3. 候選字體大小子選單 (3500 + px)
             if let Ok(cfs_menu) = CreatePopupMenu() {
                 for &px in &[16u32, 18, 20, 22, 24, 28, 32, 36, 42, 48, 60, 72] {
-                    let lbl: Vec<u16> = format!("{} px", px).encode_utf16().chain(Some(0)).collect();
-                    let fl = if cur_cfs == px { MF_STRING | MF_CHECKED } else { MF_STRING };
-                    let _ = AppendMenuW(cfs_menu, fl, (3500 + px) as usize, PCWSTR(lbl.as_ptr()));
+                    let lbl = format!("{} px", px);
+                    append_themed_menu_item(cfs_menu, &mut menu_ctx, 3500 + px, &lbl, cur_cfs == px, None);
                 }
+                apply_themed_menu_info(cfs_menu, bg_brush);
                 let cfs_title_str = match menu_ui_lang {
                     "en-US" => format!("Candidate Font Size (Current {} px)...", cur_cfs),
                     "ja-JP" => format!("候補の文字サイズ (現在 {} px)...", cur_cfs),
                     "ko-KR" => format!("후보 글꼴 크기 (현재 {} px)...", cur_cfs),
                     _ => format!("候選字體大小 (目前 {} px)...", cur_cfs),
                 };
-                let cfs_title: Vec<u16> = cfs_title_str.encode_utf16().chain(Some(0)).collect();
-                let _ = AppendMenuW(hmenu, MF_POPUP, cfs_menu.0 as usize, PCWSTR(cfs_title.as_ptr()));
+                append_themed_menu_item(hmenu, &mut menu_ctx, 0, &cfs_title_str, false, Some(cfs_menu));
             }
 
             // 4. 輸入座單行最大字數子選單 (3700 + chars)
@@ -4402,28 +4738,26 @@ pub unsafe fn show_taskbar_ri_menu(pt_opt: Option<POINT>) {
                         "ko-KR" => format!("1줄 {}자 (자동 줄바꿈)", ch_cnt),
                         _ => format!("單行 {} 字 (超過自動換行)", ch_cnt),
                     };
-                    let lbl: Vec<u16> = lbl_str.encode_utf16().chain(Some(0)).collect();
-                    let fl = if cur_mc == ch_cnt { MF_STRING | MF_CHECKED } else { MF_STRING };
-                    let _ = AppendMenuW(mc_menu, fl, 3700 + ch_cnt, PCWSTR(lbl.as_ptr()));
+                    append_themed_menu_item(mc_menu, &mut menu_ctx, (3700 + ch_cnt) as u32, &lbl_str, cur_mc == ch_cnt, None);
                 }
+                apply_themed_menu_info(mc_menu, bg_brush);
                 let mc_title_str = match menu_ui_lang {
                     "en-US" => format!("Max Width per Line (Current {})...", cur_mc),
                     "ja-JP" => format!("1行の最大文字数 (現在 {} 字)...", cur_mc),
                     "ko-KR" => format!("1줄 최대 글자 수 (현재 {}자)...", cur_mc),
                     _ => format!("輸入座單行最大字數 (目前 {} 字)...", cur_mc),
                 };
-                let mc_title: Vec<u16> = mc_title_str.encode_utf16().chain(Some(0)).collect();
-                let _ = AppendMenuW(hmenu, MF_POPUP, mc_menu.0 as usize, PCWSTR(mc_title.as_ptr()));
+                append_themed_menu_item(hmenu, &mut menu_ctx, 0, &mc_title_str, false, Some(mc_menu));
             }
 
-            let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
+            append_themed_menu_separator(hmenu, &mut menu_ctx);
             let (lbl_settings, _lbl_tuner, lbl_about) = get_context_menu_labels();
-            let text_settings: Vec<u16> = lbl_settings.encode_utf16().chain(Some(0)).collect();
-            let text_about: Vec<u16> = lbl_about.encode_utf16().chain(Some(0)).collect();
-            let _ = AppendMenuW(hmenu, MF_STRING, 1001, PCWSTR(text_settings.as_ptr()));
-            let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(hmenu, MF_STRING, 1002, PCWSTR(text_about.as_ptr()));
+            append_themed_menu_item(hmenu, &mut menu_ctx, 1001, lbl_settings, false, None);
+            append_themed_menu_separator(hmenu, &mut menu_ctx);
+            append_themed_menu_item(hmenu, &mut menu_ctx, 1002, lbl_about, false, None);
+            apply_themed_menu_info(hmenu, bg_brush);
 
+            SetWindowLongPtrW(menu_owner, GWLP_USERDATA, (&menu_ctx as *const OwnerDrawMenuContext) as isize);
             let _ = SetForegroundWindow(menu_owner);
             let cmd = TrackPopupMenu(
                 hmenu,
@@ -4435,6 +4769,7 @@ pub unsafe fn show_taskbar_ri_menu(pt_opt: Option<POINT>) {
                 None,
             );
             let _ = PostMessageW(menu_owner, WM_NULL, WPARAM(0), LPARAM(0));
+            SetWindowLongPtrW(menu_owner, GWLP_USERDATA, 0);
             let _ = DestroyMenu(hmenu);
 
             let cmd_id = cmd.0 as usize;
@@ -4525,6 +4860,12 @@ pub unsafe fn show_taskbar_ri_menu(pt_opt: Option<POINT>) {
         }
     }
 
+    if !menu_font.0.is_null() {
+        let _ = DeleteObject(menu_font);
+    }
+    if !bg_brush.0.is_null() {
+        let _ = DeleteObject(bg_brush);
+    }
     if !host_hwnd.0.is_null() {
         let _ = DestroyWindow(host_hwnd);
     }
@@ -5057,8 +5398,30 @@ mod tests {
         assert_eq!(val["category"], "UserDict");
         assert_eq!(val["tab"], "UserDict");
         assert_eq!(val["focus"], "CorelDRAW");
-        assert!(val["ts"].as_u64().unwrap_or(0) > 0);
+        assert_eq!(val["ts"].as_u64().unwrap_or(0) > 0, true);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_popup_menu_theme_palette_and_shortcut_split_261206() {
+        let dark = PopupMenuThemePalette::for_theme(true);
+        assert_eq!(dark.bg, COLORREF(0x00221E1E));
+        assert_eq!(dark.accent, COLORREF(0x0099D334));
+        assert_eq!(dark.text, COLORREF(0x00ECE8E8));
+
+        let light = PopupMenuThemePalette::for_theme(false);
+        assert_eq!(light.bg, COLORREF(0x00F0F5F7));
+        assert_eq!(light.accent, COLORREF(0x00699605));
+        assert_eq!(light.text, COLORREF(0x00211D1C));
+
+        assert_eq!(
+            split_menu_label_shortcut("泛歐／羅馬字模式 (歐)\tCtrl/Shift + CapsLock"),
+            ("泛歐／羅馬字模式 (歐)", Some("Ctrl/Shift + CapsLock"))
+        );
+        assert_eq!(
+            split_menu_label_shortcut("偏好設定中心 (&S)..."),
+            ("偏好設定中心 (&S)...", None)
+        );
     }
 }

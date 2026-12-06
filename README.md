@@ -4,13 +4,13 @@
 ### Responsive Universal Human Input — Written in 100% Pure Rust
 
 > **「如雲行水流自在歡喜」**  
-> **RuhI**（**R**esponsive **U**niversal **H**uman **I**nput，梵語字根 *Ruh / Rūhi* 意為「萌芽、生長、向上攀升」），是一款完全採用純 Rust 打造的次世代自適應通用人本輸入法與語意調校系統；**現推進至 `v0.9.9.12.6`（`2026-12-06`），新增第十一種輸入模式 `[拼] 漢語／通用拼音`（免切換雙軌相容）**，並備妥 Windows 10/11 正式安裝版（`.exe` 與 `.zip`）暨全專案跨平台開源原始碼。
+> **RuhI**（**R**esponsive **U**niversal **H**uman **I**nput，梵語字根 *Ruh / Rūhi* 意為「萌芽、生長、向上攀升」），是一款完全採用純 Rust 打造的次世代自適應通用人本輸入法與語意調校系統；**現推進至 `v0.9.9.12.6`（`2026-12-06`），新增第十一種輸入模式 `[拼] 漢語／通用拼音`（免切換雙軌相容）、換裝 `#F58634` 全新品牌標誌並一致化右鍵選單深淺色主題**，備妥 Windows 10/11 正式安裝版（`.exe` 與 `.zip`）暨全專案跨平台開源原始碼。
 
 [![Version](https://img.shields.io/badge/version-v0.9.9.12.6-blue.svg)]()
 [![Rust](https://img.shields.io/badge/language-Rust%202021-orange.svg)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%2011%2F10%20(v0.9.9.12.6)%20%7C%20Android%2FmacOS%2FLinux%20(Source)-blue.svg)]()
 [![License](https://img.shields.io/badge/license-Apache%202.0-green.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-429%20passed-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/tests-435%20passed-brightgreen.svg)]()
 [![LINE OpenChat](https://img.shields.io/badge/LINE%20%E7%A4%BE%E7%BE%A4-%E5%A6%82%E5%96%9C%E9%80%9A%E7%94%A8%E6%99%BA%E6%85%A7%E5%9E%8B%E8%BC%B8%E5%85%A5%E6%B3%95-00C300.svg)](https://line.me/ti/g2/iyLVoHye-Ho49K9SzQBaftTgFzej7stw9S1jSw?utm_source=invitation&utm_medium=link_copy&utm_campaign=default)
 
 </div>

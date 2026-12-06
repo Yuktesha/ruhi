@@ -35,7 +35,7 @@
 | **`typing_tw.tsv`**（4,256 句／48,911 字） | **雙向神經 (`λ=4.5`，`v0.9.7.11.29` 凍結基準)** | **`6.10%`** | **`2,982`** | **`58.06%` (`2,471 / 4,256`)** | 相對離線 `-32.32%`（`-1,424` 字錯）（`2026-11-30` 本次未觸碰盲測集，待 `v1.0.0` 凍結終檢）；分項：`wikilivres 6.81% (768)` / `wikipedia 4.28% (1,029)` / `wikisource 8.74% (1,185)` |
 
 - **雙向側車延遲基準（`ruhi_reranker --bench --threads 8`）**：`mode = bidirectional`、`max_trie_nodes = 200`、`workers = 8`、`n = 14` 測得 **`p50 = 12.55 ms`｜`p95 = 31.27 ms`｜`max = 31.27 ms`**；`#8 prefix-kv-cache`（`prefix_chars = 27`）實測 `cold_miss = 14.09 ms` ➔ `warm_hit = 11.20 ms`（`speedup = 1.26x`、`max_drift = 0.00e0`、`它(-25.596) vs 他(-27.329)`）。
-- **自動化測試與規範檢核（`2026-12-06` `v0.9.9.12.6` 實測）**：`lint_scoring_rules.py --full` **`0` 違規**（`70,257` 行）、`ruhi-core --release --lib` **`341 passed; 0 failed; 9 ignored`**（既有疑難案例；含 `test_array_collision_audit_and_auto_handover_delivery_261019` 與拼音雙軌測試）、`ruhi-tsf --lib` **`41 passed; 0 failed`**（含 COM ABI 佈局不變性、BOM 解析與韓文兩式 Shift 檢查）、`ruhi-session` **`25 passed; 0 failed`**、`ruhi-settings` **`22 passed; 0 failed`**（`18 lib + 2 main + 2 ruhi_backup`）、`ruhi-android-jni` `cargo check` **`0` 錯誤**，`ruhi-tsf --release` 編譯 **`0` 警告**，`ruhi_eval --set dev --gate` **`PASS`**（`3.09%` CER / `1,387` 字錯 / `76.46%` 整句命中）。
+- **自動化測試與規範檢核（`2026-12-06` `v0.9.9.12.6` 實測，合計 `435 passed; 0 failed`）**：`lint_scoring_rules.py --full` **`0` 違規**（`70,494` 行）、`ruhi-core --release --lib` **`342 passed; 0 failed; 9 ignored`**＋整合測試 **`4 passed; 0 failed; 1 ignored`**（含 `test_array_collision_audit_and_auto_handover_delivery_261019`、拼音雙軌測試與雙鍵盤實戰迴歸測試）、`ruhi-tsf --lib` **`42 passed; 0 failed`**（含 COM ABI 佈局不變性、BOM 解析、韓文兩式 Shift 與右鍵選單主題調色盤檢查）、`ruhi-session` **`25 passed; 0 failed`**、`ruhi-settings` **`22 passed; 0 failed`**（`18 lib + 2 main + 2 ruhi_backup`）、`ruhi-android-jni` `cargo check` **`0` 錯誤**，`ruhi-tsf --release` 編譯 **`0` 警告**，`ruhi_eval --set dev --gate` **`PASS`**（`3.09%` CER / `1,387` 字錯 / `76.46%` 整句命中）。
 
 ---
 
@@ -79,6 +79,10 @@
 11. **`2026-12-06` `v0.9.9.12.6` 新增第 11 種輸入模式 `[拼] 漢語／通用拼音`（免切換雙軌相容）**：
    - **零 COM ABI 變動雙軌拼音引擎（[`ruhi-core/src/pinyin/`](../ruhi-core/src/pinyin/mod.rs) ＋ [`lattice.rs`](../ruhi-core/src/router/lattice.rs)）**：建置 416+ 音節漢語／通用拼音表與 DP 連續音節切分器，支援兩式同句混打、`si`（`ㄙ`/`ㄒㄧ`）與 `ci`（`ㄘ`/`ㄑㄧ`）雙軌槽位交由 `ViterbiRouter`／`TransitionEngine` 語境消歧、隔音符 `'`、`ü`/`u:` 轉寫、`'` 後選填聲調 `'1..=5` 濾波，以及 `OnceLock` 旁表執行期狀態與階段選字記憶，直接共用既有 `LexiconManager` 與構式／`C6` 模型。
    - **全端與跨平台整合**：納入 `ALL_MODES` 第 11 種正式模式（ID `"pinyin"`，徽章 `"拼"`，選字鍵 `1..=9`），接通 [`ruhi-tsf`](../ruhi-tsf/src/service.rs)（選單 ID `2015`）、[`ruhi-session`](../ruhi-session/src/session.rs)、[`ruhi-settings`](../ruhi-settings/src/main.rs)、[`ruhi-linux`](../ruhi-linux/src/ruhi_fcitx5.cpp)、[`ruhi-macos`](../ruhi-macos/Sources/RuhiInputController.swift) 與 [`ruhi-android`](../ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/ui/SoftKeyboardLayouts.kt)，全系統版號對齊 **`0.9.9.12.6`**。
+12. **`2026-12-06` `v0.9.9.12.6` 新品牌標誌、實戰語意精修暨右鍵選單深淺色主題對齊（已發布 GitHub Release `v0.9.9.12.6`）**：
+   - **全平台品牌標誌更新**：自 [`LOGO.svg`](../LOGO.svg)（`#F58634`）重建 `.ico`、內嵌 RLE 圖資與 Android Vector／Adaptive Icon（[`about_dialog.rs`](../ruhi-tsf/src/about_dialog.rs)、[`ruhi-settings/src/main.rs`](../ruhi-settings/src/main.rs)）。
+   - **實戰構式消歧與英文後中文句號**：[`classical_register.rs`](../ruhi-core/src/router/classical_register.rs) 新增「所以＋可以」現代否定與介面詞錨點（修正 `預設` 誤判為 `欲社`）；[`constructions.rs`](../ruhi-core/src/router/constructions.rs) 新增 `slot_d291`（修正 `並換了新…以對齊…` 暨對應護欄）；[`engine.rs`](../ruhi-core/src/engine.rs) 調整 `resolve_punctuation_char` 使英文縮寫後鍵入 `.` 輸出 `。` 並維持 `1.5`/`v0.9`/`C++` 為半形。
+   - **工作列右鍵選單主題一致化**：[`candidate_window.rs`](../ruhi-tsf/src/candidate_window.rs) 之 `show_taskbar_ri_menu` 改採 `MFT_OWNERDRAW` 暨 `MENUINFO` 底色刷，完全對齊深淺色調色盤。
 
 ---
 

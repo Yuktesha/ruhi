@@ -19318,6 +19318,242 @@ impl TransitionEngine {
 
         bonus.clamp(-35.0, 35.0)
     }
+
+    #[inline(never)]
+    fn slot_d291(&self, ctx: &SubRuleCtx<'_>) -> f64 {
+        let mut bonus = 0.0f64;
+        let curr_word = ctx.curr_word;
+        let curr_bopomofo = ctx.curr_bopomofo;
+        let prev_word = ctx.prev_word;
+        let prev2_word = ctx.prev2_word;
+        let start_idx = ctx.start_idx;
+        let end_idx = ctx.end_idx;
+        let dag = ctx.dag;
+        let right_nodes = ctx.right_nodes_at_end;
+
+        let has_aspect_le_at = |pos: usize| -> bool {
+            dag.get(&pos).is_some_and(|ns| {
+                let has_le = ns
+                    .iter()
+                    .any(|m| m.word == "了" && m.bopomofo == "˙ㄌㄜ");
+                let has_le_compound = ns
+                    .iter()
+                    .any(|m| m.length() >= 2 && m.word.starts_with('了') && m.weight >= 180);
+                has_le && !has_le_compound
+            })
+        };
+
+        // 1. 「並換了」vs「病患了」（拓撲結構 III/IX：病患為人稱名詞，不可直接接體標記「了」）
+        if curr_word == "病患"
+            && has_aspect_le_at(end_idx)
+            && dag.get(&start_idx).is_some_and(|ns| ns.iter().any(|m| m.word == "並"))
+        {
+            bonus -= 32.0;
+        } else if curr_word == "並"
+            && curr_bopomofo == "ㄅㄧㄥˋ"
+            && right_nodes.iter().any(|v| {
+                matches!(
+                    v.word.as_str(),
+                    "換" | "改" | "修" | "刪" | "加" | "補" | "推" | "寫"
+                ) && has_aspect_le_at(v.end_idx)
+            })
+        {
+            bonus += 24.0;
+        } else if curr_word == "換"
+            && curr_bopomofo == "ㄏㄨㄢˋ"
+            && prev_word == "並"
+            && has_aspect_le_at(end_idx)
+        {
+            bonus += 24.0;
+        }
+
+        // 2. 「換了新」vs「換了心」（句子在英文名詞如 LOGO 斷開時，替換動詞接「了」選「新」，情意動詞接「了」保護「心」）
+        if matches!(curr_word, "新" | "心")
+            && curr_bopomofo == "ㄒㄧㄣ"
+            && prev_word == "了"
+        {
+            let shatters_heart_compound = dag.get(&start_idx).is_some_and(|ns| {
+                ns.iter()
+                    .any(|m| m.length() >= 2 && m.word.starts_with('心') && m.weight >= 180)
+            }) || right_nodes.iter().any(|m| {
+                matches!(
+                    m.word.as_str(),
+                    "情" | "理" | "裡" | "中" | "態" | "得" | "意" | "事" | "聲" | "臟"
+                        | "跳" | "眼" | "願" | "血" | "思" | "計" | "軟" | "疼" | "痛" | "煩"
+                        | "安" | "急" | "虛" | "慌" | "寒" | "碎" | "靜" | "動"
+                )
+            });
+            let is_replace_verb = |w: &str| {
+                matches!(
+                    w,
+                    "換" | "更換" | "換上" | "改" | "買" | "做" | "寫" | "推" | "推出"
+                        | "建" | "建立" | "新增" | "裝" | "安裝" | "設計" | "套用" | "採用"
+                        | "發布" | "上線" | "開" | "開啟"
+                )
+            };
+            let is_emotion_heart_verb = |w: &str| {
+                matches!(
+                    w,
+                    "變" | "死" | "寒" | "傷" | "動" | "定" | "放" | "碎" | "涼" | "灰" | "揪"
+                )
+            };
+            if is_replace_verb(prev2_word) && !shatters_heart_compound {
+                if curr_word == "新" {
+                    bonus += 26.0;
+                } else {
+                    bonus -= 24.0;
+                }
+            } else if is_emotion_heart_verb(prev2_word)
+                && (right_nodes.is_empty()
+                    || right_nodes.iter().any(|m| {
+                        matches!(
+                            m.word.as_str(),
+                            "的" | "嗎" | "吧" | "呢" | "啊" | "啦" | "了"
+                        )
+                    }))
+            {
+                if curr_word == "心" {
+                    bonus += 26.0;
+                } else {
+                    bonus -= 24.0;
+                }
+            }
+        }
+
+        // 3. 「對齊」vs「對＋其」（拓撲結構 III：雙向對齊語境加分 vs「對其進行」保護）
+        let is_formal_duiqi_verb = |w: &str| {
+            matches!(
+                w,
+                "進行" | "提出" | "實施" | "採行" | "展開" | "發出" | "表達" | "施加"
+                    | "造成" | "產生" | "影響" | "負責" | "加以" | "予以" | "作出" | "做出"
+                    | "保持" | "採取" | "給予" | "提供" | "表示" | "感到" | "充滿" | "抱持"
+                    | "調查" | "審查" | "評估" | "檢討" | "限制" | "管制" | "制裁" | "課稅"
+                    | "開罰" | "提告" | "究責" | "要求" | "強調" | "指出"
+            )
+        };
+        let is_align_left = |w: &str| {
+            matches!(
+                w,
+                "以" | "已" | "來" | "去" | "要" | "能" | "可" | "可以" | "並" | "再" | "先"
+                    | "重新" | "自動" | "手動" | "完全" | "精準" | "垂直" | "水平" | "置中"
+                    | "靠左" | "靠右" | "上下" | "左右" | "兩端" | "雙句" | "語意" | "資料"
+                    | "時間" | "版本" | "風格" | "設計" | "介面" | "像素" | "格線" | "邊緣"
+                    | "中心"
+            )
+        };
+        let is_align_right = |w: &str| {
+            matches!(
+                w,
+                "目前" | "其他" | "既有" | "原有" | "現行" | "最新" | "新版" | "舊版"
+                    | "上方" | "下方" | "左側" | "右側" | "中央" | "中心" | "邊緣" | "格線"
+                    | "網格" | "版面" | "設計" | "風格" | "規格" | "標準" | "基準" | "版本"
+                    | "介面" | "文字" | "段落" | "標題" | "欄位" | "圖示" | "元件" | "系統"
+                    | "架構" | "目標" | "方向" | "需求" | "進度" | "完畢" | "完成" | "好"
+                    | "了" | "後" | "時"
+            )
+        };
+        if curr_word == "對齊" {
+            if right_nodes.iter().any(|m| is_formal_duiqi_verb(&m.word)) {
+                bonus -= 24.0;
+            } else if is_align_left(prev_word)
+                || right_nodes.iter().any(|m| is_align_right(&m.word))
+            {
+                bonus += 32.0;
+            }
+        } else if curr_word == "對"
+            && curr_bopomofo == "ㄉㄨㄟˋ"
+            && dag
+                .get(&start_idx)
+                .is_some_and(|ns| ns.iter().any(|m| m.word == "對齊"))
+        {
+            if let Some(q_node) = right_nodes
+                .iter()
+                .find(|m| m.word == "其" && m.bopomofo == "ㄑㄧˊ")
+            {
+                let after_q = dag.get(&q_node.end_idx);
+                let after_has_formal = after_q
+                    .is_some_and(|ns| ns.iter().any(|m| is_formal_duiqi_verb(&m.word)));
+                let after_has_align_right = after_q
+                    .is_some_and(|ns| ns.iter().any(|m| is_align_right(&m.word)));
+                if !after_has_formal && (is_align_left(prev_word) || after_has_align_right) {
+                    bonus -= 22.0;
+                }
+            }
+        } else if curr_word == "其"
+            && curr_bopomofo == "ㄑㄧˊ"
+            && prev_word == "對"
+            && start_idx >= 1
+            && dag
+                .get(&(start_idx - 1))
+                .is_some_and(|ns| ns.iter().any(|m| m.word == "對齊"))
+        {
+            let right_has_formal = right_nodes.iter().any(|m| is_formal_duiqi_verb(&m.word));
+            let right_has_align = right_nodes.iter().any(|m| is_align_right(&m.word));
+            if !right_has_formal && (is_align_left(prev2_word) || right_has_align) {
+                bonus -= 22.0;
+            }
+        }
+
+        // 4. 目的連詞「以」vs 完成副詞「已」（「以對齊／以配合／以確保…」vs「已對齊完畢」）
+        if matches!(curr_word, "以" | "已") && curr_bopomofo == "ㄧˇ" {
+            let is_prev_compound_left = |w: &str| {
+                matches!(
+                    w,
+                    "可" | "所" | "何" | "足" | "難" | "得" | "用" | "藉" | "加" | "予" | "據" | "賴"
+                )
+            };
+            let shatters_yi_compound = is_prev_compound_left(prev_word)
+                || (start_idx >= 1
+                    && dag.get(&(start_idx - 1)).is_some_and(|ns| {
+                        ns.iter()
+                            .any(|m| m.length() == 2 && (m.word.ends_with('以') || m.word.ends_with('已')))
+                    }));
+            if !shatters_yi_compound {
+                let purposive_v = right_nodes.iter().find(|m| {
+                    matches!(
+                        m.word.as_str(),
+                        "對齊" | "配合" | "符合" | "因應" | "滿足" | "確保" | "維持" | "避免"
+                            | "防止" | "利於" | "便於" | "方便" | "加速" | "提升" | "改善" | "促進"
+                            | "達成" | "統一" | "支援" | "減少" | "降低" | "簡化" | "強化" | "保護"
+                            | "保障" | "維護" | "取代" | "替代" | "解決"
+                    )
+                });
+                if let Some(v_node) = purposive_v {
+                    let v_completed = dag.get(&v_node.end_idx).is_some_and(|ns| {
+                        ns.iter().any(|m| {
+                            matches!(
+                                m.word.as_str(),
+                                "完畢" | "完成" | "好了" | "好" | "了" | "過"
+                            )
+                        })
+                    });
+                    let is_perf_subj = |w: &str| {
+                        matches!(
+                            w,
+                            "早" | "業" | "既" | "皆" | "現" | "目前" | "如今" | "我" | "你"
+                                | "他" | "她" | "它" | "我們" | "你們" | "他們" | "雙方" | "大家"
+                                | "系統" | "團隊"
+                        )
+                    };
+                    if v_completed {
+                        if curr_word == "已" {
+                            bonus += 24.0;
+                        } else {
+                            bonus -= 20.0;
+                        }
+                    } else if !is_perf_subj(prev_word) {
+                        if curr_word == "以" {
+                            bonus += 28.0;
+                        } else {
+                            bonus -= 24.0;
+                        }
+                    }
+                }
+            }
+        }
+
+        bonus.clamp(-35.0, 35.0)
+    }
 }
 
 static DISPATCH_SPECS: &[DispatchSlotSpec] = &[
@@ -19612,4 +19848,5 @@ static DISPATCH_SPECS: &[DispatchSlotSpec] = &[
     DispatchSlotSpec { rule_id: "cjk_sub_guard_rbl_round8_nine_live_constructions", words: &["可以", "已", "渴", "檔案", "建立", "當", "按鍵", "案件", "按", "力", "舊", "就", "到貨", "倒貨", "或者", "或", "部", "不", "事", "不是", "坐", "出", "作出", "做出", "動畫", "話", "動", "誓死", "是", "死的", "花瓣", "花", "瓣", "辦", "半", "毛錢", "錢", "前", "的", "地", "正經", "政經"], eval: TransitionEngine::slot_d288 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_rbm_round9_six_live_constructions", words: &["一家親", "侵蝕", "常在", "長在"], eval: TransitionEngine::slot_d289 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_v098_er_yiji", words: &["而", "兒", "已極", "以及", "先驗", "鮮豔"], eval: TransitionEngine::slot_d290 },
+    DispatchSlotSpec { rule_id: "cjk_sub_guard_v099_live_six_constructions", words: &["病患", "並", "換", "新", "心", "對齊", "對", "其", "以", "已"], eval: TransitionEngine::slot_d291 },
 ];
