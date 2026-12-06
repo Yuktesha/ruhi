@@ -158,7 +158,7 @@ def build_assets() -> None:
         panel = Image.new("RGBA", (720, 180), (*bg_rgb, 255))
 
         icon_canvas = Image.new("RGBA", (128, 128), (0, 0, 0, 0))
-        icon_canvas = composite_layer_over(icon_canvas, ruhi_alpha, (0xEA, 0x5B, 0x24))
+        icon_canvas = composite_layer_over(icon_canvas, ruhi_alpha, (0xF5, 0x86, 0x34))
         icon_sm = icon_canvas.resize((56, 56), Image.Resampling.BILINEAR)
         panel.alpha_composite(icon_sm, (24, 24))
 

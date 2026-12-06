@@ -4571,7 +4571,7 @@ impl RuhiStudioApp {
         let (w, h, layers) = Self::decode_rlgo_layers(RLE1, 1)?;
         let total = w.checked_mul(h)?;
         let alphas = &layers[0];
-        let brand = [0xEAu32, 0x5B, 0x24];
+        let brand = [0xF5u32, 0x86, 0x34];
         let mut out = vec![0u8; total * 4];
         for (i, &sa_u8) in alphas.iter().enumerate() {
             if sa_u8 == 0 {
@@ -5765,10 +5765,10 @@ mod studio_logo_tests {
         assert_eq!(straight.len(), 128 * 128 * 4);
         assert_eq!(premul.len(), 128 * 128 * 4);
 
-        assert!(has_color(&premul, [0xEA, 0x5B, 0x24]) > 100);
+        assert!(has_color(&premul, [0xF5, 0x86, 0x34]) > 100);
         let straight_orange_count = straight
             .chunks_exact(4)
-            .filter(|px| px[3] >= 200 && px[0] == 0xEA && px[1] == 0x5B && px[2] == 0x24)
+            .filter(|px| px[3] >= 200 && px[0] == 0xF5 && px[1] == 0x86 && px[2] == 0x34)
             .count();
         assert!(straight_orange_count > 100);
         assert!(straight

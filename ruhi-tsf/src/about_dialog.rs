@@ -29,7 +29,7 @@ const STUDIO_INK_LIGHT: [u8; 3] = [0x2F, 0x31, 0x8B];
 const STUDIO_INK_DARK: [u8; 3] = [0xE8, 0xEE, 0xF8];
 const STUDIO_CYAN: [u8; 3] = [0x00, 0xA2, 0xE9];
 const STUDIO_MAGENTA: [u8; 3] = [0xE4, 0x00, 0x82];
-const RUHI_ORANGE: [u8; 3] = [0xEA, 0x5B, 0x24];
+const RUHI_ORANGE: [u8; 3] = [0xF5, 0x86, 0x34];
 
 const BASE_CLIENT_W: f32 = 460.0;
 const BASE_CLIENT_H: f32 = 308.0;
@@ -205,7 +205,7 @@ pub(crate) fn render_studio_logo_premul_rgba(is_dark: bool) -> Option<(u32, u32,
     Some((w, h, rgba))
 }
 
-/// 產生如喜 `#EA5B24` 品牌圖示預乘 RGBA8 紋理 (`128x128`)
+/// 產生如喜 `#F58634` 品牌圖示預乘 RGBA8 紋理 (`128x128`)
 pub(crate) fn render_ruhi_icon_premul_rgba() -> Option<(u32, u32, Vec<u8>)> {
     let (w, h, layers) = decode_rlgo(RUHI_ICON_RLE1)?;
     if layers.is_empty() {
