@@ -16,6 +16,7 @@ pub mod discourse_reranker;
 pub mod rlnm;
 pub mod neural_reranker;
 pub mod variant_prefs;
+pub mod generated_gold_continual_lm;
 pub mod generated_gold_lm;
 pub mod generated_gold_lm_pack;
 pub mod gold_lm;

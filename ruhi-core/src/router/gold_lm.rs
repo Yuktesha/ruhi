@@ -16,6 +16,7 @@ use std::sync::{OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 
+use super::generated_gold_continual_lm as gcl;
 use super::generated_gold_lm as g;
 use super::generated_gold_lm_pack as gp;
 use super::generated_gold_tokenizer as gtk;
@@ -229,6 +230,8 @@ pub struct GoldSemanticAnalyst {
     user_bi_counts: HashMap<(String, String), u32>,
     user_tri_counts: HashMap<(String, String, String), u32>,
     user_correction_deltas: HashMap<(String, String), f64>,
+    episodic_memory: gcl::EpisodicMemory,
+    pub episodic_correction_count: usize,
 }
 
 impl Default for GoldSemanticAnalyst {
@@ -253,6 +256,8 @@ impl GoldSemanticAnalyst {
             user_bi_counts: HashMap::new(),
             user_tri_counts: HashMap::new(),
             user_correction_deltas: HashMap::new(),
+            episodic_memory: gcl::episodic_new(0.95, 1.5),
+            episodic_correction_count: 0,
         }
     }
 
@@ -719,6 +724,101 @@ impl GoldSemanticAnalyst {
             .collect()
     }
 
+    pub fn record_episodic_correction(&mut self, prev: &str, wrong: &str, right: &str) {
+        let w = wrong.trim();
+        let r = right.trim();
+        if w.is_empty() || r.is_empty() || w == r {
+            return;
+        }
+        let p = prev.trim();
+        let prev_s = if p.is_empty() {
+            "<bos>".to_string()
+        } else {
+            p.to_string()
+        };
+        gcl::episodic_record_correction_ref(
+            &mut self.episodic_memory,
+            &prev_s,
+            &w.to_string(),
+            &r.to_string(),
+        );
+        self.episodic_correction_count = self.episodic_memory.correction_count.max(0) as usize;
+    }
+
+    pub fn episodic_delta_for(&self, prev: &str, cand: &str) -> f64 {
+        if self.episodic_correction_count == 0 {
+            return 0.0;
+        }
+        let c = cand.trim();
+        if c.is_empty() {
+            return 0.0;
+        }
+        let p = prev.trim();
+        let prev_s = if p.is_empty() {
+            "<bos>".to_string()
+        } else {
+            p.to_string()
+        };
+        gcl::episodic_score_delta_ref(&self.episodic_memory, &prev_s, &c.to_string())
+    }
+
+    pub fn save_gllr_bytes(&self) -> Option<Vec<u8>> {
+        let entry = self.transformer_v2_models.first()?;
+        let lora_gcl = gcl::gold_transformer_v2::Tlm2Lora {
+            vocab_size: entry.lora.vocab_size,
+            d_model: entry.lora.d_model,
+            rank: entry.lora.rank,
+            alpha: entry.lora.alpha,
+            a_mat: entry.lora.a_mat.clone(),
+            b_mat: entry.lora.b_mat.clone(),
+        };
+        Some(gcl::gllr_encode_lora_ref(&lora_gcl))
+    }
+
+    pub fn load_gllr_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let raw = bytes.to_vec();
+        let res = gcl::gllr_decode_lora_ref(&raw);
+        if !gcl::gllr_status_ok_ref(&res.status) {
+            return Err(format!("invalid GLLR0001 LoRA payload: {:?}", res.status));
+        }
+        let target = self
+            .transformer_v2_models
+            .iter_mut()
+            .find(|e| {
+                e.model.cfg.vocab_size == res.lora.vocab_size
+                    && e.model.cfg.d_model == res.lora.d_model
+            })
+            .ok_or_else(|| {
+                format!(
+                    "no mounted GLMT2 model matches GLLR0001 shape ({}x{})",
+                    res.lora.vocab_size, res.lora.d_model
+                )
+            })?;
+        target.lora = gt2::Tlm2Lora {
+            vocab_size: res.lora.vocab_size,
+            d_model: res.lora.d_model,
+            rank: res.lora.rank,
+            alpha: res.lora.alpha,
+            a_mat: res.lora.a_mat,
+            b_mat: res.lora.b_mat,
+        };
+        target.lora_steps = target.lora_steps.max(1);
+        Ok(())
+    }
+
+    pub fn save_gllr_file(&self, path: &Path) -> Result<(), String> {
+        let bytes = self
+            .save_gllr_bytes()
+            .ok_or_else(|| "no GLMT2 LoRA adapter mounted to save".to_string())?;
+        fs::write(path, bytes).map_err(|e| format!("failed to write {}: {}", path.display(), e))
+    }
+
+    pub fn load_gllr_file(&mut self, path: &Path) -> Result<(), String> {
+        let bytes =
+            fs::read(path).map_err(|e| format!("failed to read {}: {}", path.display(), e))?;
+        self.load_gllr_bytes(&bytes)
+    }
+
     fn mount_sem_vecs_only_from_tsv(&mut self, path: &Path) {
         let Ok(content) = fs::read_to_string(path) else {
             return;
@@ -884,6 +984,29 @@ impl GoldSemanticAnalyst {
                     cand.sem_score += bonus;
                     cand.total_score += bonus;
                 }
+                out.sort_by(|a, b| {
+                    b.total_score
+                        .partial_cmp(&a.total_score)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+            }
+        }
+        if out.len() > 1 && self.episodic_correction_count > 0 {
+            let mut ep_changed = false;
+            for cand in &mut out {
+                let d_raw = self.episodic_delta_for(prev1, &cand.text);
+                let ep = if d_raw != 0.0 {
+                    d_raw
+                } else {
+                    self.episodic_delta_for(&prev1_s, &cand.text)
+                };
+                if ep != 0.0 {
+                    cand.sem_score += ep;
+                    cand.total_score += ep;
+                    ep_changed = true;
+                }
+            }
+            if ep_changed {
                 out.sort_by(|a, b| {
                     b.total_score
                         .partial_cmp(&a.total_score)
@@ -1728,6 +1851,9 @@ impl GoldSemanticAnalyst {
                     if self
                         .user_correction_deltas
                         .contains_key(&(boundary_prev1.to_string(), first_node.word.clone()))
+                        || (self.episodic_correction_count > 0
+                            && (self.episodic_delta_for(boundary_prev1, &first_node.word) != 0.0
+                                || self.episodic_delta_for(ctx_prefix, &first_node.word) != 0.0))
                     {
                         has_corr_hit = true;
                         explicit_hits += 1;
@@ -1781,11 +1907,19 @@ impl GoldSemanticAnalyst {
                 corr_raw_scores.push(None);
                 continue;
             }
-            let sc = self
+            let mut sc = self
                 .user_correction_deltas
                 .get(&(boundary_prev1.to_string(), nodes[0].word.clone()))
                 .copied()
                 .unwrap_or(0.0);
+            if self.episodic_correction_count > 0 {
+                let ep = self.episodic_delta_for(boundary_prev1, &nodes[0].word);
+                sc += if ep != 0.0 {
+                    ep
+                } else {
+                    self.episodic_delta_for(ctx_prefix, &nodes[0].word)
+                };
+            }
             if idx == 0 {
                 corr_base = Some(sc);
             }
@@ -4017,5 +4151,79 @@ B\t量子\t晶騙\t-8.0
             &"座".to_string(),
         );
         assert!(after_sc > before_sc);
+    }
+
+    #[test]
+    fn episodic_memory_single_shot_flips_candidate_ranking() {
+        let mut analyst = GoldSemanticAnalyst::with_builtin_multilang();
+        let cands = vec![
+            GoldCandInput {
+                surface: "恩".to_string(),
+                lang_code: Some("zh_TW".to_string()),
+                lex_logp: -0.5,
+                sem_vec: None,
+            },
+            GoldCandInput {
+                surface: "嗯".to_string(),
+                lang_code: Some("zh_TW".to_string()),
+                lex_logp: -0.6,
+                sem_vec: None,
+            },
+        ];
+        let before = analyst.rerank_candidates("", "請問", &cands);
+        assert_eq!(before[0].text, "恩");
+
+        // L1 single-shot episodic correction immediately flips preference
+        analyst.record_episodic_correction("請問", "恩", "嗯");
+        assert_eq!(analyst.episodic_correction_count, 1);
+        assert!(analyst.episodic_delta_for("請問", "嗯") > 0.0);
+        assert!(analyst.episodic_delta_for("請問", "恩") < 0.0);
+
+        let after = analyst.rerank_candidates("", "請問", &cands);
+        assert_eq!(after[0].text, "嗯");
+    }
+
+    #[test]
+    fn gllr_persistent_lora_roundtrip_and_tamper_guard() {
+        let corpus = vec![
+            "如喜通用智慧輸入".to_string(),
+            "作品豔驚四座".to_string(),
+        ];
+        let tok = gtk::bpe_train_ref(&corpus, 4, 2);
+        let model = gt2::tlm2_init_ref(&tok.vocab, 2, 16, 2, 32, 14, 20261209);
+        let qm = gt2::tlm2_quantize_ref(&model);
+        let qm_pack = gt2::qtlm2_encode_pack_ref(&qm);
+
+        let mut analyst = GoldSemanticAnalyst::new();
+        analyst
+            .mount_glmt2_bytes("zh_tw_v2", "idioms", 1.0, &qm_pack)
+            .expect("mount GLMT2");
+        analyst.record_correction("技", "敬", "座", "");
+        let expected_a = analyst.transformer_v2_models[0].lora.a_mat.clone();
+        let expected_b = analyst.transformer_v2_models[0].lora.b_mat.clone();
+
+        let mut bytes = analyst.save_gllr_bytes().expect("save GLLR0001 bytes");
+        assert!(bytes.starts_with(gcl::GLLR_MAGIC.as_bytes()));
+
+        // Mount fresh instance and restore persistent LoRA weights
+        let mut restored = GoldSemanticAnalyst::new();
+        restored
+            .mount_glmt2_bytes("zh_tw_v2", "idioms", 1.0, &qm_pack)
+            .expect("mount GLMT2 fresh");
+        restored.load_gllr_bytes(&bytes).expect("load GLLR0001 bytes");
+        assert_eq!(restored.transformer_v2_models[0].lora.a_mat.len(), expected_a.len());
+        assert_eq!(restored.transformer_v2_models[0].lora.b_mat.len(), expected_b.len());
+        for (a, b) in restored.transformer_v2_models[0].lora.a_mat.iter().zip(expected_a.iter()) {
+            assert!((a - b).abs() < 1e-6, "a_mat mismatch {} vs {}", a, b);
+        }
+        for (a, b) in restored.transformer_v2_models[0].lora.b_mat.iter().zip(expected_b.iter()) {
+            assert!((a - b).abs() < 1e-6, "b_mat mismatch {} vs {}", a, b);
+        }
+        assert!(restored.transformer_v2_models[0].lora_steps >= 1);
+
+        // Tamper payload -> SHA-256 verification must reject
+        let idx = bytes.len() - 4;
+        bytes[idx] ^= 0x5A;
+        assert!(restored.load_gllr_bytes(&bytes).is_err());
     }
 }
