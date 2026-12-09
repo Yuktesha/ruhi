@@ -92,6 +92,12 @@ pub const ALL_MODES: &[ModeDescriptor] = &[
         short_badge: "歐",
         aliases: &["english", "en", "latin", "western", "euro", "sanskrit"],
     },
+    ModeDescriptor {
+        id: "auto",
+        display_name: "通用自動辨識",
+        short_badge: "通",
+        aliases: &["auto", "universal", "smart", "gold_auto"],
+    },
 ];
 
 /// 依輸入模式識別碼或別名查找唯一權威描述子
@@ -110,7 +116,7 @@ pub fn mode_picker_options(exclude_mode: Option<&str>) -> Vec<(String, String)> 
         .unwrap_or("");
     ALL_MODES
         .iter()
-        .filter(|d| d.id != excluded)
+        .filter(|d| d.id != excluded && d.id != "auto")
         .map(|d| {
             (
                 d.id.to_string(),
@@ -236,6 +242,8 @@ pub struct RuhiEngine {
     pub raw_ascii_buffer: String,
     pub is_latin_mode: bool,
     pub prior_was_english: bool,
+    /// `auto` 通用自動辨識模式下的跨句大千布局慣性記憶（僅記憶體執行期狀態；許氏軌輸入時自動關閉）
+    pub auto_prefer_standard: bool,
     pub western: crate::western::WesternEngine,
     pub last_committed_word: String,
     pub active_geo_context: String,
@@ -370,6 +378,7 @@ impl Default for RuhiEngine {
             raw_ascii_buffer: String::new(),
             is_latin_mode: false,
             prior_was_english: false,
+            auto_prefer_standard: false,
             western: crate::western::WesternEngine::new(),
             last_committed_word: String::new(),
             active_geo_context: String::new(),
@@ -701,7 +710,7 @@ impl RuhiEngine {
     fn ensure_active_mode_table_loaded(&mut self) {
         if !matches!(
             self.keyboard_mode.as_str(),
-            "hsu" | "standard" | "et26" | "pinyin" | "english" | "longkan"
+            "hsu" | "auto" | "standard" | "et26" | "pinyin" | "english" | "longkan"
         ) {
             let mode = self.keyboard_mode.clone();
             self.ensure_mode_table_loaded(&mode);
@@ -763,6 +772,9 @@ impl RuhiEngine {
 
     pub fn reset_buffer(&mut self) {
         self.fsm.reset();
+        if self.is_auto_universal_mode() && self.auto_prefer_standard {
+            self.fsm.is_standard_layout = true;
+        }
         self.cangjie.reset();
         self.array30.reset();
         self.four_corner.reset();
@@ -986,6 +998,9 @@ impl RuhiEngine {
     }
 
     pub fn is_mixed_typing_enabled_for_mode(&self, mode: &str) -> bool {
+        if Self::normalize_keyboard_mode(mode) == "auto" {
+            return true;
+        }
         if !self.enable_mixed_english || self.mixed_english_mode == "disabled" {
             return false;
         }
@@ -1695,7 +1710,7 @@ impl RuhiEngine {
                     }
                 }
             }
-            "hsu" | "standard" | "et26" | "pinyin" => {
+            "hsu" | "auto" | "standard" | "et26" | "pinyin" => {
                 let mut bpms = Vec::new();
                 self.lexicon.for_each_word_match(&ch_str, |entry| {
                     let norm_b = crate::lexicon::LexiconEntry::normalize_bpm(entry.bopomofo);
@@ -2507,7 +2522,7 @@ impl RuhiEngine {
                 is_wrap_pair,
             } => {
                 let cur_norm = Self::normalize_keyboard_mode(&self.keyboard_mode);
-                if matches!(cur_norm.as_str(), "hsu" | "standard" | "et26") {
+                if matches!(cur_norm.as_str(), "hsu" | "auto" | "standard" | "et26") {
                     let prev_cur = self.cursor_pos.min(self.sentence_chars.len());
                     self.insert_inline_longkan_text(&symbol, vec![symbol.clone()]);
                     if is_wrap_pair && symbol.chars().count() == 2 {
@@ -2524,7 +2539,7 @@ impl RuhiEngine {
             }
             crate::symbol_tree::SymbolTreeStep::InsertStickyBox { symbol, .. } => {
                 let cur_norm = Self::normalize_keyboard_mode(&self.keyboard_mode);
-                if matches!(cur_norm.as_str(), "hsu" | "standard" | "et26") {
+                if matches!(cur_norm.as_str(), "hsu" | "auto" | "standard" | "et26") {
                     self.insert_inline_longkan_text(&symbol, Vec::new());
                     self.build_response("insert_symbol_tree_box", "")
                 } else {
@@ -2533,7 +2548,7 @@ impl RuhiEngine {
             }
             crate::symbol_tree::SymbolTreeStep::DeletePrevStickyBox => {
                 let cur_norm = Self::normalize_keyboard_mode(&self.keyboard_mode);
-                if matches!(cur_norm.as_str(), "hsu" | "standard" | "et26")
+                if matches!(cur_norm.as_str(), "hsu" | "auto" | "standard" | "et26")
                     && self.cursor_pos > 0
                     && self.cursor_pos <= self.sentence_chars.len()
                 {
@@ -2595,7 +2610,7 @@ impl RuhiEngine {
             "pinyin" | "py" | "hanyu" | "tongyong" | "hanyupinyin" | "tongyongpinyin" => {
                 crate::pinyin::has_buffer(self.symbol_tree_key())
             }
-            "hsu" | "standard" | "daikien" | "et26" | "eten26" => {
+            "hsu" | "auto" | "standard" | "daikien" | "et26" | "eten26" => {
                 self.inline_bpmf_fsm.has_pending() || !self.inline_bpmf_fsm.syllables.is_empty()
             }
             _ => self.longkan.has_buffer(),
@@ -2646,7 +2661,7 @@ impl RuhiEngine {
             return "asdf";
         }
         // "auto" or empty
-        if kb == "hsu" || kb == "et26" {
+        if kb == "hsu" || kb == "auto" || kb == "et26" {
             "asdf"
         } else if kb == "standard" || kb == "pinyin" {
             "1234"
@@ -2657,7 +2672,7 @@ impl RuhiEngine {
             });
             let has_hsu = self.enabled_keyboard_modes.iter().any(|m| {
                 let n = Self::normalize_keyboard_mode(m);
-                n == "hsu" || n == "et26"
+                n == "hsu" || n == "auto" || n == "et26"
             });
             if has_standard && !has_hsu {
                 "1234"
@@ -2861,7 +2876,7 @@ impl RuhiEngine {
                     ("拼".to_string(), "拼拼音臨打".to_string())
                 }
             }
-            "hsu" | "standard" | "daikien" | "et26" | "eten26" => {
+            "hsu" | "auto" | "standard" | "daikien" | "et26" | "eten26" => {
                 let top = self
                     .current_candidates
                     .get(self.candidate_cycle_idx)
@@ -2970,7 +2985,7 @@ impl RuhiEngine {
         action: &str,
     ) -> EngineResponse {
         let cur_norm = Self::normalize_keyboard_mode(&self.keyboard_mode);
-        if matches!(cur_norm.as_str(), "hsu" | "standard" | "et26") {
+        if matches!(cur_norm.as_str(), "hsu" | "auto" | "standard" | "et26") {
             if !chosen.is_empty() {
                 self.insert_inline_longkan_text(chosen, cands);
             }
@@ -3430,6 +3445,7 @@ impl RuhiEngine {
             );
             crate::router::cache_lm::flush_if_dirty_for_key(cache_key);
         }
+        crate::router::gold_lm::record_committed_for_key(cache_key, text);
         let ended_with_newline = text.ends_with('\n') || text.ends_with('\r');
         let prev_roster_tag: Option<&'static str> =
             if self.last_committed_word.starts_with("__ROSTER_F__\t") {
@@ -3684,6 +3700,204 @@ impl RuhiEngine {
         Self::normalize_keyboard_mode(&self.keyboard_mode) == "english"
     }
 
+    pub fn is_auto_universal_mode(&self) -> bool {
+        Self::normalize_keyboard_mode(&self.keyboard_mode) == "auto"
+    }
+
+    pub fn is_auto_active_standard(&self) -> bool {
+        self.is_auto_universal_mode() && self.fsm.is_standard_layout
+    }
+
+    pub fn should_auto_switch_to_standard_on_key(&self, key: char) -> bool {
+        if !self.is_auto_universal_mode()
+            || self.mode != EngineMode::Normal
+            || self.fsm.is_standard_layout
+            || self.is_backslash_escape_pending()
+            || self.inline_longkan_active
+            || self.cangjie.has_buffer()
+            || self.array30.has_buffer()
+            || self.four_corner.has_buffer()
+            || self.longkan.has_buffer()
+            || self.japanese.has_buffer()
+            || self.korean.has_buffer()
+            || crate::pinyin::has_buffer(self.symbol_tree_key())
+            || self.raw_ascii_buffer.is_empty()
+            || self.raw_ascii_buffer.chars().any(|c| c.is_ascii_uppercase())
+        {
+            return false;
+        }
+        if !self.is_latin_mode && self.fsm.raw_keys.len() != self.raw_ascii_buffer.len() {
+            return false;
+        }
+        let raw_lower = self.raw_ascii_buffer.to_ascii_lowercase();
+        if key.is_ascii_digit() {
+            if !self.raw_ascii_buffer.chars().any(|c| c.is_ascii_alphabetic()) {
+                return false;
+            }
+            if self.is_latin_mode
+                && (self.western.lexicon.contains(&raw_lower)
+                    || crate::western::WesternConfidenceScorer::COMMON_ABBREVS
+                        .contains(&raw_lower.as_str()))
+            {
+                return false;
+            }
+            let probe = format!("{}{}", self.raw_ascii_buffer, key);
+            let std_parse = crate::router::gold_universal::parse_standard_fuzzy_slots(&probe);
+            return std_parse.invalid_keys == 0
+                && (!std_parse.committed_slots.is_empty() || std_parse.pending_slot.is_some())
+                && std_parse
+                    .committed_slots
+                    .iter()
+                    .all(|s| s.explicit_tone.is_some())
+                && std_parse
+                    .committed_slots
+                    .iter()
+                    .chain(std_parse.pending_slot.iter())
+                    .all(|s| {
+                        s.bases
+                            .first()
+                            .is_some_and(|b| crate::fsm::mandarin_syllables::is_valid_mandarin_syllable(b))
+                    });
+        }
+        if matches!(key, ',' | '.' | ';' | '/') {
+            if self.raw_ascii_buffer.len() > 2
+                || !self
+                    .raw_ascii_buffer
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            {
+                return false;
+            }
+            let probe = format!("{}{}", self.raw_ascii_buffer, key);
+            let std_parse = crate::router::gold_universal::parse_standard_fuzzy_slots(&probe);
+            return std_parse.invalid_keys == 0
+                && std_parse.committed_slots.is_empty()
+                && std_parse.pending_slot.as_ref().is_some_and(|s| {
+                    s.bases
+                        .first()
+                        .is_some_and(|b| crate::fsm::mandarin_syllables::is_valid_mandarin_syllable(b))
+                });
+        }
+        if key == ' ' {
+            if !self.is_latin_mode
+                || self.raw_ascii_buffer.len() < 2
+                || self.raw_ascii_buffer.len() > 3
+                || !self.raw_ascii_buffer.bytes().all(|b| b.is_ascii_lowercase())
+                || self.western.lexicon.contains(&raw_lower)
+                || crate::western::WesternConfidenceScorer::COMMON_ABBREVS
+                    .contains(&raw_lower.as_str())
+            {
+                return false;
+            }
+            let probe = format!("{} ", self.raw_ascii_buffer);
+            let std_parse = crate::router::gold_universal::parse_standard_fuzzy_slots(&probe);
+            return std_parse.invalid_keys == 0
+                && std_parse.committed_slots.len() == 1
+                && std_parse.pending_slot.is_none()
+                && std_parse.committed_slots[0].explicit_tone == Some('1')
+                && std_parse.committed_slots[0]
+                    .bases
+                    .first()
+                    .is_some_and(|b| crate::fsm::mandarin_syllables::is_valid_mandarin_syllable(b));
+        }
+        false
+    }
+
+    fn try_auto_switch_to_standard_on_key(&mut self, key: char) -> bool {
+        if !self.should_auto_switch_to_standard_on_key(key) {
+            return false;
+        }
+        let probe_raw = format!("{}{}", self.raw_ascii_buffer, key);
+        let allow_hc_chain = !self.is_mixed_english_active();
+        self.is_latin_mode = false;
+        self.prior_was_english = false;
+        self.composed_sentence.clear();
+        self.sentence_chars.clear();
+        self.user_pinned.clear();
+        self.fsm.reset();
+        for ch in probe_raw.chars() {
+            let _ = self.fsm.parse_standard_key_with_options(ch, allow_hc_chain);
+        }
+        self.fsm.is_standard_layout = true;
+        self.auto_prefer_standard = true;
+        if matches!(key, ' ' | '6' | '3' | '4' | '7') {
+            self.raw_ascii_buffer.clear();
+            self.western.reset();
+        } else {
+            self.raw_ascii_buffer = probe_raw;
+        }
+        self.update_sentence_composition();
+        true
+    }
+
+    fn try_auto_switch_standard_to_hsu(
+        &mut self,
+        raw_candidate: &str,
+        require_explicit_tone: bool,
+    ) -> bool {
+        if !self.is_auto_universal_mode()
+            || (!self.fsm.is_standard_layout && !self.auto_prefer_standard)
+            || raw_candidate.len() < 2
+            || !raw_candidate.chars().all(|c| c.is_ascii_lowercase() || c == ' ')
+        {
+            return false;
+        }
+        let raw_trim = raw_candidate.trim_end();
+        if self.western.lexicon.contains(raw_trim)
+            || crate::western::WesternConfidenceScorer::COMMON_ABBREVS.contains(&raw_trim)
+        {
+            return false;
+        }
+        let hsu = crate::router::gold_universal::parse_hsu_fuzzy_slots(raw_candidate);
+        if hsu.invalid_keys != 0
+            || (hsu.committed_slots.is_empty() && hsu.pending_slot.is_none())
+            || !hsu
+                .committed_slots
+                .iter()
+                .chain(hsu.pending_slot.iter())
+                .all(|s| {
+                    s.bases
+                        .first()
+                        .is_some_and(|b| crate::fsm::mandarin_syllables::is_valid_mandarin_syllable(b))
+                })
+        {
+            return false;
+        }
+        if require_explicit_tone {
+            if hsu.explicit_tones < 1 {
+                return false;
+            }
+        } else {
+            let is_space_terminated_non_english =
+                raw_candidate.ends_with(' ') && hsu.explicit_tones >= 1;
+            if !is_space_terminated_non_english && self.western.lexicon.has_prefix(raw_trim) {
+                return false;
+            }
+        }
+
+        let allow_hc_chain = !self.is_mixed_english_active();
+        self.auto_prefer_standard = false;
+        self.is_latin_mode = false;
+        self.composed_sentence.clear();
+        self.sentence_chars.clear();
+        self.user_pinned.clear();
+        self.fsm.reset();
+        for ch in raw_candidate.chars() {
+            let _ = self
+                .fsm
+                .parse_key_with_layout_options(ch, "hsu", allow_hc_chain);
+        }
+        if raw_candidate.ends_with(' ') {
+            self.raw_ascii_buffer.clear();
+            self.western.reset();
+        } else {
+            self.raw_ascii_buffer = raw_candidate.to_string();
+        }
+        self.cursor_pos = self.fsm.syllables.len();
+        self.update_sentence_composition();
+        true
+    }
+
     pub fn is_western_token_boundary_blocker(ch: char) -> bool {
         ch.is_ascii_alphanumeric()
             || matches!(
@@ -3752,6 +3966,7 @@ impl RuhiEngine {
         self.tilde_return_mode = None;
         self.tilde_pre_double_mode = None;
         self.tilde_just_switched = false;
+        self.auto_prefer_standard = false;
         self.reset_buffer();
     }
 
@@ -4963,7 +5178,7 @@ impl RuhiEngine {
             target_mode
         };
 
-        if self.fsm.has_pending() && !self.is_latin_mode && matches!(cur_mode.as_str(), "hsu" | "standard" | "et26") {
+        if self.fsm.has_pending() && !self.is_latin_mode && matches!(cur_mode.as_str(), "hsu" | "auto" | "standard" | "et26") {
             self.fsm.commit_current('1');
             self.update_sentence_composition();
         }
@@ -5272,7 +5487,7 @@ impl RuhiEngine {
                 || (!self.raw_ascii_buffer.chars().any(|c| c.is_ascii_uppercase())
                     && matches!(
                         self.keyboard_mode.as_str(),
-                        "hsu" | "et26" | "eten26" | "standard" | "daikien"
+                        "hsu" | "auto" | "et26" | "eten26" | "standard" | "daikien"
                     )));
         if raw_len >= 2 && allow_headcode_mode {
             let mut candidate_slices: Vec<(String, Option<usize>)> = Vec::new();
@@ -6116,6 +6331,13 @@ impl RuhiEngine {
         }
     }
 
+    /// 先套用使用者個人偏好之品牌／專有大小寫學習形態（僅於全小寫輸入時生效，不覆寫明確 Shift 大寫），
+    /// 再依 `fullwidth_mode` 決定半全形輸出寬度。
+    fn format_latin_with_learned_casing(&self, s: &str) -> String {
+        let cased = self.western.resolve_learned_casing(s);
+        self.format_latin_for_width(&cased)
+    }
+
     /// 根據目前 `fullwidth_mode`、`halfwidth_punct_mode` 與前後文脈絡智慧解析標點與特殊符號按鍵：
     /// - 全形模式 (`fullwidth_mode == true`)：一律輸出全形標點（優先取 `symbols` 對映，無對映之 ASCII 標點轉為全形 Unicode）
     /// - 半形模式 (`fullwidth_mode == false`)：
@@ -6905,6 +7127,948 @@ impl RuhiEngine {
         self.build_response("none", "")
     }
 
+    /// 判定當前未切出拉丁狀態前之緩衝區是否符合「全歐文詞元」條件（與空白／Enter 共用）
+    fn is_whole_buffer_english_candidate(&self, for_space: bool) -> bool {
+        if self.is_latin_mode {
+            return true;
+        }
+        if !self.is_mixed_english_active() || self.mixed_english_mode == "conservative" {
+            return false;
+        }
+        if self.has_any_compound_word() {
+            return false;
+        }
+        let raw_len = self.raw_ascii_buffer.len();
+        let raw_lower = self.raw_ascii_buffer.to_ascii_lowercase();
+        let is_protected_chinese_sound = raw_lower == "ha" || raw_lower == "has";
+        let has_prior_confirmed_chinese = !self.fsm.syllables.is_empty()
+            && !self.composed_sentence.is_empty()
+            && self.fsm.raw_keys.len() > self.raw_ascii_buffer.len();
+        let is_pending_single_syllable =
+            (self.fsm.syllables.is_empty() || has_prior_confirmed_chinese)
+                && self.fsm.has_pending()
+                && !self.fsm.has_invalid_pending();
+
+        if for_space {
+            let is_standard_untoned_initials = (matches!(self.keyboard_mode.as_str(), "standard" | "daikien")
+                || (self.is_auto_universal_mode() && self.fsm.is_standard_layout))
+                && self.fsm.syllables.iter().all(|s| s.is_pure_initial())
+                && self.fsm.cur_medial.is_empty()
+                && self.fsm.cur_final.is_empty();
+            let fsm_allows_english_space = if self.mixed_english_mode == "min_length_only" {
+                !self.fsm.has_pending() || raw_len >= self.mixed_english_min_len
+            } else {
+                !self.fsm.has_pending()
+                    || is_standard_untoned_initials
+                    || raw_len >= 4
+                    || (raw_len >= 3
+                        && self.western.lexicon.contains(&raw_lower)
+                        && (!is_pending_single_syllable || self.prior_was_english))
+                    || (self.prior_was_english && self.western.lexicon.contains(&raw_lower))
+                    || (raw_lower == "hi" && !has_prior_confirmed_chinese)
+            };
+            let is_valid_en_token = if raw_len == 1 {
+                raw_lower == "a" || raw_lower == "i"
+            } else if raw_len >= 2 {
+                fsm_allows_english_space
+                    && !is_protected_chinese_sound
+                    && (self.western.lexicon.contains(&raw_lower)
+                        || crate::western::WesternConfidenceScorer::COMMON_ABBREVS
+                            .contains(&raw_lower.as_str()))
+            } else {
+                false
+            };
+            if self.mixed_english_mode == "min_length_only" {
+                is_valid_en_token && raw_len >= self.mixed_english_min_len
+            } else {
+                is_valid_en_token
+            }
+        } else {
+            let is_valid_en_token = if raw_len == 1 {
+                raw_lower == "a"
+                    || raw_lower == "i"
+                    || (self.prior_was_english
+                        && self.composed_sentence.is_empty()
+                        && self.fsm.syllables.is_empty()
+                        && self.raw_ascii_buffer.bytes().all(|b| b.is_ascii_alphabetic()))
+            } else if raw_len >= 2 {
+                !is_protected_chinese_sound
+                    && (self.western.lexicon.contains(&raw_lower)
+                        || crate::western::WesternConfidenceScorer::COMMON_ABBREVS
+                            .contains(&raw_lower.as_str()))
+            } else {
+                false
+            };
+            if self.mixed_english_mode == "min_length_only" {
+                is_valid_en_token && raw_len >= self.mixed_english_min_len
+            } else {
+                is_valid_en_token
+                    && (raw_len >= 4
+                        || (raw_len >= 3 && (!is_pending_single_syllable || self.prior_was_english))
+                        || self.prior_was_english)
+            }
+        }
+    }
+
+    /// 嘗試拆分中文已結算音節後方無空白接續鍵入的合法英文單字（如「來試試看gold」➔「來試試看gold」）
+    fn try_split_trailing_english_after_chinese(&mut self, trailing_space: bool) -> Option<String> {
+        let raw_len = self.raw_ascii_buffer.len();
+        if self.is_latin_mode
+            || self.mixed_english_mode == "conservative"
+            || self.fsm.syllables.is_empty()
+            || self.composed_sentence.is_empty()
+            || !self.raw_ascii_buffer.is_ascii()
+            || raw_len < 3
+        {
+            return None;
+        }
+        let has_prior_confirmed_chinese = self.fsm.raw_keys.len() > raw_len;
+        let min_tail_len = if self.mixed_english_mode == "min_length_only" {
+            self.mixed_english_min_len.max(4)
+        } else if trailing_space {
+            3
+        } else {
+            4
+        };
+        if raw_len < min_tail_len {
+            return None;
+        }
+        let raw_bytes = self.raw_ascii_buffer.as_bytes();
+        let mut split_candidates: Vec<usize> = Vec::new();
+        if has_prior_confirmed_chinese && raw_len >= min_tail_len {
+            let raw_lower = self.raw_ascii_buffer.to_ascii_lowercase();
+            let is_valid = raw_lower != "ha"
+                && raw_lower != "has"
+                && (self.western.lexicon.contains(&raw_lower)
+                    || crate::western::WesternConfidenceScorer::COMMON_ABBREVS
+                        .contains(&raw_lower.as_str()));
+            if is_valid {
+                split_candidates.push(0);
+            }
+        }
+        if matches!(self.keyboard_mode.as_str(), "hsu" | "auto")
+            && !self.fsm.is_standard_layout
+            && raw_len > min_tail_len
+        {
+            for idx in 1..=(raw_len - min_tail_len) {
+                if matches!(raw_bytes[idx - 1], b'd' | b'f' | b'j' | b's') {
+                    split_candidates.push(idx);
+                }
+            }
+        }
+        let fsm_layout = if self.fsm.is_standard_layout {
+            "standard"
+        } else if self.is_auto_universal_mode() {
+            "hsu"
+        } else {
+            self.keyboard_mode.as_str()
+        };
+        for split_idx in split_candidates {
+            let tail = &self.raw_ascii_buffer[split_idx..];
+            let tail_lower = tail.to_ascii_lowercase();
+            let is_common_abbrev = crate::western::WesternConfidenceScorer::COMMON_ABBREVS
+                .contains(&tail_lower.as_str());
+            let en_weight = self.western.lexicon.get_weight(&tail_lower).unwrap_or(0.0);
+            let is_high_conf_en = if tail.len() == 3 {
+                is_common_abbrev
+                    || (self.western.lexicon.contains(&tail_lower) && en_weight >= 40.0)
+            } else {
+                is_common_abbrev
+                    || (self.western.lexicon.contains(&tail_lower) && en_weight >= 15.0)
+            };
+            if !tail.bytes().all(|b| b.is_ascii_alphabetic())
+                || tail_lower == "ha"
+                || tail_lower == "has"
+                || !is_high_conf_en
+            {
+                continue;
+            }
+            let mut probe_fsm = crate::fsm::HsuFSM::new();
+            let mut probe_ok = true;
+            for ch in tail.chars() {
+                if !probe_fsm.parse_key_with_layout(ch, fsm_layout) {
+                    probe_ok = false;
+                    break;
+                }
+            }
+            if !probe_ok {
+                continue;
+            }
+            let pending_matches = self.fsm.cur_initial == probe_fsm.cur_initial
+                && self.fsm.cur_medial == probe_fsm.cur_medial
+                && self.fsm.cur_final == probe_fsm.cur_final
+                && self.fsm.cur_tone == probe_fsm.cur_tone;
+            let probe_committed_len = probe_fsm.syllables.len();
+            if !pending_matches
+                || self.fsm.syllables.len() <= probe_committed_len
+                || self.fsm.syllables[self.fsm.syllables.len() - probe_committed_len..]
+                    != probe_fsm.syllables[..]
+            {
+                continue;
+            }
+            let prefix_syl_len = self.fsm.syllables.len() - probe_committed_len;
+            if split_idx > 0 {
+                let prefix_keys = &self.raw_ascii_buffer[..split_idx];
+                let mut prefix_fsm = crate::fsm::HsuFSM::new();
+                let mut prefix_ok = true;
+                for ch in prefix_keys.chars() {
+                    if !prefix_fsm.parse_key_with_layout(ch, fsm_layout) {
+                        prefix_ok = false;
+                        break;
+                    }
+                }
+                if !prefix_ok
+                    || prefix_fsm.has_pending()
+                    || prefix_fsm.syllables.is_empty()
+                    || prefix_syl_len < prefix_fsm.syllables.len()
+                    || self.fsm.syllables
+                        [prefix_syl_len - prefix_fsm.syllables.len()..prefix_syl_len]
+                        != prefix_fsm.syllables[..]
+                {
+                    continue;
+                }
+            }
+            let crosses_prefix = self
+                .segments
+                .iter()
+                .any(|seg| seg.start_idx < prefix_syl_len && seg.end_idx > prefix_syl_len);
+            let preceded_by_space = split_idx == 0
+                && self.fsm.raw_keys.len() > raw_len
+                && self.fsm.raw_keys[self.fsm.raw_keys.len() - raw_len - 1] == ' ';
+            let first_tail_slot_implicit = !self.fsm.is_standard_layout
+                && crate::router::gold_universal::parse_hsu_fuzzy_slots(&tail_lower)
+                    .committed_slots
+                    .first()
+                    .is_some_and(|s| s.explicit_tone.is_none());
+            let effective_crosses_prefix = crosses_prefix
+                && !(trailing_space
+                    && preceded_by_space
+                    && first_tail_slot_implicit
+                    && (is_common_abbrev
+                        || (self.western.lexicon.contains(&tail_lower) && en_weight >= 50.0)));
+            let tail_had_pending = probe_fsm.has_pending();
+            if probe_fsm.has_pending() {
+                probe_fsm.commit_current('1');
+            }
+            let tail_syls = &probe_fsm.syllables;
+            let tail_dag = LatticeDAG::new(&self.lexicon).build_dag(tail_syls, true);
+            let tail_all_pure_initials = tail_syls.iter().all(|s| s.is_pure_initial());
+            let tail_has_compound = !tail_all_pure_initials
+                && tail_dag
+                    .values()
+                    .any(|ns| ns.iter().any(|m| m.length() >= 2 && m.weight >= 180));
+            let max_single_weight = tail_dag
+                .get(&0)
+                .into_iter()
+                .flatten()
+                .map(|n| n.weight)
+                .max()
+                .unwrap_or(0);
+            let allow_single_syl_space_en = trailing_space
+                && tail_syls.len() == 1
+                && tail.len() == 3
+                && (is_common_abbrev || en_weight >= 50.0)
+                && max_single_weight < 400
+                && (!tail_had_pending || max_single_weight < 250);
+            if !effective_crosses_prefix
+                && ((tail_syls.len() >= 2 && !tail_has_compound) || allow_single_syl_space_en)
+            {
+                let tail_owned = crate::router::gold_universal::canonicalize_rescued_english_token(tail);
+                self.fsm.syllables.truncate(prefix_syl_len);
+                self.fsm.cur_initial.clear();
+                self.fsm.cur_medial.clear();
+                self.fsm.cur_final.clear();
+                self.fsm.cur_tone = '1';
+                self.update_sentence_composition();
+                let chinese_prefix = self.composed_sentence.clone();
+                let suffix_sp = if trailing_space {
+                    if self.fullwidth_mode { "\u{3000}" } else { " " }
+                } else {
+                    ""
+                };
+                return Some(format!(
+                    "{}{}{}",
+                    chinese_prefix,
+                    self.format_latin_with_learned_casing(&tail_owned),
+                    suffix_sp
+                ));
+            }
+        }
+        None
+    }
+
+    /// 針對尚未收錄於詞庫之外來／未登錄拉丁字母序列（如 `kura在句首`），
+    /// 若在許氏雙拼（含通用自動偵測）中累積形成含至少兩個明確聲調鍵、零隱式結算的合法漢語音節後綴，
+    /// 自動切出前段歐文詞元並無縫切換回中文組字流。
+    fn try_split_oov_latin_to_chinese(&mut self, next_buf: &str) -> Option<String> {
+        if !self.is_mixed_english_active()
+            || self.mixed_english_mode == "conservative"
+            || !matches!(self.keyboard_mode.as_str(), "auto" | "hsu")
+            || self.fsm.is_standard_layout
+            || next_buf.len() < 7
+            || !next_buf.chars().all(|c| c.is_ascii_lowercase())
+            || self.western.lexicon.has_prefix(next_buf)
+            || self.western.score_string(next_buf) >= 0.50
+        {
+            return None;
+        }
+
+        let max_split = next_buf.len() - 5;
+        for split_idx in 2..=max_split {
+            let zh_suffix = &next_buf[split_idx..];
+            let mut probe_fsm = crate::fsm::HsuFSM::new();
+            let mut valid = true;
+            let mut explicit_tone_commits = 0usize;
+            let mut implicit_commits = 0usize;
+            let mut has_strong_tone = false;
+
+            for ch in zh_suffix.chars() {
+                let prev_syls = probe_fsm.syllables.len();
+                if !probe_fsm.parse_hsu_key(ch) {
+                    valid = false;
+                    break;
+                }
+                if probe_fsm.syllables.len() > prev_syls {
+                    if matches!(ch, 'd' | 'f' | 'j' | 's') && !probe_fsm.has_pending() {
+                        explicit_tone_commits += 1;
+                        if matches!(ch, 'f' | 'j') {
+                            has_strong_tone = true;
+                        }
+                    } else {
+                        implicit_commits += 1;
+                    }
+                }
+            }
+
+            if !valid
+                || probe_fsm.has_pending()
+                || probe_fsm.has_invalid_syllable()
+                || probe_fsm.has_invalid_pending()
+                || explicit_tone_commits < 2
+                || implicit_commits != 0
+                || !(has_strong_tone || explicit_tone_commits >= 3)
+            {
+                continue;
+            }
+
+            let mut best_idx = split_idx;
+            for ext_len in [3usize, 2usize] {
+                if best_idx >= 2 + ext_len {
+                    let seg = &next_buf[best_idx - ext_len..best_idx];
+                    if !seg.chars().any(|c| matches!(c, 'a' | 'e' | 'i' | 'o' | 'u' | 'y')) {
+                        let ext_suffix = &next_buf[best_idx - ext_len..];
+                        let mut ext_fsm = crate::fsm::HsuFSM::new();
+                        let ext_ok = ext_suffix.chars().all(|c| ext_fsm.parse_hsu_key(c));
+                        if ext_ok
+                            && !ext_fsm.has_pending()
+                            && !ext_fsm.has_invalid_syllable()
+                            && ext_fsm.syllables.len() == probe_fsm.syllables.len() + 1
+                        {
+                            best_idx -= ext_len;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            let latin_prefix = &next_buf[..best_idx];
+            if latin_prefix.len() < 2
+                || (!latin_prefix
+                    .chars()
+                    .any(|c| matches!(c, 'a' | 'e' | 'i' | 'o' | 'u' | 'y'))
+                    && !crate::western::WesternConfidenceScorer::COMMON_ABBREVS
+                        .contains(&latin_prefix))
+            {
+                continue;
+            }
+
+            let prior_word = self.format_latin_with_learned_casing(latin_prefix);
+            let zh_part = next_buf[best_idx..].to_string();
+            self.record_committed(&prior_word);
+            self.is_latin_mode = false;
+            self.prior_was_english = false;
+            self.raw_ascii_buffer = zh_part.clone();
+            self.western.reset();
+            for ch in zh_part.chars() {
+                let _ = self.western.process_key(ch);
+            }
+            self.fsm.reset();
+            for ch in zh_part.chars() {
+                let _ = self.fsm.parse_hsu_key(ch);
+            }
+            self.composed_sentence.clear();
+            self.sentence_chars.clear();
+            self.user_pinned.clear();
+            self.manual_cuts.clear();
+            self.update_sentence_composition();
+            self.cursor_pos = self.get_display_len();
+            return Some(prior_word);
+        }
+
+        None
+    }
+
+    /// 針對非拉丁態下無空白連打之小寫英文詞（如 `gold金語言`、`這是gold金語言`），
+    /// 當緊接非該英文詞前綴之小寫中文首鍵時，在雙重護欄下自動切出英文詞元並無縫開啟後續中文音節。
+    fn try_split_lowercase_english_before_chinese_key(&mut self, next_key: char) -> Option<String> {
+        let raw_len = self.raw_ascii_buffer.len();
+        if !self.is_mixed_english_active()
+            || self.is_latin_mode
+            || self.mixed_english_mode == "conservative"
+            || !matches!(self.keyboard_mode.as_str(), "hsu" | "auto")
+            || self.fsm.is_standard_layout
+            || !next_key.is_ascii_lowercase()
+            || !self.raw_ascii_buffer.is_ascii()
+            || raw_len < 4
+            || self.fsm.syllables.is_empty()
+            || self.cursor_pos < self.sentence_chars.len()
+        {
+            return None;
+        }
+
+        let min_tail_len = if self.mixed_english_mode == "min_length_only" {
+            self.mixed_english_min_len.max(4)
+        } else {
+            4
+        };
+        if raw_len < min_tail_len {
+            return None;
+        }
+        if self.fsm.has_pending() {
+            let prev_n = self.fsm.syllables.len();
+            let mut next_probe_fsm = self.fsm.clone();
+            if next_probe_fsm.parse_key_with_layout(next_key, "hsu")
+                && next_probe_fsm.syllables.len() == prev_n
+                && !next_probe_fsm.has_invalid_pending()
+            {
+                return None;
+            }
+        }
+
+        let raw_bytes = self.raw_ascii_buffer.as_bytes();
+        let mut split_candidates: Vec<usize> = vec![0];
+        if raw_len > min_tail_len {
+            for idx in 1..=(raw_len - min_tail_len) {
+                if matches!(raw_bytes[idx - 1], b'd' | b'f' | b'j' | b's') {
+                    split_candidates.push(idx);
+                }
+            }
+        }
+
+        for split_idx in split_candidates {
+            let tail = &self.raw_ascii_buffer[split_idx..];
+            let tail_lower = tail.to_ascii_lowercase();
+            let is_common_abbrev = crate::western::WesternConfidenceScorer::COMMON_ABBREVS
+                .contains(&tail_lower.as_str());
+            let en_weight = self.western.lexicon.get_weight(&tail_lower).unwrap_or(0.0);
+            let is_high_conf_en = if tail.len() == 3 {
+                is_common_abbrev
+                    || (self.western.lexicon.contains(&tail_lower) && en_weight >= 40.0)
+            } else {
+                is_common_abbrev
+                    || (self.western.lexicon.contains(&tail_lower) && en_weight >= 15.0)
+            };
+            if !tail.bytes().all(|b| b.is_ascii_alphabetic())
+                || tail_lower == "ha"
+                || tail_lower == "has"
+                || !is_high_conf_en
+            {
+                continue;
+            }
+            let next_probe = format!("{}{}", tail_lower, next_key);
+            if self.western.lexicon.has_prefix(&next_probe) {
+                continue;
+            }
+
+            let mut probe_fsm = crate::fsm::HsuFSM::new();
+            let mut probe_ok = true;
+            for ch in tail.chars() {
+                if !probe_fsm.parse_key_with_layout(ch, "hsu") {
+                    probe_ok = false;
+                    break;
+                }
+            }
+            if !probe_ok {
+                continue;
+            }
+            let pending_matches = self.fsm.cur_initial == probe_fsm.cur_initial
+                && self.fsm.cur_medial == probe_fsm.cur_medial
+                && self.fsm.cur_final == probe_fsm.cur_final
+                && self.fsm.cur_tone == probe_fsm.cur_tone;
+            let probe_committed_len = probe_fsm.syllables.len();
+            if !pending_matches
+                || self.fsm.syllables.len() < probe_committed_len
+                || self.fsm.syllables[self.fsm.syllables.len() - probe_committed_len..]
+                    != probe_fsm.syllables[..]
+            {
+                continue;
+            }
+
+            let prefix_syl_len = self.fsm.syllables.len() - probe_committed_len;
+            if split_idx > 0 {
+                let prefix_keys = &self.raw_ascii_buffer[..split_idx];
+                let mut prefix_fsm = crate::fsm::HsuFSM::new();
+                let mut prefix_ok = true;
+                for ch in prefix_keys.chars() {
+                    if !prefix_fsm.parse_key_with_layout(ch, "hsu") {
+                        prefix_ok = false;
+                        break;
+                    }
+                }
+                if !prefix_ok
+                    || prefix_fsm.has_pending()
+                    || prefix_fsm.syllables.is_empty()
+                    || prefix_syl_len < prefix_fsm.syllables.len()
+                    || self.fsm.syllables
+                        [prefix_syl_len - prefix_fsm.syllables.len()..prefix_syl_len]
+                        != prefix_fsm.syllables[..]
+                {
+                    continue;
+                }
+            }
+
+            let crosses_prefix = prefix_syl_len > 0
+                && self
+                    .segments
+                    .iter()
+                    .any(|seg| seg.start_idx < prefix_syl_len && seg.end_idx > prefix_syl_len);
+            let tail_syl_count = probe_committed_len + usize::from(probe_fsm.has_pending());
+            let fuzzy = crate::router::gold_universal::parse_hsu_fuzzy_slots(&tail_lower);
+            let committed_implicit = fuzzy
+                .committed_slots
+                .iter()
+                .filter(|s| s.explicit_tone.is_none())
+                .count();
+            if crosses_prefix || tail_syl_count < 2 || committed_implicit == 0 {
+                continue;
+            }
+
+            if probe_fsm.has_pending() {
+                probe_fsm.commit_current('1');
+            }
+            let tail_dag = LatticeDAG::new(&self.lexicon).build_dag(&probe_fsm.syllables, true);
+            let tail_has_compound = tail_dag
+                .values()
+                .any(|ns| ns.iter().any(|m| m.length() >= 2 && m.weight >= 180));
+            if !tail_has_compound {
+                let tail_canon =
+                    crate::router::gold_universal::canonicalize_rescued_english_token(tail);
+                self.fsm.syllables.truncate(prefix_syl_len);
+                self.fsm.cur_initial.clear();
+                self.fsm.cur_medial.clear();
+                self.fsm.cur_final.clear();
+                self.fsm.cur_tone = '1';
+                self.user_pinned.clear();
+                self.manual_cuts.clear();
+                let chinese_prefix = if prefix_syl_len > 0 {
+                    self.update_sentence_composition();
+                    self.composed_sentence.clone()
+                } else {
+                    String::new()
+                };
+                let committed = format!(
+                    "{}{}",
+                    chinese_prefix,
+                    self.format_latin_with_learned_casing(&tail_canon)
+                );
+                self.record_committed(&committed);
+                self.reset_buffer();
+                self.prior_was_english = true;
+                return Some(committed);
+            }
+        }
+        None
+    }
+
+    /// 在 `auto` 模式下，回收因 `ai` 後緊接 `f`（如「發」之聲母 `ㄈ`）遭許氏狀態機吸收為三聲 `ㄘㄞˇ` 的崩潰音節。
+    fn try_reclaim_hsu_tone_swallowed_ai(&mut self) -> Option<String> {
+        if !self.is_auto_universal_mode() || self.fsm.is_standard_layout {
+            return None;
+        }
+        let len = self.fsm.syllables.len();
+        let raw_lower: Vec<char> = self
+            .fsm
+            .raw_keys
+            .iter()
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+
+        // 分支 A：零漢字音位崩潰回收（如 ...aifr ➔ ...AI + ㄈㄚ）
+        if len >= 2 {
+            let s_prev = &self.fsm.syllables[len - 2];
+            let s_last = &self.fsm.syllables[len - 1];
+            let is_cai3_ri1 = s_prev.initial == "ㄘ"
+                && s_prev.medial.is_empty()
+                && s_prev.final_part == "ㄞ"
+                && s_prev.tone == '3'
+                && s_last.initial == "ㄖ"
+                && s_last.medial.is_empty()
+                && s_last.final_part.is_empty()
+                && s_last.tone == '1';
+            if is_cai3_ri1 {
+                let pending_len = usize::from(self.fsm.has_pending());
+                if pending_len <= 1 && raw_lower.len() >= 5 + pending_len {
+                    let committed_raw_end = raw_lower.len() - pending_len;
+                    let tail5 = &raw_lower[committed_raw_end - 5..committed_raw_end];
+                    if tail5[0..4] == ['a', 'i', 'f', 'r'] && tail5[4] == ' ' {
+                        let extra_pending = if pending_len == 1 {
+                            Some(self.fsm.raw_keys[raw_lower.len() - 1])
+                        } else {
+                            None
+                        };
+                        let prefix_len = len - 2;
+                        self.fsm.syllables.truncate(prefix_len);
+                        self.fsm.cur_initial.clear();
+                        self.fsm.cur_medial.clear();
+                        self.fsm.cur_final.clear();
+                        self.fsm.cur_tone = '1';
+                        self.user_pinned.clear();
+                        self.manual_cuts.clear();
+                        let zh_prefix = if prefix_len > 0 {
+                            self.update_sentence_composition();
+                            self.composed_sentence.clone()
+                        } else {
+                            String::new()
+                        };
+                        let flushed = format!("{}AI", zh_prefix);
+                        self.record_committed(&flushed);
+                        self.reset_buffer();
+                        for k in ['f', 'r', ' '] {
+                            let _ = self.fsm.parse_hsu_key(k);
+                        }
+                        if let Some(pk) = extra_pending {
+                            let _ = self.fsm.parse_hsu_key(pk);
+                            if pk.is_ascii_alphanumeric() {
+                                self.raw_ascii_buffer.push(pk);
+                                let _ = self.western.process_key(pk);
+                            }
+                        }
+                        self.cursor_pos = self.fsm.syllables.len();
+                        self.update_sentence_composition();
+                        return Some(flushed);
+                    }
+                }
+            }
+        }
+
+        // 分支 B：無空白連打複合詞驗證回收（如 ...aifrjmf ➔ ...AI + 發展）
+        if len >= 3 && !self.fsm.has_pending() && raw_lower.len() >= 7 {
+            let s0 = &self.fsm.syllables[len - 3];
+            let s1 = &self.fsm.syllables[len - 2];
+            let s2 = &self.fsm.syllables[len - 1];
+            let is_cai3_ri4_fin = s0.initial == "ㄘ"
+                && s0.medial.is_empty()
+                && s0.final_part == "ㄞ"
+                && s0.tone == '3'
+                && s1.initial == "ㄖ"
+                && s1.medial.is_empty()
+                && s1.final_part.is_empty()
+                && s1.tone == '4'
+                && s2.initial.is_empty()
+                && s2.medial.is_empty()
+                && matches!(s2.final_part.as_str(), "ㄢ" | "ㄣ" | "ㄤ" | "ㄥ" | "ㄦ");
+            if is_cai3_ri4_fin {
+                let tail7 = &raw_lower[raw_lower.len() - 7..];
+                let fin_k = tail7[5];
+                let tone_k = tail7[6];
+                if tail7[0..5] == ['a', 'i', 'f', 'r', 'j']
+                    && matches!(fin_k, 'm' | 'n' | 'k' | 'l')
+                    && matches!(tone_k, 'd' | 'f' | 'j' | 's' | ' ')
+                {
+                    let cand_keys = ['f', 'r', ' ', 'j', fin_k, tone_k];
+                    let mut cand_fsm = crate::fsm::HsuFSM::new();
+                    for &k in &cand_keys {
+                        let _ = cand_fsm.parse_hsu_key(k);
+                    }
+                    if cand_fsm.syllables.len() == 2 && !cand_fsm.has_pending() {
+                        let cand_dag =
+                            LatticeDAG::new(&self.lexicon).build_dag(&cand_fsm.syllables, true);
+                        let has_strong_compound = cand_dag
+                            .get(&0)
+                            .is_some_and(|ns| ns.iter().any(|n| n.end_idx == 2 && n.weight >= 400));
+                        if has_strong_compound {
+                            let prefix_len = len - 3;
+                            self.fsm.syllables.truncate(prefix_len);
+                            self.fsm.cur_initial.clear();
+                            self.fsm.cur_medial.clear();
+                            self.fsm.cur_final.clear();
+                            self.fsm.cur_tone = '1';
+                            self.user_pinned.clear();
+                            self.manual_cuts.clear();
+                            let zh_prefix = if prefix_len > 0 {
+                                self.update_sentence_composition();
+                                self.composed_sentence.clone()
+                            } else {
+                                String::new()
+                            };
+                            let flushed = format!("{}AI", zh_prefix);
+                            self.record_committed(&flushed);
+                            self.reset_buffer();
+                            for &k in &cand_keys {
+                                let _ = self.fsm.parse_hsu_key(k);
+                            }
+                            self.cursor_pos = self.fsm.syllables.len();
+                            self.update_sentence_composition();
+                            return Some(flushed);
+                        }
+                    }
+                }
+            }
+        }
+
+        None
+    }
+
+    /// 嚴守 TSF 1 字元 = 1 音節不變量：一旦雙語詞網格選中含 ASCII 字母之縮寫節點，
+    /// 立即將至該節點為止之前綴經 `prefix_commit` 送入安全暫存區，僅留存後續純中文音節與待組字鍵序。
+    fn flush_selected_bilingual_prefix(&mut self) -> Option<String> {
+        let last_bi_pos = self
+            .segments
+            .iter()
+            .rposition(|seg| seg.word.chars().any(|c| c.is_ascii_alphabetic()))?;
+        let cut_syl = self.segments[last_bi_pos].end_idx;
+        if cut_syl == 0 || cut_syl > self.fsm.syllables.len() {
+            return None;
+        }
+
+        let flushed: String = self.segments[..=last_bi_pos]
+            .iter()
+            .map(|s| s.word.as_str())
+            .collect();
+        self.record_committed(&flushed);
+
+        let saved_init = std::mem::take(&mut self.fsm.cur_initial);
+        let saved_med = std::mem::take(&mut self.fsm.cur_medial);
+        let saved_fin = std::mem::take(&mut self.fsm.cur_final);
+        let saved_tone = self.fsm.cur_tone;
+        let remaining_syls = self.fsm.syllables[cut_syl..].to_vec();
+
+        let raw_str: String = self.fsm.raw_keys.iter().collect();
+        let (committed_raw, _, _, _, invalid_keys) =
+            crate::router::gold_universal::parse_hsu_fuzzy_slots_with_raw(&raw_str);
+        let remaining_raw_keys: Vec<char> =
+            if invalid_keys == 0 && committed_raw.len() == self.fsm.syllables.len() {
+                raw_str[committed_raw[cut_syl - 1].raw_end..]
+                    .chars()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+        self.fsm.syllables = remaining_syls;
+        self.fsm.raw_keys = remaining_raw_keys;
+        self.fsm.cur_initial = saved_init;
+        self.fsm.cur_medial = saved_med;
+        self.fsm.cur_final = saved_fin;
+        self.fsm.cur_tone = saved_tone;
+
+        self.user_pinned.clear();
+        let mut shifted_cuts = std::collections::HashSet::new();
+        for &c in &self.manual_cuts {
+            if c > cut_syl {
+                shifted_cuts.insert(c - cut_syl);
+            }
+        }
+        self.manual_cuts = shifted_cuts;
+
+        let tail_after_space: String = self
+            .fsm
+            .raw_keys
+            .rsplit(|&c| c == ' ')
+            .next()
+            .unwrap_or(&[])
+            .iter()
+            .collect();
+        self.raw_ascii_buffer = tail_after_space;
+        self.western.reset();
+        for c in self.raw_ascii_buffer.chars() {
+            if c.is_ascii_alphanumeric() {
+                let _ = self.western.process_key(c);
+            }
+        }
+
+        if self.fsm.syllables.is_empty() {
+            self.composed_sentence.clear();
+            self.viterbi_raw_sentence.clear();
+            self.sentence_chars.clear();
+            self.segments.clear();
+            self.current_candidates.clear();
+            self.cursor_pos = 0;
+        } else {
+            self.cursor_pos = self.fsm.syllables.len();
+            self.update_sentence_composition();
+        }
+
+        Some(flushed)
+    }
+
+    /// 供 `Enter` 送出前呼叫（含 TSF 與無頭核心共用）：在混打／通用自動辨識模式下執行最終英文單字、中文後接英文、以及多軌仲裁（如日文羅馬字／標準大千）。
+    /// 回傳 `true` 表示本次改寫以英文語境結束。
+    pub fn finalize_auto_mode_before_commit(&mut self) -> bool {
+        if self.is_latin_mode
+            && !self.raw_ascii_buffer.is_empty()
+            && self.user_pinned.is_empty()
+            && !self.is_backslash_escape_pending()
+        {
+            let formatted = self.format_latin_with_learned_casing(&self.raw_ascii_buffer);
+            self.composed_sentence = formatted;
+            self.sentence_chars = self.composed_sentence.chars().map(|c| c.to_string()).collect();
+            self.cursor_pos = self.sentence_chars.len();
+            return true;
+        }
+        if !self.is_mixed_english_active()
+            || self.raw_ascii_buffer.is_empty()
+            || self.is_latin_mode
+            || !self.user_pinned.is_empty()
+            || self.is_backslash_escape_pending()
+        {
+            return self.is_latin_mode;
+        }
+        if self.is_whole_buffer_english_candidate(false) {
+            let canon = crate::router::gold_universal::canonicalize_rescued_english_token(
+                &self.raw_ascii_buffer,
+            );
+            let formatted = self.format_latin_with_learned_casing(&canon);
+            self.composed_sentence = formatted;
+            self.sentence_chars = self.composed_sentence.chars().map(|c| c.to_string()).collect();
+            self.cursor_pos = self.sentence_chars.len();
+            self.fsm.reset();
+            self.prior_was_english = true;
+            return true;
+        }
+        if let Some(mixed_text) = self.try_split_trailing_english_after_chinese(false) {
+            self.composed_sentence = mixed_text;
+            self.sentence_chars = self.composed_sentence.chars().map(|c| c.to_string()).collect();
+            self.cursor_pos = self.sentence_chars.len();
+            self.fsm.reset();
+            self.raw_ascii_buffer.clear();
+            self.western.reset();
+            self.prior_was_english = true;
+            return true;
+        }
+        if self.is_auto_universal_mode()
+            && !self.fsm.is_standard_layout
+            && !self.fsm.raw_keys.is_empty()
+        {
+            let mut committed_ai_from_pending = false;
+            if self.fsm.has_pending() && !self.fsm.syllables.is_empty() {
+                let raw_str: String = self.fsm.raw_keys.iter().collect();
+                let (_, pending_opt, ..) =
+                    crate::router::gold_universal::parse_hsu_fuzzy_slots_with_raw(&raw_str);
+                if pending_opt
+                    .as_ref()
+                    .is_some_and(|p| p.raw_span.eq_ignore_ascii_case("ai"))
+                {
+                    self.fsm.commit_current('1');
+                    committed_ai_from_pending = true;
+                }
+            }
+            let n = self.fsm.syllables.len();
+            if n >= 2 && !self.fsm.has_pending() {
+                let raw_str: String = self.fsm.raw_keys.iter().collect();
+                let (mut committed, mut pending_opt, _, imp, invalid_keys) =
+                    crate::router::gold_universal::parse_hsu_fuzzy_slots_with_raw(&raw_str);
+                if committed_ai_from_pending {
+                    if let Some(p) = pending_opt.take() {
+                        committed.push(p);
+                    }
+                }
+                if invalid_keys == 0
+                    && pending_opt.is_none()
+                    && committed.len() == n
+                    && !self.user_pinned.contains_key(&(n - 1))
+                {
+                    let last = &committed[n - 1];
+                    let is_eligible_ai = (last.raw_span.eq_ignore_ascii_case("ai")
+                        && last.slot.explicit_tone.is_none())
+                        || last.raw_span.eq_ignore_ascii_case("ai ");
+                    if is_eligible_ai {
+                        let syls = self.fsm.syllables.clone();
+                        let mut dag = LatticeDAG::new(&self.lexicon).build_dag_with_cuts(
+                            &syls,
+                            true,
+                            &self.manual_cuts,
+                        );
+                        if imp > 0 {
+                            let fuzzy_dag =
+                                crate::router::gold_universal::build_tone_forgiving_hybrid_dag(
+                                    &self.lexicon,
+                                    &committed.iter().map(|c| c.slot.clone()).collect::<Vec<_>>(),
+                                    &self.manual_cuts,
+                                );
+                            for (&start_idx, f_nodes) in &fuzzy_dag {
+                                let bucket = dag.entry(start_idx).or_default();
+                                for fnode in f_nodes {
+                                    if fnode.length() >= 2
+                                        && !bucket
+                                            .iter()
+                                            .any(|x| x.end_idx == fnode.end_idx && x.word == fnode.word)
+                                    {
+                                        bucket.push(fnode.clone());
+                                    }
+                                }
+                            }
+                        }
+                        let covered_by_compound =
+                            crate::router::gold_universal::has_blocking_cjk_compound_covering(
+                                &dag,
+                                n - 1,
+                                n,
+                            );
+                        if !covered_by_compound {
+                            dag.entry(n - 1).or_default().push(
+                                crate::router::lattice::LatticeNode::new(n - 1, n, "AI", 520, ""),
+                            );
+                            let prefix = if self.last_committed_word.is_empty() {
+                                None
+                            } else {
+                                Some(self.last_committed_word.as_str())
+                            };
+                            let (nodes, _) = self.router.solve_best_path_with_prefix(
+                                n,
+                                &dag,
+                                Some(&mut self.transitions),
+                                prefix,
+                            );
+                            if nodes.iter().any(|node| node.word == "AI") {
+                                self.viterbi_raw_sentence =
+                                    nodes.iter().map(|node| node.word.as_str()).collect();
+                                self.composed_sentence = self.viterbi_raw_sentence.clone();
+                                self.sentence_chars = self
+                                    .composed_sentence
+                                    .chars()
+                                    .map(|c| c.to_string())
+                                    .collect();
+                                self.segments = nodes;
+                                self.cursor_pos = self.sentence_chars.len();
+                                self.fsm.reset();
+                                return false;
+                            }
+                        }
+                    }
+                }
+                if committed_ai_from_pending {
+                    self.update_sentence_composition();
+                }
+            }
+        }
+        let has_compound_word = self.has_any_compound_word();
+        if self.is_auto_universal_mode() && !has_compound_word && self.raw_ascii_buffer.len() >= 4 {
+            let raw_snap = self.raw_ascii_buffer.clone();
+            let arb = self.arbitrate_universal_keystream(&raw_snap);
+            if arb.rescued {
+                if arb.track == crate::router::UniversalTrack::ZhTwStandard {
+                    self.auto_prefer_standard = true;
+                }
+                self.composed_sentence = arb.text;
+                self.sentence_chars = self.composed_sentence.chars().map(|c| c.to_string()).collect();
+                self.cursor_pos = self.sentence_chars.len();
+                self.fsm.reset();
+            }
+        }
+        false
+    }
+
     pub fn process_key(&mut self, key: char) -> EngineResponse {
         if self.mode == EngineMode::SymbolTree {
             return match key {
@@ -7135,7 +8299,7 @@ impl RuhiEngine {
                     if (key == '\n' || key == '\r')
                         && matches!(
                             Self::normalize_keyboard_mode(&self.keyboard_mode).as_str(),
-                            "hsu" | "standard" | "et26"
+                            "hsu" | "auto" | "standard" | "et26"
                         )
                     {
                         if !chosen.is_empty() {
@@ -7298,7 +8462,7 @@ impl RuhiEngine {
                 if (key == '\n' || key == '\r')
                     && matches!(
                         Self::normalize_keyboard_mode(&self.keyboard_mode).as_str(),
-                        "hsu" | "standard" | "et26"
+                        "hsu" | "auto" | "standard" | "et26"
                     )
                 {
                     if !chosen.is_empty() {
@@ -7411,7 +8575,7 @@ impl RuhiEngine {
                             self.current_candidates = r.candidates;
                             self.candidate_cycle_idx = r.candidate_idx;
                         }
-                        "hsu" | "standard" | "daikien" | "et26" | "eten26" => {
+                        "hsu" | "auto" | "standard" | "daikien" | "et26" | "eten26" => {
                             if !self.inline_bpmf_fsm.raw_keys.is_empty() {
                                 self.inline_bpmf_fsm.raw_keys.pop();
                                 let keys = self.inline_bpmf_fsm.raw_keys.clone();
@@ -7803,7 +8967,7 @@ impl RuhiEngine {
                     self.candidate_cycle_idx = resp.candidate_idx;
                     return self.build_response("update_preedit", "");
                 }
-                "hsu" | "standard" | "daikien" | "et26" | "eten26" => {
+                "hsu" | "auto" | "standard" | "daikien" | "et26" | "eten26" => {
                     if (key == '\n' || key == '\r' || key == '\t')
                         || (key == ' '
                             && !self.inline_bpmf_fsm.has_pending()
@@ -7928,7 +9092,7 @@ impl RuhiEngine {
                         if is_enter_delimiter
                             && matches!(
                                 Self::normalize_keyboard_mode(&self.keyboard_mode).as_str(),
-                                "hsu" | "standard" | "et26"
+                                "hsu" | "auto" | "standard" | "et26"
                             )
                         {
                             self.insert_inline_longkan_text(&chosen, lk_cands);
@@ -7955,7 +9119,7 @@ impl RuhiEngine {
                         self.backtick_press_count = 0;
                         self.longkan.reset();
                         let cur_norm = Self::normalize_keyboard_mode(&self.keyboard_mode);
-                        if matches!(cur_norm.as_str(), "hsu" | "standard" | "et26") {
+                        if matches!(cur_norm.as_str(), "hsu" | "auto" | "standard" | "et26") {
                             self.insert_inline_longkan_text(&resp.committed_chunk, lk_cands);
                             if key.is_ascii_alphabetic() {
                                 return self.process_key(key);
@@ -8024,7 +9188,7 @@ impl RuhiEngine {
                     .resolve_punctuation_char('\\')
                     .unwrap_or_else(|| "＼".to_string());
                 let cur_norm = Self::normalize_keyboard_mode(&self.keyboard_mode);
-                if matches!(cur_norm.as_str(), "hsu" | "standard" | "et26") {
+                if matches!(cur_norm.as_str(), "hsu" | "auto" | "standard" | "et26") {
                     self.insert_inline_longkan_text(&bs_punct, vec![bs_punct.clone()]);
                     if key == ' ' {
                         return self.build_response("commit_inline_longkan", "");
@@ -8065,7 +9229,7 @@ impl RuhiEngine {
                 .resolve_punctuation_char('~')
                 .unwrap_or_else(|| if self.fullwidth_mode { "～".to_string() } else { "~".to_string() });
             let cur_norm = Self::normalize_keyboard_mode(&self.keyboard_mode);
-            if !matches!(cur_norm.as_str(), "hsu" | "standard" | "et26") {
+            if !matches!(cur_norm.as_str(), "hsu" | "auto" | "standard" | "et26") {
                 let mut committed = self.commit_current_active_sub_engine_before_mode_switch();
                 committed.push_str(&punct);
                 self.record_committed(&committed);
@@ -8115,7 +9279,7 @@ impl RuhiEngine {
         //    - 連按兩下 `` `` `` ``：開啟「使用者自訂文字範本 (`EngineMode::TemplateSelect`)」
         if key == '`' {
             let cur_norm = Self::normalize_keyboard_mode(&self.keyboard_mode);
-            if matches!(cur_norm.as_str(), "hsu" | "standard" | "et26")
+            if matches!(cur_norm.as_str(), "hsu" | "auto" | "standard" | "et26")
                 && self.fsm.has_pending()
                 && !self.is_latin_mode
             {
@@ -8167,7 +9331,17 @@ impl RuhiEngine {
             if key == '\n' || key == '\r' {
                 self.last_western_space_rollback = None;
                 if !self.composed_sentence.is_empty() {
-                    let committed = self.composed_sentence.clone();
+                    let raw_text = self.composed_sentence.clone();
+                    let committed = if self.user_pinned.is_empty() && !self.is_backslash_escape_pending() {
+                        let arb = self.arbitrate_universal_keystream(&raw_text);
+                        if arb.rescued {
+                            arb.text
+                        } else {
+                            raw_text
+                        }
+                    } else {
+                        raw_text
+                    };
                     self.record_committed(&committed);
                     self.reset_buffer();
                     return self.build_response("commit_enter", &committed);
@@ -8348,7 +9522,7 @@ impl RuhiEngine {
                 return self.build_response("update_preedit", "");
             }
             let cur_norm = Self::normalize_keyboard_mode(&self.keyboard_mode);
-            if matches!(cur_norm.as_str(), "hsu" | "standard" | "et26") {
+            if matches!(cur_norm.as_str(), "hsu" | "auto" | "standard" | "et26") {
                 if self.fsm.has_pending() {
                     self.fsm.commit_current('1');
                     self.update_sentence_composition();
@@ -8591,7 +9765,9 @@ impl RuhiEngine {
                 .last()
                 .map(|c| c.is_ascii_digit())
                 .unwrap_or(false);
-        let is_std_mode_digit_op = matches!(self.keyboard_mode.as_str(), "standard" | "daikien")
+        let is_auto_active_standard = self.is_auto_universal_mode() && self.fsm.is_standard_layout;
+        let is_std_mode_digit_op = (matches!(self.keyboard_mode.as_str(), "standard" | "daikien")
+            || is_auto_active_standard)
             && matches!(key, ',' | '.' | ';' | '/' | '-');
         if key.is_ascii_digit()
             || (!self.fullwidth_mode
@@ -8609,9 +9785,15 @@ impl RuhiEngine {
                 if self.select_candidate(digit_idx).is_some() {
                     return self.build_response("update_candidate", "");
                 }
-            } else if matches!(self.keyboard_mode.as_str(), "standard" | "daikien") && matches!(key, '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '0') {
+            } else if (matches!(self.keyboard_mode.as_str(), "standard" | "daikien") || is_auto_active_standard)
+                && matches!(key, '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '0')
+            {
                 // 標準大千鍵盤：數字鍵為注音聲母／韻母／聲調鍵，交由下方 FSM 解析
             } else {
+                // 通用自動辨識模式即時偵測標準大千（如 su3cl3、rup4）：若前綴加上此數字鍵全為合法標準大千音節，即時轉入標準大千狀態機
+                if self.try_auto_switch_to_standard_on_key(key) {
+                    return self.build_response("update_preedit", "");
+                }
                 // 一般打字模式：數字與小數點／百分比／算術符號直接納入全句中，絕不擅自竄改前文字詞！
                 if self.fsm.has_pending() {
                     self.fsm.commit_current('1');
@@ -8634,8 +9816,12 @@ impl RuhiEngine {
             }
         }
 
-        // 4. Q 鍵候選輪換與選字窗彈出（僅許氏雙拼模式，因標準大千與倚天26鍵之 Q 鍵為聲母「ㄆ」）
-        if (key == 'q' || (key == 'Q' && !self.is_mixed_english_active())) && self.keyboard_mode == "hsu" && !self.fsm.get_all_syllables().is_empty() {
+        // 4. Q 鍵候選輪換與選字窗彈出（僅許氏雙拼或通用自動辨識之許氏軌，因標準大千與倚天26鍵之 Q 鍵為聲母「ㄆ」）
+        if (key == 'q' || (key == 'Q' && !self.is_mixed_english_active()))
+            && matches!(self.keyboard_mode.as_str(), "hsu" | "auto")
+            && !self.fsm.is_standard_layout
+            && !self.fsm.get_all_syllables().is_empty()
+        {
             if self.fsm.has_pending() {
                 let pending_bpmf = format!("{}{}{}", self.fsm.cur_initial, self.fsm.cur_medial, self.fsm.cur_final);
                 if pending_bpmf.chars().count() == 1 {
@@ -8669,9 +9855,16 @@ impl RuhiEngine {
             self.q_press_count = 0;
         }
 
-        // 5. 標點符號與自訂符號映射（支援 TSV 熱置換與使用者即時自訂；排除標準大千之韻母鍵 , . ; / -）
-        let is_standard_bpm_punct = matches!(self.keyboard_mode.as_str(), "standard" | "daikien")
+        // 5. 標點符號與自訂符號映射（支援 TSV 熱置換與使用者即時自訂；排除標準大千與通用大千軌之韻母鍵 , . ; / -）
+        let is_standard_bpm_punct = (matches!(self.keyboard_mode.as_str(), "standard" | "daikien")
+            || is_auto_active_standard)
             && matches!(key, ',' | '.' | ';' | '/' | '-');
+        if !is_standard_bpm_punct
+            && matches!(key, ',' | '.' | ';' | '/')
+            && self.try_auto_switch_to_standard_on_key(key)
+        {
+            return self.build_response("update_preedit", "");
+        }
         let is_latin_code_operator = self.is_latin_mode && key == '+';
         if !is_standard_bpm_punct && !is_latin_code_operator {
             if let Some(punct) = self.resolve_punctuation_char(key) {
@@ -8696,7 +9889,7 @@ impl RuhiEngine {
 
             let base_commit = if is_english_token && !self.raw_ascii_buffer.is_empty() {
                 self.prior_was_english = true;
-                self.format_latin_for_width(&self.raw_ascii_buffer)
+                self.format_latin_with_learned_casing(&self.raw_ascii_buffer)
             } else {
                 if self.fsm.has_pending() && !self.is_latin_mode {
                     self.fsm.commit_current('1');
@@ -8742,62 +9935,11 @@ impl RuhiEngine {
             if self.composed_sentence.is_empty() && self.fsm.get_display_preedit().is_empty() && self.raw_ascii_buffer.is_empty() {
                 return self.build_response("none", "");
             }
-            // 僅將手動改字前後之「整句錯誤句 ➔ 整句正確句」對照紀錄寫入本地 pending_revisions.json / user_revision_pairs.txt，
-            // 嚴禁在本地自動竄改 transitions_user.tsv，以維護本地詞庫零污染！
             self.capture_sentence_revision_before_commit("");
-            // 雙軌正向晶格競爭仲裁：
-            // 歐文信心度評估 vs 中文 Trellis 複合詞凝聚力
-            let _western_conf = self.western.score_string(&self.raw_ascii_buffer);
-            let has_compound_word = self.segments.iter().any(|n| n.length() >= 2);
-            let raw_len = self.raw_ascii_buffer.len();
-            let raw_lower = self.raw_ascii_buffer.to_ascii_lowercase();
-            let is_protected_chinese_sound = raw_lower == "ha" || raw_lower == "has";
-            let has_prior_confirmed_chinese = !self.fsm.syllables.is_empty()
-                && !self.composed_sentence.is_empty()
-                && self.fsm.raw_keys.len() > self.raw_ascii_buffer.len();
-            let is_pending_single_syllable =
-                (self.fsm.syllables.is_empty() || has_prior_confirmed_chinese)
-                    && self.fsm.has_pending()
-                    && !self.fsm.has_invalid_pending();
+            let is_en_end = self.finalize_auto_mode_before_commit();
 
-            let is_valid_en_token = if raw_len == 1 {
-                raw_lower == "a"
-                    || raw_lower == "i"
-                    || (self.prior_was_english
-                        && self.composed_sentence.is_empty()
-                        && self.fsm.syllables.is_empty()
-                        && self.raw_ascii_buffer.bytes().all(|b| b.is_ascii_alphabetic()))
-            } else if raw_len >= 2 {
-                !is_protected_chinese_sound && (
-                    self.western.lexicon.contains(&raw_lower)
-                    || crate::western::WesternConfidenceScorer::COMMON_ABBREVS.contains(&raw_lower.as_str())
-                )
-            } else {
-                false
-            };
-
-            let is_english_candidate = if self.is_latin_mode {
-                true
-            } else if !self.is_mixed_english_active() {
-                false
-            } else if self.mixed_english_mode == "conservative" {
-                false
-            } else if self.mixed_english_mode == "min_length_only" {
-                !has_compound_word && is_valid_en_token && raw_len >= self.mixed_english_min_len
-            } else {
-                // "contextual_stream" (default)
-                !has_compound_word && is_valid_en_token && (
-                    raw_len >= 4
-                    || (raw_len >= 3 && (!is_pending_single_syllable || self.prior_was_english))
-                    || self.prior_was_english
-                )
-            };
-
-            let committed = if !self.raw_ascii_buffer.is_empty() && is_english_candidate {
-                self.prior_was_english = true;
-                self.format_latin_for_width(&self.raw_ascii_buffer)
-            } else if !self.composed_sentence.is_empty() {
-                self.prior_was_english = false;
+            let committed = if !self.composed_sentence.is_empty() {
+                self.prior_was_english = is_en_end;
                 self.composed_sentence.clone()
             } else {
                 self.prior_was_english = false;
@@ -8847,190 +9989,46 @@ impl RuhiEngine {
         // 7.5 歐亞智慧混打模式與大寫拉丁字母直接切入判斷
         let mut prefix_commit = String::new();
         if self.is_latin_mode && key == ' ' {
+            if self.try_auto_switch_to_standard_on_key(' ') {
+                return self.build_response("update_preedit", "");
+            }
             let sp = if self.fullwidth_mode { "\u{3000}" } else { " " };
-            let committed = format!("{}{}", self.format_latin_for_width(&self.raw_ascii_buffer), sp);
+            let committed = format!("{}{}", self.format_latin_with_learned_casing(&self.raw_ascii_buffer), sp);
             self.record_committed(&committed);
             self.reset_buffer();
             self.prior_was_english = true;
             return self.build_response("commit_space", &committed);
         }
         if self.is_mixed_english_active() {
-            // A. 空白鍵智慧判定：
-            // 1. 若處於歐文模式，直通結算歐文
-            // 2. 若中文軌已具備二字以上複合詞（如「發音」、「你好」、「意義」），中文軌凝聚力極高，絕不被歐文搶奪
-            // 3. 在無複合詞情況下，凡合法歐文單字（and, the, hi, for, not...）或縮寫，歐文勝出結算！
-            // 4. 單字拼音（如 ha -> ㄏㄟ 黑、has -> ˙ㄏㄟ 嘿、e -> ㄧ 一）由漢字一聲/輕聲優先！
+            // A. 空白鍵智慧判定（支援全歐文單字、中文後接英文、以及通用自動辨識之日文羅馬字救援）：
             if key == ' ' {
                 let has_compound = self.has_any_compound_word();
-                let raw_len = self.raw_ascii_buffer.len();
-                let _western_conf = self.western.score_string(&self.raw_ascii_buffer);
-                let raw_lower = self.raw_ascii_buffer.to_ascii_lowercase();
-                let is_protected_chinese_sound = raw_lower == "ha" || raw_lower == "has";
-                let has_prior_confirmed_chinese = !self.fsm.syllables.is_empty()
-                    && !self.composed_sentence.is_empty()
-                    && self.fsm.raw_keys.len() > self.raw_ascii_buffer.len();
-                let is_pending_single_syllable =
-                    (self.fsm.syllables.is_empty() || has_prior_confirmed_chinese)
-                        && self.fsm.has_pending()
-                        && !self.fsm.has_invalid_pending();
-                let is_standard_untoned_initials = matches!(self.keyboard_mode.as_str(), "standard" | "daikien")
-                    && self.fsm.syllables.iter().all(|s| s.is_pure_initial())
-                    && self.fsm.cur_medial.is_empty()
-                    && self.fsm.cur_final.is_empty();
-
-                let fsm_allows_english_space = if self.mixed_english_mode == "min_length_only" {
-                    !self.fsm.has_pending() || raw_len >= self.mixed_english_min_len
-                } else {
-                    !self.fsm.has_pending()
-                        || is_standard_untoned_initials
-                        || raw_len >= 4
-                        || (raw_len >= 3 && self.western.lexicon.contains(&raw_lower) && (!is_pending_single_syllable || self.prior_was_english))
-                        || (self.prior_was_english && self.western.lexicon.contains(&raw_lower))
-                        || (raw_lower == "hi" && !has_prior_confirmed_chinese)
-                };
-
-                let is_valid_en_token = if raw_len == 1 {
-                    raw_lower == "a" || raw_lower == "i"
-                } else if raw_len >= 2 {
-                    fsm_allows_english_space && !is_protected_chinese_sound && (
-                        self.western.lexicon.contains(&raw_lower)
-                        || crate::western::WesternConfidenceScorer::COMMON_ABBREVS.contains(&raw_lower.as_str())
-                    )
-                } else {
-                    false
-                };
-
-                let is_english_word = if self.is_latin_mode {
-                    true
-                } else if self.mixed_english_mode == "conservative" {
-                    false
-                } else if self.mixed_english_mode == "min_length_only" {
-                    !has_compound && is_valid_en_token && raw_len >= self.mixed_english_min_len
-                } else {
-                    !has_compound && is_valid_en_token
-                };
-
-                if is_english_word && !self.raw_ascii_buffer.is_empty() {
+                if self.is_whole_buffer_english_candidate(true) && !self.raw_ascii_buffer.is_empty() {
                     let sp = if self.fullwidth_mode { "\u{3000}" } else { " " };
-                    let committed = format!("{}{}", self.format_latin_for_width(&self.raw_ascii_buffer), sp);
+                    let canon = crate::router::gold_universal::canonicalize_rescued_english_token(
+                        &self.raw_ascii_buffer,
+                    );
+                    let committed = format!("{}{}", self.format_latin_with_learned_casing(&canon), sp);
                     self.record_committed(&committed);
                     self.reset_buffer();
                     self.prior_was_english = true;
                     return self.build_response("commit_space", &committed);
-                } else if !self.is_latin_mode
-                    && self.mixed_english_mode != "conservative"
-                    && !self.fsm.syllables.is_empty()
-                    && !self.composed_sentence.is_empty()
-                    && self.raw_ascii_buffer.is_ascii()
-                    && raw_len >= 4
+                } else if let Some(committed) = self.try_split_trailing_english_after_chinese(true) {
+                    self.record_committed(&committed);
+                    self.reset_buffer();
+                    self.prior_was_english = true;
+                    return self.build_response("commit_space", &committed);
+                } else if self.is_auto_universal_mode()
+                    && !self.is_latin_mode
+                    && !has_compound
+                    && self.raw_ascii_buffer.len() >= 4
                 {
-                    let min_tail_len = if self.mixed_english_mode == "min_length_only" {
-                        self.mixed_english_min_len.max(4)
-                    } else {
-                        4
-                    };
-                    let raw_bytes = self.raw_ascii_buffer.as_bytes();
-                    let mut split_candidates: Vec<usize> = Vec::new();
-                    if has_prior_confirmed_chinese && is_valid_en_token && raw_len >= min_tail_len {
-                        split_candidates.push(0);
-                    }
-                    if self.keyboard_mode == "hsu" && raw_len > min_tail_len {
-                        for idx in 1..=(raw_len - min_tail_len) {
-                            if matches!(raw_bytes[idx - 1], b'd' | b'f' | b'j' | b's') {
-                                split_candidates.push(idx);
-                            }
-                        }
-                    }
-                    for split_idx in split_candidates {
-                        let tail = &self.raw_ascii_buffer[split_idx..];
-                        let tail_lower = tail.to_ascii_lowercase();
-                        if !tail.bytes().all(|b| b.is_ascii_alphabetic())
-                            || tail_lower == "ha"
-                            || tail_lower == "has"
-                            || !(self.western.lexicon.contains(&tail_lower)
-                                || crate::western::WesternConfidenceScorer::COMMON_ABBREVS
-                                    .contains(&tail_lower.as_str()))
-                        {
-                            continue;
-                        }
-                        let mut probe_fsm = crate::fsm::HsuFSM::new();
-                        let mut probe_ok = true;
-                        for ch in tail.chars() {
-                            if !probe_fsm.parse_key_with_layout(ch, &self.keyboard_mode) {
-                                probe_ok = false;
-                                break;
-                            }
-                        }
-                        if !probe_ok {
-                            continue;
-                        }
-                        let pending_matches = self.fsm.cur_initial == probe_fsm.cur_initial
-                            && self.fsm.cur_medial == probe_fsm.cur_medial
-                            && self.fsm.cur_final == probe_fsm.cur_final
-                            && self.fsm.cur_tone == probe_fsm.cur_tone;
-                        let probe_committed_len = probe_fsm.syllables.len();
-                        if !pending_matches
-                            || self.fsm.syllables.len() <= probe_committed_len
-                            || self.fsm.syllables[self.fsm.syllables.len() - probe_committed_len..]
-                                != probe_fsm.syllables[..]
-                        {
-                            continue;
-                        }
-                        let prefix_syl_len = self.fsm.syllables.len() - probe_committed_len;
-                        if split_idx > 0 {
-                            let prefix_keys = &self.raw_ascii_buffer[..split_idx];
-                            let mut prefix_fsm = crate::fsm::HsuFSM::new();
-                            let mut prefix_ok = true;
-                            for ch in prefix_keys.chars() {
-                                if !prefix_fsm.parse_key_with_layout(ch, &self.keyboard_mode) {
-                                    prefix_ok = false;
-                                    break;
-                                }
-                            }
-                            if !prefix_ok
-                                || prefix_fsm.has_pending()
-                                || prefix_fsm.syllables.is_empty()
-                                || prefix_syl_len < prefix_fsm.syllables.len()
-                                || self.fsm.syllables
-                                    [prefix_syl_len - prefix_fsm.syllables.len()..prefix_syl_len]
-                                    != prefix_fsm.syllables[..]
-                            {
-                                continue;
-                            }
-                        }
-                        let crosses_prefix = self
-                            .segments
-                            .iter()
-                            .any(|seg| seg.start_idx < prefix_syl_len && seg.end_idx > prefix_syl_len);
-                        if probe_fsm.has_pending() {
-                            probe_fsm.commit_current('1');
-                        }
-                        let tail_syls = &probe_fsm.syllables;
-                        let tail_dag = LatticeDAG::new(&self.lexicon).build_dag(tail_syls, true);
-                        let tail_has_compound = tail_dag
-                            .values()
-                            .any(|ns| ns.iter().any(|m| m.length() >= 2 && m.weight >= 180));
-                        if !crosses_prefix && !tail_has_compound && tail_syls.len() >= 2 {
-                            let tail_owned = tail.to_string();
-                            self.fsm.syllables.truncate(prefix_syl_len);
-                            self.fsm.cur_initial.clear();
-                            self.fsm.cur_medial.clear();
-                            self.fsm.cur_final.clear();
-                            self.fsm.cur_tone = '1';
-                            self.update_sentence_composition();
-                            let chinese_prefix = self.composed_sentence.clone();
-                            let sp = if self.fullwidth_mode { "\u{3000}" } else { " " };
-                            let committed = format!(
-                                "{}{}{}",
-                                chinese_prefix,
-                                self.format_latin_for_width(&tail_owned),
-                                sp
-                            );
-                            self.record_committed(&committed);
-                            self.reset_buffer();
-                            self.prior_was_english = true;
-                            return self.build_response("commit_space", &committed);
-                        }
+                    let raw_snap = self.raw_ascii_buffer.clone();
+                    let arb = self.arbitrate_universal_keystream(&raw_snap);
+                    if arb.rescued && arb.track == crate::router::UniversalTrack::JaJpRomaji {
+                        self.record_committed(&arb.text);
+                        self.reset_buffer();
+                        return self.build_response("commit_space", &arb.text);
                     }
                 }
             }
@@ -9068,7 +10066,9 @@ impl RuhiEngine {
                             'b' | 'c' | 'd' | 'f' | 'g' | 'h' | 'j' | 'k' | 'l' | 'm' | 'n'
                                 | 'p' | 'q' | 'r' | 's' | 't' | 'v' | 'x' | 'z'
                         ));
+                let next_buf_lower = next_buf.to_ascii_lowercase();
                 let is_still_english_prefix = !is_all_upper_acronym && (self.western.lexicon.has_prefix(&next_buf)
+                    || self.western.has_learned_word_or_prefix(&next_buf_lower)
                     || (!key.is_ascii_lowercase() && crate::western::WesternToken::new(&next_buf).is_code_identifier())
                     || (key.is_ascii_lowercase() && crate::western::WesternToken::new(&next_buf).is_code_identifier() && {
                         let last_seg = next_buf.rfind(|c: char| c.is_ascii_uppercase() || c == '_' || c == '-').unwrap_or(0);
@@ -9076,17 +10076,19 @@ impl RuhiEngine {
                     }));
 
                 let has_upper = self.raw_ascii_buffer.chars().any(|c| c.is_ascii_uppercase());
+                let raw_buf_lower = self.raw_ascii_buffer.to_ascii_lowercase();
                 let prev_is_complete_word = is_all_upper_acronym
                     || (self.raw_ascii_buffer.len() >= 4
                         && (self.western.lexicon.contains(&self.raw_ascii_buffer)
-                            || self.western.score_string(&self.raw_ascii_buffer) >= 0.70
+                            || self.western.has_learned_exact_word(&raw_buf_lower)
+                            || self.western.score_string(&self.raw_ascii_buffer) >= 0.85
                             || crate::western::WesternToken::new(&self.raw_ascii_buffer).is_code_identifier()))
                     || (has_upper
                         && self.raw_ascii_buffer.len() == 3
                         && self.western.lexicon.contains(&self.raw_ascii_buffer));
 
                 if !is_still_english_prefix && prev_is_complete_word && key.is_ascii_lowercase() {
-                    let prior_word = self.format_latin_for_width(&self.raw_ascii_buffer);
+                    let prior_word = self.format_latin_with_learned_casing(&self.raw_ascii_buffer);
                     self.raw_ascii_buffer.clear();
                     self.western.reset();
                     self.is_latin_mode = false;
@@ -9096,6 +10098,27 @@ impl RuhiEngine {
 
                     self.record_committed(&prior_word);
                     prefix_commit = prior_word;
+                } else if !is_still_english_prefix
+                    && key.is_ascii_lowercase()
+                    && self.is_auto_universal_mode()
+                    && self.auto_prefer_standard
+                    && self.try_auto_switch_standard_to_hsu(&next_buf, false)
+                {
+                    return self.build_response("update_preedit", "");
+                } else if !is_still_english_prefix && key.is_ascii_lowercase() {
+                    if let Some(prior_word) = self.try_split_oov_latin_to_chinese(&next_buf) {
+                        let mut resp = self.build_response("update_preedit", "");
+                        resp.committed_chunk = prior_word;
+                        return resp;
+                    }
+                    self.raw_ascii_buffer.push(key);
+                    let _ = self.western.process_key(key);
+                    let formatted = self.format_latin_for_width(&self.raw_ascii_buffer);
+                    self.composed_sentence = formatted.clone();
+                    self.sentence_chars = self.composed_sentence.chars().map(|c| c.to_string()).collect();
+                    self.cursor_pos = self.composed_sentence.chars().count();
+                    self.current_candidates = vec![formatted];
+                    return self.build_response("update_preedit", "");
                 } else if key.is_ascii_alphanumeric() || matches!(key, '-' | '_' | '.' | '@' | '/' | ':' | '+') {
                     self.raw_ascii_buffer.push(key);
                     let _ = self.western.process_key(key);
@@ -9205,6 +10228,10 @@ impl RuhiEngine {
             }
         }
 
+        if let Some(split_commit) = self.try_split_lowercase_english_before_chinese_key(key) {
+            prefix_commit.push_str(&split_commit);
+        }
+
         if key.is_ascii_alphanumeric() || is_standard_bpm_punct {
             self.raw_ascii_buffer.push(key);
             if key.is_ascii_alphanumeric() {
@@ -9227,10 +10254,22 @@ impl RuhiEngine {
 
         let prev_syllable_count = self.fsm.syllables.len();
         let allow_hc_chain = !self.is_mixed_english_active();
-        let success = self.fsm.parse_key_with_layout_options(key, &self.keyboard_mode, allow_hc_chain);
+        let is_std_mode = matches!(self.keyboard_mode.as_str(), "standard" | "daikien")
+            || (self.is_auto_universal_mode() && self.fsm.is_standard_layout);
+        let fsm_layout = if is_std_mode {
+            "standard"
+        } else {
+            self.keyboard_mode.as_str()
+        };
+        let prev_pending_keys = self.fsm.pending_raw_keys(fsm_layout, allow_hc_chain);
+        let prev_raw_ascii_buffer = self.raw_ascii_buffer.clone();
+        let success = self.fsm.parse_key_with_layout_options(key, fsm_layout, allow_hc_chain);
+        let mut newly_added_invalid = false;
         if success {
-            let is_std_mode = matches!(self.keyboard_mode.as_str(), "standard" | "daikien");
             if self.fsm.syllables.len() > prev_syllable_count {
+                newly_added_invalid = self.fsm.syllables[prev_syllable_count..]
+                    .iter()
+                    .any(|s| !s.is_mandarin_valid() && !(is_std_mode && s.is_single_headcode_symbol()));
                 let added = self.fsm.syllables.len() - prev_syllable_count;
                 if self.cursor_pos < prev_syllable_count
                     && prev_syllable_count == self.sentence_chars.len()
@@ -9264,10 +10303,22 @@ impl RuhiEngine {
                 }
                 self.prior_was_english = false;
                 let is_std_tone_commit = is_std_mode && matches!(key, ' ' | '6' | '3' | '4' | '7');
-                if key == ' ' || is_std_tone_commit {
+                if !newly_added_invalid && (key == ' ' || is_std_tone_commit) {
                     // 聲調鍵結算漢字音節後，清空 raw_ascii_buffer，杜絕後續英文混打被前文音節按鍵污染
                     self.raw_ascii_buffer.clear();
                     self.western.reset();
+                }
+            }
+
+            let mut reclaimed_ai = false;
+            if self.is_auto_universal_mode()
+                && !self.fsm.is_standard_layout
+                && self.fsm.syllables.len() > prev_syllable_count
+                && self.cursor_pos == self.fsm.syllables.len()
+            {
+                if let Some(reclaimed) = self.try_reclaim_hsu_tone_swallowed_ai() {
+                    prefix_commit.push_str(&reclaimed);
+                    reclaimed_ai = true;
                 }
             }
 
@@ -9278,21 +10329,76 @@ impl RuhiEngine {
             };
 
             if self.is_mixed_english_active() && (has_invalid_syl || self.fsm.has_invalid_pending()) {
+                if self.is_auto_universal_mode() && self.fsm.is_standard_layout {
+                    let raw_cand: String = self.fsm.raw_keys.iter().collect();
+                    if self.try_auto_switch_standard_to_hsu(&raw_cand, false) {
+                        let mut resp = self.build_response("update_preedit", "");
+                        if !prefix_commit.is_empty() {
+                            resp.committed_chunk = prefix_commit;
+                        }
+                        return resp;
+                    }
+                }
+                let prev_syllables_all_valid = prev_syllable_count > 0
+                    && prev_syllable_count <= self.fsm.syllables.len()
+                    && self.fsm.syllables[..prev_syllable_count]
+                        .iter()
+                        .all(|s| s.is_mandarin_valid() || (is_std_mode && s.is_single_headcode_symbol()));
+                let hsu_has_explicit_commit = self.fsm.syllables
+                    [..prev_syllable_count.min(self.fsm.syllables.len())]
+                    .iter()
+                    .any(|s| s.tone != '1')
+                    || self.fsm.raw_keys.contains(&' ')
+                    || self.fsm.raw_keys.len() > self.raw_ascii_buffer.len();
                 let has_confirmed_chinese = if is_std_mode {
                     !self.composed_sentence.is_empty()
                         && !self.fsm.syllables.is_empty()
-                        && !has_invalid_syl
+                        && (!has_invalid_syl || prev_syllables_all_valid)
                         && self.fsm.raw_keys.iter().any(|&k| matches!(k, ' ' | '6' | '3' | '4' | '7'))
                 } else {
-                    !self.composed_sentence.is_empty() && !self.fsm.syllables.is_empty() && !has_invalid_syl
+                    !self.composed_sentence.is_empty()
+                        && !self.fsm.syllables.is_empty()
+                        && (!has_invalid_syl || prev_syllables_all_valid)
+                        && hsu_has_explicit_commit
                 };
                 // 若先前已有確立的中文句子（如已完成「完全」），決不連坐摧毀已成立的中文！
                 if has_confirmed_chinese {
+                    let pending_tail = if self.fsm.has_invalid_pending() {
+                        let cur_layout = if is_std_mode { "standard" } else { self.keyboard_mode.as_str() };
+                        self.fsm.pending_raw_keys(cur_layout, allow_hc_chain)
+                    } else if newly_added_invalid {
+                        if key == ' ' {
+                            prev_pending_keys.clone()
+                        } else if key.is_ascii_alphabetic() {
+                            format!("{}{}", prev_pending_keys, key)
+                        } else {
+                            String::new()
+                        }
+                    } else {
+                        String::new()
+                    };
+                    let pending_tail_lower = pending_tail.to_ascii_lowercase();
+                    let is_hsu_pending_en_prefix = !is_std_mode
+                        && matches!(self.keyboard_mode.as_str(), "auto" | "hsu")
+                        && pending_tail.len() >= 2
+                        && pending_tail.chars().all(|c| c.is_ascii_alphabetic())
+                        && (self.western.lexicon.has_prefix(&pending_tail_lower)
+                            || self.western.has_learned_word_or_prefix(&pending_tail_lower)
+                            || crate::western::WesternConfidenceScorer::COMMON_ABBREVS
+                                .contains(&pending_tail_lower.as_str()));
                     let raw_lower = self.raw_ascii_buffer.to_ascii_lowercase();
                     let is_std_en_prefix = is_std_mode
                         && self.raw_ascii_buffer.len() >= 2
                         && self.raw_ascii_buffer.chars().all(|c| c.is_ascii_alphabetic())
-                        && self.western.lexicon.has_prefix(&raw_lower);
+                        && (self.western.lexicon.has_prefix(&raw_lower)
+                            || self.western.has_learned_word_or_prefix(&raw_lower));
+                    let is_auto_hsu_en_prefix = self.is_auto_universal_mode()
+                        && !is_std_mode
+                        && self.raw_ascii_buffer.len() >= 2
+                        && self.fsm.raw_keys.len() > self.raw_ascii_buffer.len()
+                        && self.raw_ascii_buffer.chars().all(|c| c.is_ascii_alphabetic())
+                        && (self.western.lexicon.has_prefix(&raw_lower)
+                            || self.western.has_learned_word_or_prefix(&raw_lower));
                     if is_std_en_prefix {
                         while self.fsm.syllables.last().map(|s| s.is_pure_initial()).unwrap_or(false) {
                             self.fsm.syllables.pop();
@@ -9308,6 +10414,55 @@ impl RuhiEngine {
                             }
                             self.record_committed(&prefix_commit);
                         }
+                    } else if is_auto_hsu_en_prefix {
+                        let prev_buf = &self.raw_ascii_buffer[..self.raw_ascii_buffer.len() - 1];
+                        let mut probe_fsm = crate::fsm::HsuFSM::new();
+                        for ch in prev_buf.chars() {
+                            let _ = probe_fsm.parse_key_with_layout(ch, "hsu");
+                        }
+                        let drop_syls = probe_fsm.syllables.len();
+                        if drop_syls > 0 && self.fsm.syllables.len() > drop_syls {
+                            let keep_len = self.fsm.syllables.len() - drop_syls;
+                            self.fsm.syllables.truncate(keep_len);
+                        }
+                        self.fsm.cur_initial.clear();
+                        self.fsm.cur_medial.clear();
+                        self.fsm.cur_final.clear();
+                        self.fsm.cur_tone = '1';
+                        if !self.fsm.syllables.is_empty() {
+                            self.update_sentence_composition();
+                            if prefix_commit.is_empty() {
+                                prefix_commit = self.composed_sentence.clone();
+                            }
+                            self.record_committed(&prefix_commit);
+                        }
+                    } else if is_hsu_pending_en_prefix {
+                        if newly_added_invalid && prev_syllable_count < self.fsm.syllables.len() {
+                            self.fsm.syllables.truncate(prev_syllable_count);
+                        }
+                        self.fsm.cur_initial.clear();
+                        self.fsm.cur_medial.clear();
+                        self.fsm.cur_final.clear();
+                        self.fsm.cur_tone = '1';
+                        if !self.fsm.syllables.is_empty() {
+                            self.update_sentence_composition();
+                            if prefix_commit.is_empty() {
+                                prefix_commit = self.composed_sentence.clone();
+                            }
+                            self.record_committed(&prefix_commit);
+                        }
+                        self.raw_ascii_buffer = pending_tail.clone();
+                        self.western.reset();
+                        for ch in self.raw_ascii_buffer.chars() {
+                            let _ = self.western.process_key(ch);
+                        }
+                        if newly_added_invalid && key == ' ' {
+                            let combined = format!("{}{} ", prefix_commit, self.format_latin_with_learned_casing(&pending_tail));
+                            self.record_committed(&combined);
+                            self.reset_buffer();
+                            self.prior_was_english = true;
+                            return self.build_response("commit_space", &combined);
+                        }
                     } else {
                         // 僅當前 pending 音位違規（如打字手民誤鍵），回退最後無效按鍵，不波及整句
                         return self.pop_component();
@@ -9316,6 +10471,14 @@ impl RuhiEngine {
 
                 // 觸發現代漢語音位配列違規（如 th ➔ ㄊㄛ、book ➔ ㄅㄡ、sample ➔ ㄙㄟㄢ 等非漢語音節）
                 // 立即將當前詞元自動判定為歐文！
+                if self.raw_ascii_buffer.is_empty() {
+                    if !prev_raw_ascii_buffer.is_empty() {
+                        self.raw_ascii_buffer = prev_raw_ascii_buffer;
+                    }
+                    if self.raw_ascii_buffer.is_empty() && !self.composed_sentence.is_empty() {
+                        return self.build_response("update_preedit", "");
+                    }
+                }
                 self.is_latin_mode = true;
                 self.prior_was_english = true;
                 self.fsm.reset();
@@ -9330,8 +10493,30 @@ impl RuhiEngine {
                 return resp;
             }
 
-            if is_std_mode || self.fsm.syllables.len() != prev_syllable_count {
+            let mut switched_to_hsu = false;
+            if self.is_auto_universal_mode()
+                && self.fsm.is_standard_layout
+                && self.fsm.syllables.len() >= 2
+                && self.fsm.syllables.iter().all(|s| s.is_pure_initial())
+                && self.fsm.cur_medial.is_empty()
+                && self.fsm.cur_final.is_empty()
+            {
+                let raw_cand: String = self.fsm.raw_keys.iter().collect();
+                switched_to_hsu = self.try_auto_switch_standard_to_hsu(&raw_cand, true);
+            }
+
+            if !switched_to_hsu
+                && (is_std_mode || reclaimed_ai || self.fsm.syllables.len() != prev_syllable_count)
+            {
                 self.update_sentence_composition();
+                if self.is_auto_universal_mode()
+                    && !self.fsm.is_standard_layout
+                    && self.cursor_pos >= self.sentence_chars.len()
+                {
+                    if let Some(flushed_bi) = self.flush_selected_bilingual_prefix() {
+                        prefix_commit.push_str(&flushed_bi);
+                    }
+                }
             } else if self.cursor_pos >= self.sentence_chars.len() {
                 self.cursor_pos = self.get_display_len();
             }
@@ -9372,8 +10557,20 @@ impl RuhiEngine {
             }
             return resp;
         } else if self.is_mixed_english_active() && key.is_ascii_alphanumeric() {
-            // 無法被 FSM 解析的英數字元（或標準大千注音中韻母／介音後未按聲調直接接字母），直接進入歐文模式
-            let is_std_mode = matches!(self.keyboard_mode.as_str(), "standard" | "daikien");
+            // 無法被 FSM 解析的英數字元（或標準大千注音中韻母／介音後未按聲調直接接字母），先檢查是否為許氏軌回切，否則直接進入歐文模式
+            if self.is_auto_universal_mode() && self.fsm.is_standard_layout {
+                let mut raw_cand: String = self.fsm.raw_keys.iter().collect();
+                raw_cand.push(key);
+                if self.try_auto_switch_standard_to_hsu(&raw_cand, false) {
+                    let mut resp = self.build_response("update_preedit", "");
+                    if !prefix_commit.is_empty() {
+                        resp.committed_chunk = prefix_commit;
+                    }
+                    return resp;
+                }
+            }
+            let is_std_mode = matches!(self.keyboard_mode.as_str(), "standard" | "daikien")
+                || self.is_auto_active_standard();
             let has_confirmed_chinese = if is_std_mode {
                 !self.composed_sentence.is_empty()
                     && !self.fsm.syllables.is_empty()
@@ -9382,6 +10579,9 @@ impl RuhiEngine {
                 !self.composed_sentence.is_empty() && !self.fsm.syllables.is_empty()
             };
             if has_confirmed_chinese {
+                let allow_hc_chain = !self.is_mixed_english_active();
+                let fsm_layout = if is_std_mode { "standard" } else { self.keyboard_mode.as_str() };
+                let unparsed_tail = self.fsm.pending_raw_keys(fsm_layout, allow_hc_chain);
                 while is_std_mode && self.fsm.syllables.last().map(|s| s.is_pure_initial()).unwrap_or(false) {
                     self.fsm.syllables.pop();
                 }
@@ -9395,6 +10595,13 @@ impl RuhiEngine {
                         prefix_commit = self.composed_sentence.clone();
                     }
                     self.record_committed(&prefix_commit);
+                }
+                if !is_std_mode && self.raw_ascii_buffer.len() > unparsed_tail.len() + 1 {
+                    self.raw_ascii_buffer = format!("{}{}", unparsed_tail, key);
+                    self.western.reset();
+                    for ch in self.raw_ascii_buffer.chars() {
+                        let _ = self.western.process_key(ch);
+                    }
                 }
             }
             self.fsm.reset();
@@ -9444,7 +10651,8 @@ impl RuhiEngine {
         let pending_is_single_sym = self.fsm.cur_tone == '1' && pending_sym_count == 1;
         let has_any_initial = self.fsm.syllables.iter().any(|s| s.is_pure_initial())
             || !self.fsm.cur_initial.is_empty();
-        let is_standard_headcode_stream = matches!(self.keyboard_mode.as_str(), "standard" | "daikien")
+        let is_standard_headcode_stream = (matches!(self.keyboard_mode.as_str(), "standard" | "daikien")
+            || self.is_auto_active_standard())
             && self.fsm.syllables.len() >= 2
             && self.fsm.syllables.iter().all(|s| s.is_single_headcode_symbol())
             && pending_is_single_sym
@@ -9475,6 +10683,69 @@ impl RuhiEngine {
         self.lexicon.maybe_reload_dynamic_lexicons();
         let dag_builder = LatticeDAG::new(&self.lexicon);
         let mut dag = dag_builder.build_dag_with_cuts(&syls, true, &self.manual_cuts);
+        // 許氏聲調遺漏／無空白連打容錯：僅當實際發生隱式自動結算（implicit_flushes > 0）時，
+        // 從混合詞網格圖補入觸及隱式槽位之跨聲調多字複合詞，對齊音節長度且對顯式全聲調句子（含 dev.tsv）零改動。
+        if matches!(self.keyboard_mode.as_str(), "hsu" | "auto")
+            && !self.fsm.is_standard_layout
+            && !self.fsm.raw_keys.is_empty()
+        {
+            let raw_str: String = self.fsm.raw_keys.iter().collect();
+            let fuzzy = crate::router::gold_universal::parse_hsu_fuzzy_slots(&raw_str);
+            if fuzzy.implicit_flushes > 0
+                && fuzzy.invalid_keys == 0
+                && fuzzy.committed_slots.len() == syls.len()
+            {
+                let fuzzy_dag = crate::router::gold_universal::build_tone_forgiving_hybrid_dag(
+                    &self.lexicon,
+                    &fuzzy.committed_slots,
+                    &self.manual_cuts,
+                );
+                for (&start_idx, f_nodes) in &fuzzy_dag {
+                    let bucket = dag.entry(start_idx).or_default();
+                    let only_bopomofo_fallback = bucket.is_empty()
+                        || bucket.iter().all(|n| {
+                            n.weight <= 1
+                                && n.word
+                                    .chars()
+                                    .any(|c| matches!(c, '\u{3105}'..='\u{312f}' | '˙' | 'ˊ' | 'ˇ' | 'ˋ'))
+                        });
+                    for fnode in f_nodes {
+                        let end_idx = fnode.end_idx.min(fuzzy.committed_slots.len());
+                        let touches_implicit = (start_idx..end_idx)
+                            .any(|k| fuzzy.committed_slots[k].explicit_tone.is_none());
+                        if !touches_implicit {
+                            continue;
+                        }
+                        if fnode.length() < 2 && !only_bopomofo_fallback {
+                            continue;
+                        }
+                        if let Some(existing) = bucket
+                            .iter_mut()
+                            .find(|n| n.end_idx == fnode.end_idx && n.word == fnode.word)
+                        {
+                            if fnode.weight > existing.weight {
+                                existing.weight = fnode.weight;
+                                existing.bopomofo = fnode.bopomofo.clone();
+                            }
+                        } else {
+                            bucket.push(fnode.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if self.is_auto_universal_mode()
+            && !self.fsm.is_standard_layout
+            && !self.fsm.raw_keys.is_empty()
+        {
+            crate::router::gold_universal::inject_bilingual_acronym_nodes_if_implicit(
+                &self.fsm.raw_keys,
+                &syls,
+                &mut dag,
+                &self.manual_cuts,
+                &self.user_pinned,
+            );
+        }
         for (&pos, pinned_w) in &self.user_pinned {
             if pinned_w == "\n" && pos < syls.len() {
                 dag.insert(
@@ -10305,6 +11576,128 @@ impl RuhiEngine {
         self.western.bind_prefs_path(path);
     }
 
+    /// 啟用 GOLD 內建多語言語言模型集合（繁體中文／英文／中英混打／日文）與本機 AI 語意分析器
+    pub fn enable_gold_lm_builtin(&mut self) {
+        crate::router::gold_lm::enable_builtin_for_key(self.transitions.cache_lm_key());
+    }
+
+    /// 設定目前引擎實例之 GOLD 語言模型啟用狀態
+    pub fn set_gold_lm_enabled(&mut self, enabled: bool) {
+        crate::router::gold_lm::set_enabled_for_key(self.transitions.cache_lm_key(), enabled);
+    }
+
+    /// 從 TSV 字串掛載自訂人類語言／領域 GOLD 語言模型
+    pub fn mount_gold_lm_tsv_str(
+        &mut self,
+        default_id: &str,
+        tsv: &str,
+    ) -> Result<crate::router::GoldLmModelSummary, String> {
+        crate::router::gold_lm::mount_tsv_str_for_key(self.transitions.cache_lm_key(), default_id, tsv)
+    }
+
+    /// 從 TSV 檔案路徑掛載自訂人類語言／領域 GOLD 語言模型
+    pub fn mount_gold_lm_tsv_file(
+        &mut self,
+        path: &std::path::Path,
+    ) -> Result<crate::router::GoldLmModelSummary, String> {
+        crate::router::gold_lm::mount_tsv_file_for_key(self.transitions.cache_lm_key(), path)
+    }
+
+    /// 從 `GLMP0001` 二進位語言包檔案掛載並驗證 FNV-1a 校驗和
+    pub fn mount_gold_lm_glmp_file(
+        &mut self,
+        path: &std::path::Path,
+    ) -> Result<crate::router::GoldLmModelSummary, String> {
+        crate::router::gold_lm::mount_glmp_file_for_key(self.transitions.cache_lm_key(), path)
+    }
+
+    /// 從 `GLMT0001` 純 GOLD INT8 Transformer 模型檔案掛載並驗證 SHA-256 校驗和
+    pub fn mount_gold_lm_glmt_file(
+        &mut self,
+        path: &std::path::Path,
+    ) -> Result<crate::router::GoldTransformerSummary, String> {
+        crate::router::gold_lm::mount_glmt_file_for_key(self.transitions.cache_lm_key(), path)
+    }
+
+    /// 從 `GLTK0001` 純 GOLD CJK/BPE 分詞器檔案掛載並驗證 SHA-256 校驗和
+    pub fn mount_gold_lm_gltk_file(
+        &mut self,
+        path: &std::path::Path,
+    ) -> Result<crate::router::GoldTokenizerSummary, String> {
+        crate::router::gold_lm::mount_gltk_file_for_key(self.transitions.cache_lm_key(), path)
+    }
+
+    /// 從 `GLMT0002` 純 GOLD 多層 Transformer v2 模型檔案掛載、驗證 SHA-256 並初始化裝置端 LoRA
+    pub fn mount_gold_lm_glmt2_file(
+        &mut self,
+        path: &std::path::Path,
+    ) -> Result<crate::router::GoldTransformerV2Summary, String> {
+        crate::router::gold_lm::mount_glmt2_file_for_key(self.transitions.cache_lm_key(), path)
+    }
+
+    /// 列出目前掛載於此引擎實例的所有純 GOLD Transformer v2 + LoRA 模型摘要
+    pub fn list_gold_transformers_v2(&self) -> Vec<crate::router::GoldTransformerV2Summary> {
+        crate::router::gold_lm::list_transformers_v2_for_key(self.transitions.cache_lm_key())
+    }
+
+    /// 批次掛載指定目錄下所有 `.glmp` / `.tsv` / `.glmt` GOLD 語言模型與 Transformer 模型檔案
+    pub fn mount_gold_lm_dir(&mut self, dir: &std::path::Path) -> usize {
+        crate::router::gold_lm::mount_dir_for_key(self.transitions.cache_lm_key(), dir)
+    }
+
+    /// 供 TSF 執行期掛載 `data/gold_lm/` 目錄（含 `master_multilang.goldlm.json` 完整性檢驗並連動全域熱設定）
+    pub fn mount_runtime_gold_lm_dir(&mut self, dir: &std::path::Path) -> Result<usize, String> {
+        crate::router::gold_lm::mount_gold_lm_dir_for_key(self.transitions.cache_lm_key(), dir)
+    }
+
+    /// 卸載指定 ID 之 GOLD 語言模型
+    pub fn unmount_gold_lm(&mut self, id: &str) -> bool {
+        crate::router::gold_lm::unmount_for_key(self.transitions.cache_lm_key(), id)
+    }
+
+    /// 動態調整指定 GOLD 語言模型之混合權重（設為 `0.0` 即暫時靜音）
+    pub fn set_gold_lm_weight(&mut self, id: &str, weight: f64) -> bool {
+        crate::router::gold_lm::set_weight_for_key(self.transitions.cache_lm_key(), id, weight)
+    }
+
+    /// 列出目前掛載於此引擎實例的所有 GOLD 語言模型摘要
+    pub fn list_gold_lms(&self) -> Vec<crate::router::GoldLmModelSummary> {
+        crate::router::gold_lm::list_models_for_key(self.transitions.cache_lm_key())
+    }
+
+    /// 列出目前掛載於此引擎實例的所有純 GOLD INT8 Transformer 模型摘要
+    pub fn list_gold_transformers(&self) -> Vec<crate::router::GoldTransformerSummary> {
+        crate::router::gold_lm::list_transformers_for_key(self.transitions.cache_lm_key())
+    }
+
+    /// 依前文脈絡 `(prev2, prev1)` 使用 GOLD 多語分析器對單格候選清單重排序
+    pub fn gold_rerank_candidates(
+        &self,
+        prev2: &str,
+        prev1: &str,
+        cands: &[crate::router::GoldCandInput],
+    ) -> Vec<crate::router::GoldDecodeCandidate> {
+        crate::router::gold_lm::rerank_candidates_for_key(
+            self.transitions.cache_lm_key(),
+            prev2,
+            prev1,
+            cands,
+        )
+    }
+
+    /// 使用 GOLD `ruhi_decode_lattice` 對多語混合詞網格執行束搜尋（Beam Search）解碼
+    pub fn gold_decode_lattice(
+        &self,
+        slots: &[crate::router::GoldSlotInput],
+        beam_width: Option<usize>,
+    ) -> Vec<crate::router::GoldDecodeCandidate> {
+        crate::router::gold_lm::decode_lattice_for_key(
+            self.transitions.cache_lm_key(),
+            slots,
+            beam_width,
+        )
+    }
+
     /// 立即將已更動之歐文候選偏好記憶寫入磁碟（原子寫入）
     pub fn flush_user_western_prefs(&self) {
         self.western.flush_prefs();
@@ -10393,6 +11786,14 @@ impl RuhiEngine {
             accepted,
             next_context,
             now,
+        );
+
+        crate::router::gold_lm::record_correction_for_key(
+            self.transitions.cache_lm_key(),
+            prev_context,
+            rejected,
+            accepted,
+            next_context,
         );
 
         self.pending_revisions.push(RevisionRecord {
@@ -19920,7 +21321,7 @@ mod tests {
 
     #[test]
     fn test_mode_registry_single_source_and_english_picker_order() {
-        assert_eq!(ALL_MODES.len(), 11);
+        assert_eq!(ALL_MODES.len(), 12);
         for d in ALL_MODES {
             assert_eq!(RuhiEngine::normalize_keyboard_mode(d.id), d.id);
             assert_eq!(RuhiEngine::mode_display_name(d.id), d.display_name);
@@ -27298,7 +28699,7 @@ mod tests {
     #[test]
     fn test_engine_korean_dubeolsik_mode_switch_and_hanja() {
         let mut engine = RuhiEngine::new();
-        assert_eq!(ALL_MODES.len(), 11, "ALL_MODES 須維持 11 種正式輸入模式註冊");
+        assert_eq!(ALL_MODES.len(), 12, "ALL_MODES 須維持 12 種正式輸入模式註冊（含通用自動辨識 auto）");
 
         engine.set_keyboard_mode("dubeolsik");
         assert_eq!(engine.keyboard_mode, "korean");
@@ -27599,5 +29000,336 @@ mod tests {
         assert_eq!(engine.resolve_punctuation_char('.').as_deref(), Some("。"));
         assert_eq!(engine.resolve_punctuation_char('/').as_deref(), Some("/"));
         assert_eq!(engine.resolve_punctuation_char('-').as_deref(), Some("-"));
+    }
+
+    #[test]
+    fn test_gold_v11_subword_transformer_v2_idioms_and_lora_live() {
+        let root_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap();
+        let data_dir = root_dir.join("ruhi_lexicon").join("data");
+        let gold_dir = data_dir.join("gold_lm");
+        assert!(gold_dir.is_dir(), "missing gold_lm dir: {}", gold_dir.display());
+
+        let prev_rt = crate::router::gold_lm::get_runtime_config();
+        struct RtGuard(crate::router::gold_lm::GoldLmRuntimeConfig);
+        impl Drop for RtGuard {
+            fn drop(&mut self) {
+                crate::router::gold_lm::set_runtime_config(
+                    self.0.enabled,
+                    self.0.auto_route_domain,
+                    self.0.lambda_lm,
+                );
+            }
+        }
+        let _rt_guard = RtGuard(prev_rt);
+
+        let mut engine = RuhiEngine::new_with_data_dir(data_dir.to_str().unwrap());
+        let mounted = engine
+            .mount_runtime_gold_lm_dir(&gold_dir)
+            .expect("mount_runtime_gold_lm_dir should succeed");
+        assert!(mounted >= 6, "expected >= 6 GOLD artifacts mounted, got {}", mounted);
+        let v2_list = engine.list_gold_transformers_v2();
+        assert!(
+            !v2_list.is_empty(),
+            "expected at least 1 GLMT0002 transformer v2 model mounted"
+        );
+        crate::router::gold_lm::set_runtime_config(true, true, 0.45);
+        engine.set_keyboard_mode("standard");
+
+        let type_daqian = |eng: &mut RuhiEngine, keys: &str| -> String {
+            eng.reset_buffer();
+            eng.last_committed_word.clear();
+            let mut out = String::new();
+            for ch in keys.chars() {
+                let r = eng.process_key(ch);
+                out.push_str(&r.committed_chunk);
+            }
+            let r_enter = eng.process_key('\n');
+            out.push_str(&r_enter.committed_chunk);
+            out
+        };
+
+        // 1. Standalone 4-char derivative idiom (`ㄧㄢˋ ㄐㄧㄥ ㄙˋ ㄗㄨㄛˋ` -> "豔驚四座")
+        let out1 = type_daqian(&mut engine, "u04ru/ n4yji4");
+        assert_eq!(out1, "豔驚四座", "expected 豔驚四座, got {}", out1);
+
+        // 2. Contextual ("能否豔驚四座")
+        let out2 = type_daqian(&mut engine, "s/6z.3u04ru/ n4yji4");
+        assert_eq!(out2, "能否豔驚四座", "expected 能否豔驚四座, got {}", out2);
+
+        // 3. Cross-punctuation interjection (`，嗯，`)
+        let out3 = type_daqian(&mut engine, "u32jo4fu6,p ");
+        // Also verify record_revision drives On-Device LoRA adaptation on GLMT0002
+        let before_steps: usize = engine
+            .list_gold_transformers_v2()
+            .iter()
+            .map(|t| t.lora_steps)
+            .sum();
+        assert_eq!(before_steps, 0);
+        let _ = out3;
+        engine.record_revision("ㄣ", "恩", "嗯", "目前，", "");
+        let after_steps: usize = engine
+            .list_gold_transformers_v2()
+            .iter()
+            .map(|t| t.lora_steps)
+            .sum();
+        assert!(
+            after_steps > before_steps,
+            "expected record_revision to trigger On-Device LoRA adaptation"
+        );
+    }
+
+    #[test]
+    fn test_auto_hsu_ruhi_after_confirmed_chinese_no_swallow_no_wipe() {
+        let mut engine = RuhiEngine::new();
+        engine.set_keyboard_mode("auto");
+        engine.enable_mixed_english = true;
+
+        let mut committed = String::new();
+        for ch in "rxdcef".chars() {
+            let r = engine.process_key(ch);
+            committed.push_str(&r.committed_chunk);
+        }
+        assert_eq!(engine.get_display_text(), "如喜");
+
+        let rr = engine.process_key('r');
+        committed.push_str(&rr.committed_chunk);
+        let ru = engine.process_key('u');
+        committed.push_str(&ru.committed_chunk);
+        assert_eq!(engine.get_display_text(), "ru");
+
+        let rh = engine.process_key('h');
+        committed.push_str(&rh.committed_chunk);
+        assert_eq!(engine.get_display_text(), "ruh");
+
+        let ri = engine.process_key('i');
+        committed.push_str(&ri.committed_chunk);
+        assert_eq!(engine.get_display_text(), "ruhi");
+
+        let rs = engine.process_key(' ');
+        committed.push_str(&rs.committed_chunk);
+        assert_eq!(committed, "如喜ruhi ");
+        assert_eq!(engine.get_display_text(), "");
+    }
+
+    #[test]
+    fn test_auto_hsu_uppercase_ruhi_after_confirmed_chinese() {
+        let mut engine = RuhiEngine::new();
+        engine.set_keyboard_mode("auto");
+        engine.enable_mixed_english = true;
+
+        let mut committed = String::new();
+        for ch in "rxdcefRUHI ".chars() {
+            let r = engine.process_key(ch);
+            committed.push_str(&r.committed_chunk);
+        }
+        assert_eq!(committed, "如喜RUHI ");
+    }
+
+    #[test]
+    fn test_auto_hsu_ruhi_followed_directly_by_chinese_without_space() {
+        let mut engine = RuhiEngine::new();
+        engine.set_keyboard_mode("auto");
+        engine.enable_mixed_english = true;
+
+        let mut committed = String::new();
+        for ch in "ruhizijjujcofdgscdhojbemjvldjgjekj\n".chars() {
+            let r = engine.process_key(ch);
+            committed.push_str(&r.committed_chunk);
+        }
+        assert_eq!(committed, "ruhi在句首的時候變成這樣");
+    }
+
+    #[test]
+    fn test_auto_hsu_unlisted_oov_latin_followed_directly_by_chinese_without_space() {
+        let mut engine = RuhiEngine::new();
+        engine.set_keyboard_mode("auto");
+        engine.enable_mixed_english = true;
+
+        let mut committed1 = String::new();
+        for ch in "kurazijjujcofdgscdhojbemjvldjgjekj\n".chars() {
+            let r = engine.process_key(ch);
+            committed1.push_str(&r.committed_chunk);
+        }
+        assert_eq!(committed1, "kura在句首的時候變成這樣");
+
+        engine.reset_buffer();
+        engine.last_committed_word.clear();
+        let mut committed2 = String::new();
+        for ch in "zurozijjujcofdgscdhojbemjvldjgjekj\n".chars() {
+            let r = engine.process_key(ch);
+            committed2.push_str(&r.committed_chunk);
+        }
+        assert_eq!(committed2, "zuro在句首的時候變成這樣");
+
+        for word in ["yuktesha", "kubernetes", "github", "zuro", "zurox"] {
+            engine.clear_user_western_prefs();
+            engine.reset_buffer();
+            engine.last_committed_word.clear();
+            let mut out = String::new();
+            for ch in word.chars() {
+                let r = engine.process_key(ch);
+                assert!(
+                    r.committed_chunk.is_empty(),
+                    "OOV word {} unexpectedly split/committed chunk {:?} at '{}'",
+                    word,
+                    r.committed_chunk,
+                    ch
+                );
+            }
+            assert_eq!(engine.get_display_text(), word, "OOV word {} preedit altered", word);
+            let r_enter = engine.process_key('\n');
+            out.push_str(&r_enter.committed_chunk);
+            assert_eq!(out, word, "OOV word {} output mismatch", word);
+        }
+
+        for word in [
+            "yuktesha", "kubernetes", "obsidian", "ninja", "emoji",
+            "wordpress", "rustacean", "headless", "subagent", "github",
+        ] {
+            engine.reset_buffer();
+            assert!(
+                engine.try_split_oov_latin_to_chinese(word).is_none(),
+                "OOV splitter unexpectedly matched word {}",
+                word
+            );
+        }
+    }
+
+    #[test]
+    fn test_auto_hsu_confirmed_chinese_invalid_typo_never_wipes_sentence() {
+        let mut engine = RuhiEngine::new();
+        engine.set_keyboard_mode("auto");
+        engine.enable_mixed_english = true;
+
+        for ch in "rxdcef".chars() {
+            let _ = engine.process_key(ch);
+        }
+        assert_eq!(engine.get_display_text(), "如喜");
+
+        for ch in "rxi".chars() {
+            let _ = engine.process_key(ch);
+        }
+        let disp = engine.get_display_text();
+        assert!(disp.starts_with("如喜"), "confirmed chinese wiped: {:?}", disp);
+        assert_eq!(disp, "如喜ㄖㄨ");
+
+        engine.reset_buffer();
+        engine.last_committed_word.clear();
+        let mut committed = String::new();
+        for ch in "rxdcefhe ".chars() {
+            let r = engine.process_key(ch);
+            committed.push_str(&r.committed_chunk);
+        }
+        assert_eq!(committed, "如喜he ");
+    }
+
+    #[test]
+    fn test_auto_hsu_user_learned_mixed_case_brand_and_oov_persistence() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "ruhi_western_brand_learning_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("create temp dir");
+        let prefs_path = tmp_dir.join("user_western_prefs.json");
+
+        {
+            let mut engine1 = RuhiEngine::new();
+            engine1.set_keyboard_mode("auto");
+            engine1.enable_mixed_english = true;
+            engine1.bind_user_western_prefs_path(&prefs_path);
+
+            let mut c1 = String::new();
+            for ch in "RuhI ".chars() {
+                let r = engine1.process_key(ch);
+                c1.push_str(&r.committed_chunk);
+            }
+            assert_eq!(c1, "RuhI ");
+
+            let mut c2 = String::new();
+            for ch in "ZuroX ".chars() {
+                let r = engine1.process_key(ch);
+                c2.push_str(&r.committed_chunk);
+            }
+            assert_eq!(c2, "ZuroX ");
+        }
+
+        assert!(
+            prefs_path.is_file(),
+            "expected user_western_prefs.json to persist learned brands and OOV words"
+        );
+
+        {
+            let mut engine2 = RuhiEngine::new();
+            engine2.set_keyboard_mode("auto");
+            engine2.enable_mixed_english = true;
+            engine2.bind_user_western_prefs_path(&prefs_path);
+
+            let type_seq = |eng: &mut RuhiEngine, keys: &str| -> String {
+                eng.reset_buffer();
+                let mut out = String::new();
+                for ch in keys.chars() {
+                    let r = eng.process_key(ch);
+                    out.push_str(&r.committed_chunk);
+                }
+                out
+            };
+
+            assert_eq!(type_seq(&mut engine2, "rxdcefruhi "), "如喜RuhI ");
+            assert_eq!(type_seq(&mut engine2, "rxdcefzurox "), "如喜ZuroX ");
+            assert_eq!(
+                type_seq(&mut engine2, "zuroxzijjujcofdgscdhojbemjvldjgjekj\n"),
+                "ZuroX在句首的時候變成這樣"
+            );
+            assert_eq!(type_seq(&mut engine2, "rxdcefRUHI "), "如喜RUHI ");
+            assert_eq!(type_seq(&mut engine2, "rxdcefruhi "), "如喜RUHI ");
+
+            engine2.western.record_candidate_choice("ruhi", "ruhi");
+            assert_eq!(type_seq(&mut engine2, "rxdcefruhi "), "如喜ruhi ");
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_auto_hsu_na_yiban_shiyongzhe_no_archaic_na_261209() {
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("data");
+        if !data_dir.join("lexicon_core.tsv").exists() {
+            return;
+        }
+        let mut engine = RuhiEngine::new_with_data_dir(data_dir.to_str().unwrap());
+        let gold_dir = data_dir.join("gold_lm");
+        if gold_dir.join("manifest.json").is_file() {
+            let _ = engine.mount_runtime_gold_lm_dir(&gold_dir);
+        }
+        engine.set_keyboard_mode("auto");
+        engine.enable_mixed_english = true;
+
+        engine.record_committed("顯示了。");
+        let mut out = String::new();
+        for ch in "nrj e bm cf ulj jgf znf ms bmj ns\n".chars() {
+            let r = engine.process_key(ch);
+            out.push_str(&r.committed_chunk);
+        }
+        assert_eq!(
+            out,
+            "那一般使用者怎麼辦呢",
+            "expected output to be 那一般使用者怎麼辦呢, got {:?}",
+            out
+        );
+        assert!(
+            out.starts_with("那一般"),
+            "expected output to start with 那一般, got {:?}",
+            out
+        );
+        assert!(
+            !out.contains('軜'),
+            "archaic 軜 must never appear in {:?}!",
+            out
+        );
     }
 }

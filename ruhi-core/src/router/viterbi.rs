@@ -635,17 +635,29 @@ impl ViterbiRouter {
             return (Vec::new(), 0.0);
         }
 
+        let dag_has_bilingual = dag.values().any(|ns| {
+            ns.iter()
+                .any(|n| n.word.chars().any(|c| c.is_ascii_alphabetic()))
+        });
         let want_discourse = n_syllables >= 4
             && !transitions
                 .as_deref()
                 .is_some_and(|eng| eng.is_rule_disabled("discourse_reranker"))
             && super::discourse_reranker::dag_has_third_person_pronoun(dag);
         let want_neural = n_syllables >= 4
+            && !dag_has_bilingual
             && !transitions
                 .as_deref()
                 .is_some_and(|eng| eng.is_rule_disabled("neural_reranker"))
             && super::neural_reranker::is_enabled_for_syllables(n_syllables);
-        let want_nbest = want_discourse || want_neural;
+        let gold_key = transitions.as_deref().map_or(0, |eng| eng.cache_lm_key());
+        let want_gold_lm = n_syllables >= 2
+            && !transitions
+                .as_deref()
+                .is_some_and(|eng| eng.is_rule_disabled(super::gold_lm::GOLD_LM_RULE_NAME))
+            && (dag_has_bilingual
+                || (gold_key != 0 && super::gold_lm::is_active_for_key(gold_key)));
+        let want_nbest = want_discourse || want_neural || want_gold_lm;
 
         let (trellis, classical_active) =
             self.run_forward_trellis(n_syllables, dag, &mut transitions, prefix_word, want_nbest);
@@ -706,6 +718,43 @@ impl ViterbiRouter {
                             discourse_deltas.push(dd);
                         }
                     }
+                    let mut applied_gold_coop = false;
+                    if want_gold_lm {
+                        Self::inject_gold_v2_beam_candidates(
+                            gold_key,
+                            &ctx_prefix,
+                            dag,
+                            n_syllables,
+                            &mut nbest,
+                            Some(&mut discourse_deltas),
+                        );
+                        if let Some(gold_deltas) = super::gold_lm::score_nbest_deltas_for_key(
+                            gold_key,
+                            &ctx_prefix,
+                            &nbest,
+                            true,
+                            0.50,
+                        ) {
+                            if gold_deltas.iter().any(|&d| d.abs() > 1e-6) {
+                                applied_gold_coop = true;
+                                let mut fused_list: Vec<(Vec<LatticeNode>, f64, f64)> = nbest
+                                    .into_iter()
+                                    .zip(discourse_deltas.into_iter())
+                                    .zip(gold_deltas.into_iter())
+                                    .map(|(((nodes, sc), dd), gd)| (nodes, sc + gd, dd))
+                                    .collect();
+                                fused_list.sort_by(|a, b| {
+                                    b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
+                                });
+                                nbest = Vec::with_capacity(fused_list.len());
+                                discourse_deltas = Vec::with_capacity(fused_list.len());
+                                for (nodes, adj, dd) in fused_list {
+                                    nbest.push((nodes, adj));
+                                    discourse_deltas.push(dd);
+                                }
+                            }
+                        }
+                    }
                     if let Some(pair) =
                         super::neural_reranker::rerank_nbest_if_enabled_with_context(
                             clean_prefix,
@@ -732,6 +781,15 @@ impl ViterbiRouter {
                         };
                         return (protected, pair.1);
                     }
+                    if want_gold_lm && !applied_gold_coop {
+                        if let Some(best) = super::gold_lm::rerank_nbest_for_key(
+                            gold_key,
+                            &ctx_prefix,
+                            &nbest,
+                        ) {
+                            return best;
+                        }
+                    }
                     if want_discourse {
                         let best = nbest.into_iter().next().unwrap_or((Vec::new(), 0.0));
                         let v_key = transitions.as_deref().map_or(0, |eng| eng.cache_lm_key());
@@ -747,12 +805,75 @@ impl ViterbiRouter {
                     }
                 }
             } else if want_discourse {
-                let nbest = Self::extract_nbest_from_trellis(&trellis, n_syllables, 16);
+                let mut nbest = if dag_has_bilingual {
+                    Self::extract_diverse_nbest_from_trellis(&trellis, n_syllables, 16, 32)
+                } else {
+                    Self::extract_nbest_from_trellis(&trellis, n_syllables, 16)
+                };
                 if !nbest.is_empty() {
-                    return super::discourse_reranker::rerank_nbest_with_prefix(
-                        nbest,
-                        &ctx_prefix,
-                    );
+                    if want_gold_lm {
+                        Self::inject_gold_v2_beam_candidates(
+                            gold_key,
+                            &ctx_prefix,
+                            dag,
+                            n_syllables,
+                            &mut nbest,
+                            None,
+                        );
+                        let raw_top1 = nbest
+                            .iter()
+                            .map(|(_, s)| *s)
+                            .fold(f64::NEG_INFINITY, f64::max);
+                        for (nodes, sc) in &mut nbest {
+                            if raw_top1 - *sc <= super::discourse_reranker::RERANK_SCORE_MARGIN {
+                                *sc += super::discourse_reranker::score_discourse_sentence_with_prefix(
+                                    nodes,
+                                    &ctx_prefix,
+                                );
+                            }
+                        }
+                        nbest.sort_by(|a, b| {
+                            b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
+                        });
+                        let gold_best = if dag_has_bilingual {
+                            super::gold_lm::rerank_bilingual_nbest_for_key(gold_key, &ctx_prefix, &nbest)
+                        } else {
+                            super::gold_lm::rerank_nbest_for_key(gold_key, &ctx_prefix, &nbest)
+                        };
+                        if let Some(best) = gold_best {
+                            return best;
+                        }
+                        if let Some(top) = nbest.into_iter().next() {
+                            return top;
+                        }
+                    } else {
+                        return super::discourse_reranker::rerank_nbest_with_prefix(
+                            nbest,
+                            &ctx_prefix,
+                        );
+                    }
+                }
+            } else if want_gold_lm {
+                let mut nbest = if dag_has_bilingual {
+                    Self::extract_diverse_nbest_from_trellis(&trellis, n_syllables, 16, 32)
+                } else {
+                    Self::extract_nbest_from_trellis(&trellis, n_syllables, 16)
+                };
+                Self::inject_gold_v2_beam_candidates(
+                    gold_key,
+                    &ctx_prefix,
+                    dag,
+                    n_syllables,
+                    &mut nbest,
+                    None,
+                );
+                let gold_best = if dag_has_bilingual {
+                    super::gold_lm::rerank_bilingual_nbest_for_key(gold_key, &ctx_prefix, &nbest)
+                } else {
+                    super::gold_lm::rerank_nbest_for_key(gold_key, &ctx_prefix, &nbest)
+                };
+                if let Some(best) = gold_best {
+                    return best;
                 }
             }
         }
@@ -785,6 +906,33 @@ impl ViterbiRouter {
             (best_nodes, final_score)
         } else {
             (Vec::new(), 0.0)
+        }
+    }
+
+    fn inject_gold_v2_beam_candidates(
+        gold_key: usize,
+        ctx_prefix: &str,
+        dag: &HashMap<usize, Vec<LatticeNode>>,
+        n_syllables: usize,
+        nbest: &mut Vec<(Vec<LatticeNode>, f64)>,
+        mut discourse_deltas: Option<&mut Vec<f64>>,
+    ) {
+        if gold_key == 0 || nbest.is_empty() {
+            return;
+        }
+        let injected = super::gold_lm::propose_v2_dag_beam_paths_for_key(
+            gold_key,
+            ctx_prefix,
+            dag,
+            n_syllables,
+            nbest,
+        );
+        for (offset, (nodes, base_v)) in injected.into_iter().enumerate() {
+            let pos = (1 + offset).min(nbest.len());
+            nbest.insert(pos, (nodes, base_v));
+            if let Some(ref mut dds) = discourse_deltas {
+                dds.insert(pos, 0.0);
+            }
         }
     }
 

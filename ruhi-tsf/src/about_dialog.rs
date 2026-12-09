@@ -37,7 +37,7 @@ const DWMWA_USE_IMMERSIVE_DARK_MODE_19: u32 = 19;
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 const DWMWCP_ROUND: u32 = 2;
-const RUHI_DISPLAY_VERSION: &str = "0.9.9.12.6";
+const RUHI_DISPLAY_VERSION: &str = "0.9.26.12.9-0558";
 
 static ABOUT_OPEN_HWND: AtomicIsize = AtomicIsize::new(0);
 
@@ -326,7 +326,7 @@ pub(crate) fn build_about_copy(
             motto_body: "Sanskrit root Rūhi — to sprout, grow, and evolve alongside your daily writing."
                 .to_string(),
             studio_label: "Studio".to_string(),
-            footer_left: "100% Pure Rust · Apache-2.0".to_string(),
+            footer_left: "Native · Open Source · Apache-2.0".to_string(),
             ok_label: "OK".to_string(),
         }
     } else if matches!(kb.as_str(), "japanese" | "kana" | "romaji") || ui_lang == "ja-JP" {
@@ -339,7 +339,7 @@ pub(crate) fn build_about_copy(
             motto_body: "思考の流れに沿って自然に言葉を紡ぎ、日々の入力とともに成長する日本語・多言語IME。"
                 .to_string(),
             studio_label: "Studio".to_string(),
-            footer_left: "100% Pure Rust · Apache-2.0".to_string(),
+            footer_left: "Native · Open Source · Apache-2.0".to_string(),
             ok_label: "OK".to_string(),
         }
     } else if matches!(kb.as_str(), "korean" | "ko" | "hangul" | "romaja") || ui_lang == "ko-KR"
@@ -353,7 +353,7 @@ pub(crate) fn build_about_copy(
             motto_body: "산스크리트 어근 Rūhi(싹트고 자람)의 뜻처럼 사용자의 문맥과 함께 성장합니다."
                 .to_string(),
             studio_label: "Studio".to_string(),
-            footer_left: "100% Pure Rust · Apache-2.0".to_string(),
+            footer_left: "Native · Open Source · Apache-2.0".to_string(),
             ok_label: "확인".to_string(),
         }
     } else if matches!(kb.as_str(), "iast" | "sanskrit") {
@@ -367,7 +367,7 @@ pub(crate) fn build_about_copy(
             motto_body: "如雲行水流自在歡喜 · Flowing like clouds and water, effortless and joyful."
                 .to_string(),
             studio_label: "Studio".to_string(),
-            footer_left: "100% Pure Rust · Apache-2.0".to_string(),
+            footer_left: "Native · Open Source · Apache-2.0".to_string(),
             ok_label: "OK".to_string(),
         }
     } else if kb == "thai" {
@@ -379,7 +379,7 @@ pub(crate) fn build_about_copy(
             motto_title: "ดั่งเมฆเคลื่อน ดั่งสายน้ำไหล สบายใจและเปี่ยมสุข".to_string(),
             motto_body: "พิมพ์ลื่นไหลเป็นธรรมชาติและเติบโตตามภาษาการเขียนของคุณ".to_string(),
             studio_label: "Studio".to_string(),
-            footer_left: "100% Pure Rust · Apache-2.0".to_string(),
+            footer_left: "Native · Open Source · Apache-2.0".to_string(),
             ok_label: "ตกลง".to_string(),
         }
     } else {
@@ -391,7 +391,7 @@ pub(crate) fn build_about_copy(
             motto_title: "如雲行水流自在歡喜".to_string(),
             motto_body: "思緒如行雲流水般暢行無阻，選字貼合心意而自在歡喜。".to_string(),
             studio_label: "出品團隊 (Studio)".to_string(),
-            footer_left: "100% Pure Rust · Apache-2.0".to_string(),
+            footer_left: "Native · Open Source · Apache-2.0".to_string(),
             ok_label: "確定".to_string(),
         }
     }
@@ -1371,6 +1371,8 @@ mod tests {
         for (lang, kb, caps) in cases {
             let copy = build_about_copy(lang, kb, caps, RUHI_DISPLAY_VERSION);
             assert!(copy.version_line.contains(RUHI_DISPLAY_VERSION));
+            assert_eq!(copy.footer_left, "Native · Open Source · Apache-2.0");
+            assert!(!copy.footer_left.contains("100% Pure Rust"));
             let all = format!(
                 "{}\n{}\n{}\n{}\n{}",
                 copy.window_title, copy.heading, copy.subtitle, copy.motto_title, copy.motto_body

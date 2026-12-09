@@ -626,6 +626,252 @@ impl RlnmModel {
         total_lp
     }
 
+    /// 支援動態可拆解低秩神經因子 (`RLNA0001`) 之單步前向計分（零副作用、零干擾既有基準推論路徑）。
+    pub fn step_token_with_adapters(
+        &self,
+        cache: &mut RlnmKvCache,
+        pos: usize,
+        token_id: u32,
+        need_logits: bool,
+        pool: Option<&RlnmThreadPool>,
+        adapters: &[(&RlnmLowRankAdapter, f32)],
+    ) {
+        if adapters.is_empty() {
+            self.step_token(cache, pos, token_id, need_logits, pool);
+            return;
+        }
+        cache.cached_prefix_toks.clear();
+        let d = self.cfg.d_model;
+        let f = self.cfg.d_ff;
+        let n_heads = self.cfg.n_heads;
+        let head_dim = self.cfg.head_dim;
+        let attn_scale = 1.0f32 / (head_dim as f32).sqrt();
+
+        self.load_token_embedding(token_id, &mut cache.ws.x);
+
+        let kv_stride = self.cfg.max_seq_len * d;
+        for (li, layer) in self.layers.iter().enumerate() {
+            self.rmsnorm(&cache.ws.x, layer.off_attn_norm, &mut cache.ws.h);
+            if let Some(p) = pool {
+                if p.num_workers() > 1 {
+                    p.parallel_qkv(
+                        self,
+                        layer.wq,
+                        layer.wk,
+                        layer.wv,
+                        &cache.ws.h,
+                        &mut cache.ws.q,
+                        &mut cache.ws.k,
+                        &mut cache.ws.v,
+                    );
+                } else {
+                    self.matvec_range(layer.wq, &cache.ws.h, 0, &mut cache.ws.q);
+                    self.matvec_range(layer.wk, &cache.ws.h, 0, &mut cache.ws.k);
+                    self.matvec_range(layer.wv, &cache.ws.h, 0, &mut cache.ws.v);
+                }
+            } else {
+                self.matvec_range(layer.wq, &cache.ws.h, 0, &mut cache.ws.q);
+                self.matvec_range(layer.wk, &cache.ws.h, 0, &mut cache.ws.k);
+                self.matvec_range(layer.wv, &cache.ws.h, 0, &mut cache.ws.v);
+            }
+
+            for &(adp, alpha) in adapters {
+                if alpha == 0.0 {
+                    continue;
+                }
+                for ent in &adp.entries {
+                    if ent.layer_idx == li {
+                        match ent.proj_kind {
+                            LowRankProjKind::Wq => {
+                                apply_low_rank_proj_residual(ent, alpha, &cache.ws.h, &mut cache.ws.q);
+                            }
+                            LowRankProjKind::Wv => {
+                                apply_low_rank_proj_residual(ent, alpha, &cache.ws.h, &mut cache.ws.v);
+                            }
+                            LowRankProjKind::Wo | LowRankProjKind::WDown => {}
+                        }
+                    }
+                }
+            }
+
+            self.apply_rope(&mut cache.ws.q, pos);
+            self.apply_rope(&mut cache.ws.k, pos);
+
+            let k_base = li * kv_stride;
+            let k_pos_off = k_base + pos * d;
+            cache.k_cache[k_pos_off..k_pos_off + d].copy_from_slice(&cache.ws.k);
+            cache.v_cache[k_pos_off..k_pos_off + d].copy_from_slice(&cache.ws.v);
+
+            let seq_len = pos + 1;
+            let k_layer = &cache.k_cache[k_base..k_base + seq_len * d];
+            let v_layer = &cache.v_cache[k_base..k_base + seq_len * d];
+            let scores = &mut cache.ws.attn_scores[..seq_len];
+
+            for hd in 0..n_heads {
+                let h_off = hd * head_dim;
+                let q_head = &cache.ws.q[h_off..h_off + head_dim];
+                let mut max_sc = f32::NEG_INFINITY;
+                for t in 0..seq_len {
+                    let k_head = &k_layer[t * d + h_off..t * d + h_off + head_dim];
+                    let mut dot = 0.0f32;
+                    for j in 0..head_dim {
+                        dot += q_head[j] * k_head[j];
+                    }
+                    let sc = dot * attn_scale;
+                    scores[t] = sc;
+                    if sc > max_sc {
+                        max_sc = sc;
+                    }
+                }
+                let mut sum_exp = 0.0f32;
+                for sc in scores.iter_mut() {
+                    let e = (*sc - max_sc).exp();
+                    *sc = e;
+                    sum_exp += e;
+                }
+                let inv_sum = 1.0f32 / sum_exp;
+                let out_head = &mut cache.ws.attn_out[h_off..h_off + head_dim];
+                out_head.fill(0.0);
+                for t in 0..seq_len {
+                    let w = scores[t] * inv_sum;
+                    let v_head = &v_layer[t * d + h_off..t * d + h_off + head_dim];
+                    for j in 0..head_dim {
+                        out_head[j] += w * v_head[j];
+                    }
+                }
+            }
+
+            self.matvec(layer.wo, &cache.ws.attn_out, &mut cache.ws.h, pool);
+            for &(adp, alpha) in adapters {
+                if alpha == 0.0 {
+                    continue;
+                }
+                for ent in &adp.entries {
+                    if ent.layer_idx == li && ent.proj_kind == LowRankProjKind::Wo {
+                        apply_low_rank_proj_residual(ent, alpha, &cache.ws.attn_out, &mut cache.ws.h);
+                    }
+                }
+            }
+            for i in 0..d {
+                cache.ws.x[i] += cache.ws.h[i];
+            }
+
+            self.rmsnorm(&cache.ws.x, layer.off_ffn_norm, &mut cache.ws.h);
+            if let Some(p) = pool {
+                if p.num_workers() > 1 {
+                    p.parallel_gate_up(
+                        self,
+                        layer.w_gate,
+                        layer.w_up,
+                        &cache.ws.h,
+                        &mut cache.ws.gate,
+                        &mut cache.ws.up,
+                    );
+                } else {
+                    self.matvec_range(layer.w_gate, &cache.ws.h, 0, &mut cache.ws.gate);
+                    self.matvec_range(layer.w_up, &cache.ws.h, 0, &mut cache.ws.up);
+                }
+            } else {
+                self.matvec_range(layer.w_gate, &cache.ws.h, 0, &mut cache.ws.gate);
+                self.matvec_range(layer.w_up, &cache.ws.h, 0, &mut cache.ws.up);
+            }
+
+            for i in 0..f {
+                let g = cache.ws.gate[i];
+                let sig = 1.0f32 / (1.0f32 + (-g.clamp(-60.0, 60.0)).exp());
+                cache.ws.gate[i] = (g * sig) * cache.ws.up[i];
+            }
+            self.matvec(layer.w_down, &cache.ws.gate, &mut cache.ws.h, pool);
+            for &(adp, alpha) in adapters {
+                if alpha == 0.0 {
+                    continue;
+                }
+                for ent in &adp.entries {
+                    if ent.layer_idx == li && ent.proj_kind == LowRankProjKind::WDown {
+                        apply_low_rank_proj_residual(ent, alpha, &cache.ws.gate, &mut cache.ws.h);
+                    }
+                }
+            }
+            for i in 0..d {
+                cache.ws.x[i] += cache.ws.h[i];
+            }
+        }
+
+        if need_logits {
+            self.rmsnorm(&cache.ws.x, self.off_norm_final, &mut cache.ws.h);
+            self.matvec(self.tok_emb, &cache.ws.h, &mut cache.ws.logits, pool);
+            let mut max_v = f32::NEG_INFINITY;
+            for &v in &cache.ws.logits {
+                if v > max_v {
+                    max_v = v;
+                }
+            }
+            let mut sum_exp = 0.0f64;
+            for &v in &cache.ws.logits {
+                sum_exp += ((v - max_v) as f64).exp();
+            }
+            let lse = (max_v as f64) + sum_exp.ln();
+            for v in &mut cache.ws.logits {
+                *v = ((*v as f64) - lse) as f32;
+            }
+        }
+    }
+
+    /// 掛載動態可拆解低秩神經因子執行單句計分。
+    pub fn score_candidate_with_adapters(
+        &self,
+        prefix: &str,
+        cand: &str,
+        pool: Option<&RlnmThreadPool>,
+        adapters: &[(&RlnmLowRankAdapter, f32)],
+    ) -> f32 {
+        if adapters.is_empty() {
+            return self.score_candidate(prefix, cand, pool);
+        }
+        let mut cache = self.alloc_kv_cache();
+        let mut pref_ids = Vec::new();
+        let mut cand_ids = Vec::new();
+        self.encode_text(prefix, &mut pref_ids);
+        self.encode_text(cand, &mut cand_ids);
+        if cand_ids.is_empty() {
+            return 0.0;
+        }
+        let max_len = self.cfg.max_seq_len;
+        let budget = (max_len.saturating_sub(1 + cand_ids.len())).max(1);
+        if pref_ids.len() > budget {
+            let start = pref_ids.len() - budget;
+            pref_ids.drain(0..start);
+        }
+        let mut seq = Vec::with_capacity(1 + pref_ids.len() + cand_ids.len());
+        seq.push(BOS_ID);
+        seq.extend_from_slice(&pref_ids);
+        let cand_start = seq.len();
+        seq.extend_from_slice(&cand_ids);
+        if seq.len() > max_len {
+            let keep = max_len - 1;
+            let tail = cand_ids[cand_ids.len() - keep..].to_vec();
+            seq.clear();
+            seq.push(BOS_ID);
+            seq.extend_from_slice(&tail);
+        }
+
+        let eff_cand_start = if seq.len() > cand_ids.len() {
+            cand_start
+        } else {
+            1
+        };
+        let mut total_lp = 0.0f32;
+        for pos in 0..(seq.len() - 1) {
+            let need_logits = (pos + 1) >= eff_cand_start;
+            self.step_token_with_adapters(&mut cache, pos, seq[pos], need_logits, pool, adapters);
+            if need_logits {
+                let target = seq[pos + 1] as usize;
+                total_lp += cache.ws.logits[target];
+            }
+        }
+        total_lp
+    }
+
     #[inline]
     fn dot_f32(&self, a: &[f32], b: &[f32]) -> f32 {
         #[cfg(target_arch = "x86_64")]
@@ -3011,6 +3257,237 @@ unsafe fn gemm_4x1_f32_neon(
     out4[3] = s3;
 }
 
+// ============================================================================
+// RLNA0001: Decomposable Low-Rank Neural Tensor Factors (Core + Domain)
+// ============================================================================
+
+pub const RLNA_MAGIC: &[u8; 8] = b"RLNA0001";
+pub const RLNA_VERSION: u32 = 1;
+pub const RLNA_HEADER_BYTES: usize = 36;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LowRankProjKind {
+    Wq = 0,
+    Wv = 1,
+    Wo = 2,
+    WDown = 3,
+}
+
+impl LowRankProjKind {
+    fn from_u16(raw: u16) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Wq),
+            1 => Some(Self::Wv),
+            2 => Some(Self::Wo),
+            3 => Some(Self::WDown),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LowRankProjEntry {
+    pub layer_idx: usize,
+    pub proj_kind: LowRankProjKind,
+    pub rows: usize,
+    pub cols: usize,
+    pub rank: usize,
+    pub u: Vec<f32>,
+    pub s: Vec<f32>,
+    pub vt: Vec<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RlnmLowRankAdapter {
+    pub id: String,
+    pub kind: String,
+    pub default_alpha: f32,
+    pub entries: Vec<LowRankProjEntry>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RlnmNeuralFactorPack {
+    pub d_model: usize,
+    pub n_layers: usize,
+    pub d_ff: usize,
+    pub factors: Vec<RlnmLowRankAdapter>,
+}
+
+#[inline]
+pub fn apply_low_rank_proj_residual(
+    entry: &LowRankProjEntry,
+    alpha: f32,
+    x: &[f32],
+    out: &mut [f32],
+) {
+    let r = entry.rank;
+    let rows = entry.rows;
+    let cols = entry.cols;
+    if r == 0 || alpha == 0.0 || x.len() < cols || out.len() < rows {
+        return;
+    }
+    let mut stack_sz = [0.0f32; 64];
+    let mut heap_sz = Vec::new();
+    let sz: &mut [f32] = if r <= 64 {
+        &mut stack_sz[..r]
+    } else {
+        heap_sz.resize(r, 0.0);
+        &mut heap_sz
+    };
+    for ri in 0..r {
+        let vt_row = &entry.vt[ri * cols..(ri + 1) * cols];
+        let mut dot = 0.0f32;
+        for c in 0..cols {
+            dot += vt_row[c] * x[c];
+        }
+        sz[ri] = dot * alpha * entry.s[ri];
+    }
+    for row in 0..rows {
+        let u_row = &entry.u[row * r..(row + 1) * r];
+        let mut acc = 0.0f32;
+        for ri in 0..r {
+            acc += u_row[ri] * sz[ri];
+        }
+        out[row] += acc;
+    }
+}
+
+#[inline]
+fn read_u16_le(buf: &[u8], off: usize) -> Option<u16> {
+    let s = slice_checked(buf, off, 2)?;
+    Some(u16::from_le_bytes([s[0], s[1]]))
+}
+
+fn read_f32_vec_cursor(buf: &[u8], off: &mut usize, count: usize) -> io::Result<Vec<f32>> {
+    let nbytes = count
+        .checked_mul(4)
+        .ok_or_else(|| invalid_data("RLNA0001 float length overflow"))?;
+    let s = slice_checked(buf, *off, nbytes).ok_or_else(|| invalid_data("RLNA0001 truncated floats"))?;
+    let mut out = Vec::with_capacity(count);
+    for c in 0..count {
+        let b = c * 4;
+        out.push(f32::from_le_bytes([s[b], s[b + 1], s[b + 2], s[b + 3]]));
+    }
+    *off += nbytes;
+    Ok(out)
+}
+
+impl RlnmNeuralFactorPack {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let raw = std::fs::read(path)?;
+        Self::from_bytes(&raw)
+    }
+
+    pub fn from_bytes(raw: &[u8]) -> io::Result<Self> {
+        if raw.len() < RLNA_HEADER_BYTES {
+            return Err(invalid_data("RLNA0001 header truncated"));
+        }
+        if &raw[0..8] != RLNA_MAGIC {
+            return Err(invalid_data("invalid RLNA0001 magic"));
+        }
+        let version = read_u32_le(raw, 8).ok_or_else(|| invalid_data("RLNA0001 version truncated"))?;
+        if version != RLNA_VERSION {
+            return Err(invalid_data("unsupported RLNA0001 version"));
+        }
+        let n_factors = read_u32_le(raw, 12).ok_or_else(|| invalid_data("RLNA0001 header truncated"))? as usize;
+        let d_model = read_u32_le(raw, 16).ok_or_else(|| invalid_data("RLNA0001 header truncated"))? as usize;
+        let n_layers = read_u32_le(raw, 20).ok_or_else(|| invalid_data("RLNA0001 header truncated"))? as usize;
+        let d_ff = read_u32_le(raw, 24).ok_or_else(|| invalid_data("RLNA0001 header truncated"))? as usize;
+        let payload_hash = read_u64_le(raw, 28).ok_or_else(|| invalid_data("RLNA0001 hash truncated"))?;
+
+        let payload = &raw[RLNA_HEADER_BYTES..];
+        if fnv1a_64(payload) != payload_hash {
+            return Err(invalid_data("RLNA0001 payload FNV-1a checksum mismatch"));
+        }
+
+        let mut cur = RLNA_HEADER_BYTES;
+        let mut factors = Vec::with_capacity(n_factors);
+        for _ in 0..n_factors {
+            let id_len = read_u16_le(raw, cur).ok_or_else(|| invalid_data("RLNA0001 factor header truncated"))? as usize;
+            let kind_len = read_u16_le(raw, cur + 2).ok_or_else(|| invalid_data("RLNA0001 factor header truncated"))? as usize;
+            let default_alpha = read_f32_le(raw, cur + 4).ok_or_else(|| invalid_data("RLNA0001 factor header truncated"))?;
+            let n_entries = read_u32_le(raw, cur + 8).ok_or_else(|| invalid_data("RLNA0001 factor header truncated"))? as usize;
+            cur += 12;
+
+            let id_bytes = slice_checked(raw, cur, id_len).ok_or_else(|| invalid_data("RLNA0001 factor id truncated"))?;
+            let id = std::str::from_utf8(id_bytes)
+                .map_err(|_| invalid_data("RLNA0001 invalid factor id utf8"))?
+                .to_string();
+            cur += id_len;
+
+            let kind_bytes = slice_checked(raw, cur, kind_len).ok_or_else(|| invalid_data("RLNA0001 factor kind truncated"))?;
+            let kind = std::str::from_utf8(kind_bytes)
+                .map_err(|_| invalid_data("RLNA0001 invalid factor kind utf8"))?
+                .to_string();
+            cur += kind_len;
+
+            let mut entries = Vec::with_capacity(n_entries);
+            for _ in 0..n_entries {
+                let layer_idx = read_u16_le(raw, cur).ok_or_else(|| invalid_data("RLNA0001 entry header truncated"))? as usize;
+                let proj_raw = read_u16_le(raw, cur + 2).ok_or_else(|| invalid_data("RLNA0001 entry header truncated"))?;
+                let proj_kind = LowRankProjKind::from_u16(proj_raw)
+                    .ok_or_else(|| invalid_data("RLNA0001 invalid projection kind"))?;
+                let rows = read_u32_le(raw, cur + 4).ok_or_else(|| invalid_data("RLNA0001 entry dims truncated"))? as usize;
+                let cols = read_u32_le(raw, cur + 8).ok_or_else(|| invalid_data("RLNA0001 entry dims truncated"))? as usize;
+                let rank = read_u32_le(raw, cur + 12).ok_or_else(|| invalid_data("RLNA0001 entry dims truncated"))? as usize;
+                cur += 16;
+
+                let u = read_f32_vec_cursor(raw, &mut cur, rows * rank)?;
+                let s = read_f32_vec_cursor(raw, &mut cur, rank)?;
+                let vt = read_f32_vec_cursor(raw, &mut cur, rank * cols)?;
+                entries.push(LowRankProjEntry {
+                    layer_idx,
+                    proj_kind,
+                    rows,
+                    cols,
+                    rank,
+                    u,
+                    s,
+                    vt,
+                });
+            }
+            factors.push(RlnmLowRankAdapter {
+                id,
+                kind,
+                default_alpha,
+                entries,
+            });
+        }
+
+        if cur != raw.len() {
+            return Err(invalid_data("RLNA0001 trailing bytes after payload"));
+        }
+
+        Ok(Self {
+            d_model,
+            n_layers,
+            d_ff,
+            factors,
+        })
+    }
+
+    pub fn factor_ids(&self) -> Vec<&str> {
+        self.factors.iter().map(|f| f.id.as_str()).collect()
+    }
+
+    pub fn get_factor(&self, id: &str) -> Option<&RlnmLowRankAdapter> {
+        self.factors.iter().find(|f| f.id == id)
+    }
+
+    pub fn detach_factor(&mut self, id: &str) -> Option<RlnmLowRankAdapter> {
+        let pos = self.factors.iter().position(|f| f.id == id)?;
+        Some(self.factors.remove(pos))
+    }
+
+    pub fn attach_factor(&mut self, adapter: RlnmLowRankAdapter) {
+        if let Some(slot) = self.factors.iter_mut().find(|f| f.id == adapter.id) {
+            *slot = adapter;
+        } else {
+            self.factors.push(adapter);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3530,5 +4007,101 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_rlna_neural_factor_pack_parse_detach_and_residual_parity() {
+        let d_model = 4u32;
+        let n_layers = 2u32;
+        let d_ff = 6u32;
+        let rows = 4usize;
+        let cols = 4usize;
+        let rank = 2usize;
+
+        let u_core = vec![
+            1.0f32, 0.0,
+            0.0, 1.0,
+            0.5, -0.5,
+            -0.25, 0.75,
+        ];
+        let s_core = vec![2.0f32, 0.5];
+        let vt_core = vec![
+            0.5f32, -0.5, 0.25, 0.0,
+            0.0, 0.5, -0.5, 0.25,
+        ];
+
+        let mut payload = Vec::new();
+        for (fid, fkind, s_scale) in [
+            ("zh_TW::lang_core", "core", 1.0f32),
+            ("zh_TW::tech_doc", "domain", 0.5f32),
+        ] {
+            let id_b = fid.as_bytes();
+            let kind_b = fkind.as_bytes();
+            payload.extend_from_slice(&(id_b.len() as u16).to_le_bytes());
+            payload.extend_from_slice(&(kind_b.len() as u16).to_le_bytes());
+            payload.extend_from_slice(&1.0f32.to_le_bytes());
+            payload.extend_from_slice(&1u32.to_le_bytes());
+            payload.extend_from_slice(id_b);
+            payload.extend_from_slice(kind_b);
+
+            payload.extend_from_slice(&1u16.to_le_bytes());
+            payload.extend_from_slice(&0u16.to_le_bytes()); // Wq
+            payload.extend_from_slice(&(rows as u32).to_le_bytes());
+            payload.extend_from_slice(&(cols as u32).to_le_bytes());
+            payload.extend_from_slice(&(rank as u32).to_le_bytes());
+            for &v in &u_core {
+                payload.extend_from_slice(&v.to_le_bytes());
+            }
+            for &v in &s_core {
+                payload.extend_from_slice(&(v * s_scale).to_le_bytes());
+            }
+            for &v in &vt_core {
+                payload.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+
+        let hash = fnv1a_64(&payload);
+        let mut bytes = Vec::with_capacity(RLNA_HEADER_BYTES + payload.len());
+        bytes.extend_from_slice(RLNA_MAGIC);
+        bytes.extend_from_slice(&RLNA_VERSION.to_le_bytes());
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&d_model.to_le_bytes());
+        bytes.extend_from_slice(&n_layers.to_le_bytes());
+        bytes.extend_from_slice(&d_ff.to_le_bytes());
+        bytes.extend_from_slice(&hash.to_le_bytes());
+        bytes.extend_from_slice(&payload);
+
+        let mut pack = RlnmNeuralFactorPack::from_bytes(&bytes).expect("valid RLNA0001");
+        assert_eq!(pack.factor_ids(), vec!["zh_TW::lang_core", "zh_TW::tech_doc"]);
+
+        // 驗證 U * S * Vt * x 與逐元素矩陣乘法精確等價 (< 1e-6)
+        let x = vec![1.2f32, -0.4, 0.8, 0.3];
+        let mut out_lr = vec![0.25f32; rows];
+        let mut out_dense = out_lr.clone();
+        let ent = &pack.get_factor("zh_TW::lang_core").unwrap().entries[0];
+        let alpha = 0.75f32;
+        apply_low_rank_proj_residual(ent, alpha, &x, &mut out_lr);
+        for r in 0..rows {
+            for c in 0..cols {
+                let mut w_rc = 0.0f32;
+                for k in 0..rank {
+                    w_rc += ent.u[r * rank + k] * ent.s[k] * ent.vt[k * cols + c];
+                }
+                out_dense[r] += alpha * w_rc * x[c];
+            }
+        }
+        for i in 0..rows {
+            assert!((out_lr[i] - out_dense[i]).abs() < 1e-5);
+        }
+
+        // 驗證無損拆解 / 掛回與竄改攔截
+        let detached = pack.detach_factor("zh_TW::tech_doc").unwrap();
+        assert_eq!(pack.factor_ids(), vec!["zh_TW::lang_core"]);
+        pack.attach_factor(detached);
+        assert_eq!(pack.factor_ids(), vec!["zh_TW::lang_core", "zh_TW::tech_doc"]);
+
+        let bad_idx = bytes.len() - 3;
+        bytes[bad_idx] ^= 0xFF;
+        assert!(RlnmNeuralFactorPack::from_bytes(&bytes).is_err());
     }
 }

@@ -130,7 +130,7 @@ try {
             if (-not (Test-Path $targetDataDir)) {
                 New-Item -ItemType Directory -Path $targetDataDir -Force | Out-Null
             }
-            Get-ChildItem -Path $sourceDataDir -Recurse -File -Include "*.tsv", "*.jsonl", "*.json", "*.bin" -ErrorAction SilentlyContinue | ForEach-Object {
+            Get-ChildItem -Path $sourceDataDir -Recurse -File -Include "*.tsv", "*.jsonl", "*.json", "*.bin", "*.rlna" -ErrorAction SilentlyContinue | ForEach-Object {
                 $relPart = $_.FullName.Substring($sourceDataDir.Length).TrimStart('\', '/')
                 $destSubFile = Join-Path $targetDataDir $relPart
                 $destSubParent = Split-Path -Parent $destSubFile
@@ -219,9 +219,12 @@ try {
     if (Test-Path $canonicalDataDir) {
         foreach ($wTarget in $workspaceDataTargets) {
             if (Test-Path $wTarget) {
-                Get-ChildItem -Path "$canonicalDataDir\*" -File -Include "*.tsv", "*.jsonl", "*.json", "*.bin" -ErrorAction SilentlyContinue | ForEach-Object {
+                Get-ChildItem -Path $canonicalDataDir -Recurse -File -Include "*.tsv", "*.jsonl", "*.json", "*.bin", "*.rlna" -ErrorAction SilentlyContinue | ForEach-Object {
                     $srcFile = $_
-                    $destWFile = Join-Path $wTarget $srcFile.Name
+                    $relPart = $srcFile.FullName.Substring($canonicalDataDir.Length).TrimStart('\', '/')
+                    $destWFile = Join-Path $wTarget $relPart
+                    $destWParent = Split-Path -Parent $destWFile
+                    if (-not (Test-Path $destWParent)) { New-Item -ItemType Directory -Path $destWParent -Force | Out-Null }
                     if ((-not (Test-Path $destWFile)) -or ($srcFile.LastWriteTime -gt (Get-Item $destWFile).LastWriteTime)) {
                         try {
                             Copy-Item $srcFile.FullName -Destination $destWFile -Force -ErrorAction Stop

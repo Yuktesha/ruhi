@@ -5712,8 +5712,22 @@ impl TransitionEngine {
                             "使用者" | "人" | "人們" | "民眾" | "大眾" | "百姓" | "市民" | "讀者"
                                 | "消費者" | "客戶" | "用戶" | "家庭" | "企業" | "公司" | "情況"
                                 | "狀況" | "情形" | "狀態" | "水準" | "標準" | "原則" | "規定"
-                                | "規則" | "做法" | "作法" | "方式" | "方法" | "而言" | "來說"
+                                 | "規則" | "做法" | "作法" | "方式" | "方法" | "而言" | "來說"
                                 | "說來" | "看來" | "認為" | "都" | "也" | "會"
+                                | "開發者" | "工程師" | "玩家" | "設計者" | "管理員" | "新手"
+                                | "老手" | "通常" | "大概" | "可能" | "不會" | "沒有" | "需要"
+                        )
+                    })
+                })
+                .unwrap_or(false);
+            let next_is_class_predicate_or_suowei = dag
+                .get(&end_idx)
+                .map(|ns| {
+                    ns.iter().any(|m| {
+                        matches!(
+                            m.word.as_str(),
+                            "所謂" | "的" | "已經" | "還沒" | "快" | "要" | "開" | "來" | "走"
+                                | "停" | "滿" | "誤點"
                         )
                     })
                 })
@@ -5726,6 +5740,14 @@ impl TransitionEngine {
                 }
             } else if next_is_general_attr_target {
                 if curr_word == "一般" || curr_word == "般" {
+                    bonus += 34.0;
+                } else {
+                    bonus -= 30.0;
+                }
+            } else if matches!(prev_word, "這" | "那")
+                && (next_is_class_predicate_or_suowei || dag.get(&end_idx).is_none())
+            {
+                if curr_word == "一班" || curr_word == "班" {
                     bonus += 34.0;
                 } else {
                     bonus -= 30.0;

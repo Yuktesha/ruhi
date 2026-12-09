@@ -1,0 +1,28 @@
+[package]
+name = "ruhi-video"
+version = "0.9.9"
+edition = "2021"
+authors = ["A Solid GUI Studio (Yuktesha Zer)"]
+description = "RuhI (如喜) 無頭多核心 16:9 4K/60fps 介紹影片 CLI 算繪器"
+license = "Apache-2.0"
+
+[[bin]]
+name = "ruhi_video"
+path = "src/main.rs"
+
+[dependencies]
+tiny-skia = "0.11"
+fontdb = "0.23"
+ttf-parser = "0.25"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

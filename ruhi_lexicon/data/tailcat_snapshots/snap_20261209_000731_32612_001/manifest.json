@@ -1,0 +1,24 @@
+{
+  "snapshot_id": "snap_20261209_000731_32612_001",
+  "created_at": "2026-12-09 00:07:31",
+  "package_version": "0.9.6",
+  "signature_status": "unsigned",
+  "files": [
+    {
+      "name": "transitions_user.tsv",
+      "existed": true
+    },
+    {
+      "name": "tailcat_community_words.tsv",
+      "existed": true
+    },
+    {
+      "name": "rejected_readings.tsv",
+      "existed": true
+    },
+    {
+      "name": "patterns_user.jsonl",
+      "existed": true
+    }
+  ]
+}

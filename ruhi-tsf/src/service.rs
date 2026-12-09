@@ -1329,6 +1329,21 @@ fn resolve_sidecar_paths(paths: &RuhiPaths) -> (Option<std::path::PathBuf>, Opti
     (exe, model)
 }
 
+fn resolve_gold_lm_dir(paths: &RuhiPaths) -> Option<std::path::PathBuf> {
+    [
+        paths.data_dir.join("gold_lm"),
+        paths.sandbox_dir.join("data").join("gold_lm"),
+        paths
+            .sandbox_dir
+            .join("ruhi_lexicon")
+            .join("data")
+            .join("gold_lm"),
+        paths.sandbox_dir.join("dist").join("data").join("gold_lm"),
+    ]
+    .into_iter()
+    .find(|p| p.is_dir())
+}
+
 /// 判斷 Shift+大寫字母是否應略過中文直出，交由特殊子模式或韓文兩式引擎處理緊音與複母音。
 fn is_shift_upper_bypass_mode(e: &ruhi::engine::RuhiEngine) -> bool {
     e.inline_longkan_active
@@ -1343,6 +1358,27 @@ fn is_shift_upper_bypass_mode(e: &ruhi::engine::RuhiEngine) -> bool {
             e.keyboard_mode.as_str(),
             "korean" | "ko" | "hangul" | "romaja"
         ) && e.korean.is_dubeolsik_mode())
+}
+
+fn parse_gold_lm_runtime_from_raw(
+    raw: &serde_json::Value,
+) -> ruhi::router::gold_lm::GoldLmRuntimeConfig {
+    let gold_default = ruhi::router::gold_lm::GoldLmRuntimeConfig::default();
+    ruhi::router::gold_lm::GoldLmRuntimeConfig {
+        enabled: raw
+            .get("enable_gold_lm")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(gold_default.enabled),
+        auto_route_domain: raw
+            .get("enable_gold_auto_route")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(gold_default.auto_route_domain),
+        lambda_lm: raw
+            .get("gold_lm_lambda")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(gold_default.lambda_lm)
+            .clamp(0.05, 2.0),
+    }
 }
 
 pub fn load_ruhi_config(paths: &RuhiPaths) -> RuhiConfig {
@@ -1402,6 +1438,12 @@ pub fn load_ruhi_config(paths: &RuhiPaths) -> RuhiConfig {
                         if enabled {
                             let _ = ruhi::router::neural_reranker::ensure_sidecar_running_async();
                         }
+                        let gold_rt = parse_gold_lm_runtime_from_raw(&raw);
+                        ruhi::router::gold_lm::set_runtime_config(
+                            gold_rt.enabled,
+                            gold_rt.auto_route_domain,
+                            gold_rt.lambda_lm,
+                        );
                     }
                     if let Ok(mut lock) = LAST_CONFIG_CHECK.lock() {
                         *lock = Some((now, mtime, cfg.clone()));
@@ -2397,6 +2439,18 @@ impl RuhiTextService {
             eng.bind_user_cache_lm_path(&paths.sandbox_dir.join("user_cache_lm.tsv"));
             eng.bind_user_variant_prefs_path(&paths.sandbox_dir.join("variant_prefs.json"));
             eng.bind_user_western_prefs_path(&paths.sandbox_dir.join("user_western_prefs.json"));
+            if let Some(gold_dir) = resolve_gold_lm_dir(&paths) {
+                match eng.mount_runtime_gold_lm_dir(&gold_dir) {
+                    Ok(n) => logger::log(&format!(
+                        "Mounted {} GOLD LM model(s) from {:?}",
+                        n, gold_dir
+                    )),
+                    Err(e) => logger::log(&format!(
+                        "GOLD LM mount skipped/failed ({:?}): {}",
+                        gold_dir, e
+                    )),
+                }
+            }
         }
 
         Self {
@@ -2502,6 +2556,18 @@ impl RuhiTextService {
             eng.bind_user_cache_lm_path(&paths.sandbox_dir.join("user_cache_lm.tsv"));
             eng.bind_user_variant_prefs_path(&paths.sandbox_dir.join("variant_prefs.json"));
             eng.bind_user_western_prefs_path(&paths.sandbox_dir.join("user_western_prefs.json"));
+            if let Some(gold_dir) = resolve_gold_lm_dir(&paths) {
+                match eng.mount_runtime_gold_lm_dir(&gold_dir) {
+                    Ok(n) => logger::log(&format!(
+                        "Hot-upgraded {} GOLD LM model(s) from {:?}",
+                        n, gold_dir
+                    )),
+                    Err(e) => logger::log(&format!(
+                        "Hot-upgrade GOLD LM mount skipped/failed ({:?}): {}",
+                        gold_dir, e
+                    )),
+                }
+            }
         }
         {
             let mut cw_guard = self.candidate_window.lock().unwrap_or_else(|e| e.into_inner());
@@ -3800,7 +3866,31 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                         return Ok(BOOL::from(true));
                     }
                     if !has_pending_fsm && !is_latin && !has_shape_buf {
-                        // 當已完成全部音節組字（無未決注音部件）時，空白鍵結算確認送出整句！
+                        let mixed_space_chunk: Option<String> = {
+                            let mut engine = self.engine.lock().unwrap();
+                            if engine.is_mixed_english_active()
+                                && !engine.raw_ascii_buffer.is_empty()
+                            {
+                                let resp = engine.process_key(' ');
+                                if resp.action == "commit_space"
+                                    && !resp.committed_chunk.is_empty()
+                                {
+                                    Some(resp.committed_chunk)
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(chunk) = mixed_space_chunk {
+                            let c_chars: Vec<char> = chunk.chars().collect();
+                            let c_syls: Vec<Option<String>> = vec![None; c_chars.len()];
+                            self.splice_pending_chunk(&c_chars, &c_syls, &[]);
+                            self.sync_input_display(ctx)?;
+                            return Ok(BOOL::from(true));
+                        }
+                        // 當已完成全部音節組字（無未決注音部件且非混打詞元）時，空白鍵結算確認送出整句！
                         self.commit_current_composition(ctx)?;
                         return Ok(BOOL::from(true));
                     }
@@ -3947,6 +4037,7 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                                 | "hangul"
                                 | "romaja"
                                 | "hsu"
+                                | "auto"
                                 | "standard"
                                 | "daikien"
                                 | "et26"
@@ -4356,7 +4447,7 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
             // 游標所在處單字／雙字同音詞快速切換：若是排序1直接跳排序2，最多循環 q_cycle_max 次後自動彈出候選座
             // （惟許氏注音下若正在輸入聲母 ㄓ(j) / ㄔ(v) / ㄕ(c)，按 q 為轉化為 ㄐ / ㄑ / ㄒ 之合法雙拼鍵，必須放行至引擎！）
             let kb_mode = self.config.lock().map(|c| c.keyboard_mode.clone()).unwrap_or_else(|_| "hsu".to_string());
-            let (is_inline_lk_or_special_mode, is_hsu_jqx_transform) = {
+            let (is_inline_lk_or_special_mode, is_hsu_jqx_transform, is_auto_standard) = {
                 let engine = self.engine.lock().unwrap();
                 let special = engine.inline_longkan_active
                     || matches!(
@@ -4366,17 +4457,20 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                             | ruhi::engine::EngineMode::LexiconSwitch
                     );
                 let jqx = engine.fsm.has_pending()
+                    && !engine.fsm.is_standard_layout
                     && matches!(engine.fsm.cur_initial.as_str(), "ㄓ" | "ㄔ" | "ㄕ")
                     && engine.fsm.cur_medial.is_empty()
                     && engine.fsm.cur_final.is_empty();
-                (special, jqx)
+                let auto_std = engine.is_auto_active_standard();
+                (special, jqx, auto_std)
             };
             if vk == 0x51
                 && !is_shift
                 && !is_ctrl
                 && !is_alt
                 && has_buffer
-                && kb_mode == "hsu"
+                && matches!(kb_mode.as_str(), "hsu" | "auto")
+                && !is_auto_standard
                 && !is_inline_lk_or_special_mode
                 && !is_hsu_jqx_transform
             {
@@ -4455,6 +4549,8 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                         return Ok(BOOL::from(true));
                     } else if let Some((seg_start, seg_end, seg_bpm, w_cands)) = word_cands_opt {
                         let cur_seg_str: String = chars[seg_start..seg_end.min(chars.len())].iter().collect();
+                        let prev_ctx: String = chars[..seg_start].iter().collect();
+                        let next_ctx: String = chars[seg_end.min(chars.len())..].iter().collect();
                         let cur_rank = w_cands.iter().position(|c| c == &cur_seg_str);
                         let next_idx = match cur_rank {
                             Some(r) => (r + 1) % w_cands.len(),
@@ -4468,19 +4564,33 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                                 seg.2 = next_word.clone();
                             }
                         }
+                        if let Ok(mut eng) = self.engine.lock() {
+                            eng.record_revision(&seg_bpm, &cur_seg_str, next_word, &prev_ctx, &next_ctx);
+                        }
                         drop(q_count);
                         drop(last_idx);
                         self.sync_input_display(ctx)?;
                         return Ok(BOOL::from(true));
                     } else if !cands.is_empty() {
                         let cur_str = target_char.to_string();
+                        let prev_ctx: String = chars[..target_idx].iter().collect();
+                        let next_ctx: String = chars[(target_idx + 1).min(chars.len())..].iter().collect();
                         let cur_rank = cands.iter().position(|c| c == &cur_str);
                         let next_idx = match cur_rank {
                             Some(r) => (r + 1) % cands.len(),
                             None => 1 % cands.len(),
                         };
                         if let Some(ch) = cands[next_idx].chars().next() {
-                            self.replace_pending_range(target_idx, target_idx + 1, &[ch], char_syl);
+                            self.replace_pending_range(target_idx, target_idx + 1, &[ch], char_syl.clone());
+                            if let Ok(mut eng) = self.engine.lock() {
+                                eng.record_revision(
+                                    char_syl.as_deref().unwrap_or(""),
+                                    &cur_str,
+                                    &cands[next_idx],
+                                    &prev_ctx,
+                                    &next_ctx,
+                                );
+                            }
                         }
                         drop(q_count);
                         drop(last_idx);
@@ -5282,8 +5392,10 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                         || is_special_mode
                         || ch == '`'
                         || (ch == '~' && !tilde_is_punct);
-                    let is_standard_bpm_punct = matches!(engine.keyboard_mode.as_str(), "standard" | "daikien")
-                        && matches!(ch, ',' | '.' | ';' | '/' | '-');
+                    let is_standard_bpm_punct = ((matches!(engine.keyboard_mode.as_str(), "standard" | "daikien")
+                        || engine.is_auto_active_standard())
+                        && matches!(ch, ',' | '.' | ';' | '/' | '-'))
+                        || (matches!(ch, ',' | '.' | ';' | '/') && engine.should_auto_switch_to_standard_on_key(ch));
                     let is_inline_digit_op = !engine.fullwidth_mode
                         && !is_standard_bpm_punct
                         && !engine.fsm.has_pending()
@@ -5325,7 +5437,13 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                         && !ruhi::pinyin::has_buffer(engine.symbol_tree_key())
                         && !engine.japanese.has_buffer()
                         && engine.fsm.has_pending();
+                    let is_std_or_auto_std = matches!(engine.keyboard_mode.as_str(), "standard" | "daikien")
+                        || engine.is_auto_active_standard();
+                    let is_auto_probe_std_digit =
+                        ch.is_ascii_digit() && engine.should_auto_switch_to_standard_on_key(ch);
                     let digit_consolidate = ch.is_ascii_digit()
+                        && !is_std_or_auto_std
+                        && !is_auto_probe_std_digit
                         && !is_fc
                         && !is_lk_key
                         && !engine.is_latin_mode
@@ -5645,7 +5763,8 @@ impl RuhiTextService_Impl {
         );
         let is_four_corner_mode = matches!(lower_kb.as_str(), "four_corner" | "4corner" | "fc");
         let is_longkan_mode = matches!(lower_kb.as_str(), "longkan" | "lk");
-        let is_standard_mode = matches!(lower_kb.as_str(), "standard" | "daikien");
+        let is_standard_mode = matches!(lower_kb.as_str(), "standard" | "daikien")
+            || engine.is_auto_active_standard();
         let is_en_inline_or_special = engine.inline_longkan_active
             || matches!(
                 engine.mode,
@@ -9267,13 +9386,41 @@ impl RuhiTextService_Impl {
         (target_idx, (target_idx, (target_idx + 1).min(chars.len())), Vec::new())
     }
 
+    fn resolve_universal_blind_typing_if_applicable(&self, full: String) -> String {
+        if full.is_empty() || !full.is_ascii() || full.contains('\n') {
+            return full;
+        }
+        let has_pinned = self
+            .pending_pinned
+            .lock()
+            .map(|p| !p.is_empty())
+            .unwrap_or(true);
+        if has_pinned {
+            return full;
+        }
+        let Ok(mut eng) = self.engine.lock() else {
+            return full;
+        };
+        if !eng.is_english_keyboard_mode() || eng.is_backslash_escape_pending() {
+            return full;
+        }
+        let arb = eng.arbitrate_universal_keystream(&full);
+        if arb.rescued {
+            arb.text
+        } else {
+            full
+        }
+    }
+
     fn commit_current_composition(&self, ctx: &ITfContext) -> Result<()> {
         {
             let mut eng = self.engine.lock().unwrap_or_else(|e| e.into_inner());
             eng.capture_sentence_revision_before_commit("");
+            eng.finalize_auto_mode_before_commit();
         }
         self.consolidate_engine_to_pending();
         let (full, _) = self.get_full_display_and_cursor();
+        let full = self.resolve_universal_blind_typing_if_applicable(full);
         self.clear_all_pending();
         {
             let mut eng = self.engine.lock().unwrap_or_else(|e| e.into_inner());
@@ -9302,9 +9449,11 @@ impl RuhiTextService_Impl {
         {
             let mut eng = self.engine.lock().unwrap_or_else(|e| e.into_inner());
             eng.capture_sentence_revision_before_commit("");
+            eng.finalize_auto_mode_before_commit();
         }
         self.consolidate_engine_to_pending();
         let (mut full, _) = self.get_full_display_and_cursor();
+        full = self.resolve_universal_blind_typing_if_applicable(full);
         self.clear_all_pending();
         {
             let mut eng = self.engine.lock().unwrap_or_else(|e| e.into_inner());
@@ -10094,8 +10243,33 @@ impl RuhiTextService_Impl {
                 Some((new_cands, coach_hint))
             });
         }
-        let (coach_hint, is_ar30_live_preview, force_num_labels, force_asdf_labels, display_cands) =
+        let (mut coach_hint, is_ar30_live_preview, force_num_labels, force_asdf_labels, display_cands) =
             self.compute_coach_hint_and_preview(&full_text, cur_pos, is_cand_sel, &cands, sel_idx, sel_range);
+        if coach_hint.is_empty()
+            && !is_cand_sel
+            && full_text.len() >= 6
+            && full_text.is_ascii()
+            && !full_text.contains('\n')
+        {
+            let has_pinned = self
+                .pending_pinned
+                .lock()
+                .map(|p| !p.is_empty())
+                .unwrap_or(true);
+            if !has_pinned {
+                if let Ok(mut eng) = self.engine.lock() {
+                    if eng.is_english_keyboard_mode() && !eng.is_backslash_escape_pending() {
+                        let arb = eng.arbitrate_universal_keystream(&full_text);
+                        if arb.rescued {
+                            coach_hint = format!(
+                                "✨ GOLD 盲打預測：{}（按 Enter 直接送出）",
+                                arb.text
+                            );
+                        }
+                    }
+                }
+            }
+        }
         let eff_quick_mode = self.effective_quick_key_mode();
         let quick_edit_kind = {
             let engine = self.engine.lock().unwrap();
@@ -11542,6 +11716,12 @@ mod tests {
         assert_eq!(std::mem::size_of::<RuhiTextService>(), 27 * std::mem::size_of::<usize>());
         assert!(std::mem::needs_drop::<ruhi::western::WesternEngine>());
         assert!(std::mem::needs_drop::<RuhiTextService>());
+        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+        assert_eq!(
+            h1,
+            4856998415342727162u64,
+            "Layer-A ABI hash must remain invariant for live hot-reload compatibility"
+        );
     }
 
     #[test]
@@ -11979,6 +12159,46 @@ mod tests {
     }
 
     #[test]
+    fn test_load_and_save_ruhi_config_gold_lm_fields() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "ruhi_tsf_gold_cfg_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let cfg_path = tmp_dir.join("config.json");
+        let raw_val = serde_json::json!({
+            "enable_gold_lm": true,
+            "enable_gold_auto_route": false,
+            "gold_lm_lambda": 0.72
+        });
+        std::fs::write(&cfg_path, serde_json::to_string_pretty(&raw_val).unwrap()).unwrap();
+
+        let rt = parse_gold_lm_runtime_from_raw(&raw_val);
+        assert!(rt.enabled);
+        assert!(!rt.auto_route_domain);
+        assert!((rt.lambda_lm - 0.72).abs() < 1e-6);
+
+        let mut paths = RuhiPaths::resolve();
+        paths.sandbox_dir = tmp_dir.clone();
+        paths.config = cfg_path.clone();
+
+        let mut mod_cfg = RuhiConfig::default();
+        mod_cfg.font_size = 40;
+        save_ruhi_config(&paths, &mod_cfg);
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(saved.get("enable_gold_lm").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(
+            saved.get("enable_gold_auto_route").and_then(|v| v.as_bool()),
+            Some(false)
+        );
+        assert_eq!(saved.get("gold_lm_lambda").and_then(|v| v.as_f64()), Some(0.72));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
     fn test_western_tab_and_up_arrow_candidate_learning_261127() {
         let tmp_dir = std::env::temp_dir().join(format!(
             "ruhi_tsf_western_prefs_{}",
@@ -12326,5 +12546,153 @@ mod tests {
             "cafe| 逗點交界處按 ↓ 應保留向左鎖定 café：{:?}",
             cands_comma
         );
+    }
+
+    #[test]
+    fn test_tsf_universal_blind_typing_resolution_and_safe_harbors() {
+        let svc = make_p1_t4_test_svc("english");
+        {
+            let mut eng = RuhiEngine::new();
+            eng.set_keyboard_mode("english");
+            eng.transitions.disabled_rules.insert("neural_reranker".to_string());
+            *svc.engine.lock().unwrap() = eng;
+        }
+
+        assert_eq!(
+            svc.resolve_universal_blind_typing_if_applicable("jen ufemdjn dgshnflejhij".to_string()),
+            "金語言真的很厲害"
+        );
+        assert_eq!(
+            svc.resolve_universal_blind_typing_if_applicable("jn txl uljjhxajcelcxrxjfyf".to_string()),
+            "真通用智慧型輸入法"
+        );
+        assert_eq!(
+            svc.resolve_universal_blind_typing_if_applicable("hello world".to_string()),
+            "hello world"
+        );
+        assert_eq!(
+            svc.resolve_universal_blind_typing_if_applicable("GOLD".to_string()),
+            "GOLD"
+        );
+
+        // 若使用者手動鎖定了歐文字元（例如按過 ↑/↓ 或退格還原勘誤），不得自動替換
+        {
+            svc.pending_pinned.lock().unwrap().insert(0);
+        }
+        assert_eq!(
+            svc.resolve_universal_blind_typing_if_applicable("jen ufemdjn dgshnflejhij".to_string()),
+            "jen ufemdjn dgshnflejhij"
+        );
+    }
+
+    #[test]
+    fn test_tsf_auto_universal_mode_menu_and_finalize_before_commit() {
+        assert_eq!(crate::candidate_window::mode_code_from_menu_cmd_id(2016), Some("auto"));
+        assert_eq!(
+            crate::candidate_window::get_mode_badge_and_name_i18n("auto", false, "zh-TW"),
+            ("通", "通用自動辨識")
+        );
+
+        let mut eng = RuhiEngine::new();
+        eng.enable_mixed_english = false;
+        eng.set_keyboard_mode("auto");
+        eng.transitions.disabled_rules.insert("neural_reranker".to_string());
+
+        for ch in "gold".chars() {
+            let _ = eng.process_key(ch);
+        }
+        eng.finalize_auto_mode_before_commit();
+        assert_eq!(eng.get_display_text(), "gold");
+
+        eng.reset_buffer();
+        for ch in "lidcjcjkmjgold".chars() {
+            let _ = eng.process_key(ch);
+        }
+        eng.finalize_auto_mode_before_commit();
+        assert_eq!(eng.get_display_text(), "來試試看gold");
+
+        eng.reset_buffer();
+        for ch in "nihongo".chars() {
+            let _ = eng.process_key(ch);
+        }
+        eng.finalize_auto_mode_before_commit();
+        assert_eq!(eng.get_display_text(), "日本語");
+    }
+
+    #[test]
+    fn test_tsf_auto_mode_daqian_punct_and_digit_routing() {
+        let mut engine = RuhiEngine::new();
+        engine.enable_mixed_english = false;
+        engine.set_keyboard_mode("auto");
+        engine
+            .transitions
+            .disabled_rules
+            .insert("neural_reranker".to_string());
+
+        let svc = ComObject::new(RuhiTextService {
+            thread_mgr: Arc::new(Mutex::new(None)),
+            client_id: Arc::new(Mutex::new(0)),
+            engine: Arc::new(Mutex::new(engine)),
+            composition: Arc::new(Mutex::new(None)),
+            thread_mgr_sink_cookie: Arc::new(Mutex::new(0)),
+            langbar_item: Arc::new(Mutex::new(None)),
+            candidate_window: Arc::new(Mutex::new(None)),
+            pending_compose: Arc::new(Mutex::new(String::new())),
+            sentence_cursor: Arc::new(Mutex::new(0)),
+            candidate_selecting: Arc::new(Mutex::new(false)),
+            active_candidates: Arc::new(Mutex::new(Vec::new())),
+            selected_candidate_idx: Arc::new(Mutex::new(0)),
+            target_char_idx: Arc::new(Mutex::new(0)),
+            target_range: Arc::new(Mutex::new((0, 0))),
+            config: Arc::new(Mutex::new(RuhiConfig::default())),
+            sel_anchor: Arc::new(Mutex::new(None)),
+            insert_mode: Arc::new(Mutex::new(true)),
+            q_press_count: Arc::new(Mutex::new(0)),
+            q_last_char_idx: Arc::new(Mutex::new(None)),
+            pending_syllables: Arc::new(Mutex::new(Vec::new())),
+            pending_segments: Arc::new(Mutex::new(Vec::new())),
+            last_raw_ascii: Arc::new(Mutex::new(None)),
+            manual_cuts: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            pending_pinned: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            deleted_words: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            undo_stack: Arc::new(Mutex::new(VecDeque::new())),
+            redo_stack: Arc::new(Mutex::new(VecDeque::new())),
+        });
+
+        {
+            let mut eng = svc.engine.lock().unwrap();
+            let _ = eng.process_key('w');
+            let _ = eng.process_key('j');
+            assert!(
+                eng.should_auto_switch_to_standard_on_key('/'),
+                "wj 後按 / 應觸發 auto 模式切入大千軌"
+            );
+            let _ = eng.process_key('/');
+            assert!(eng.is_auto_active_standard());
+            assert!(eng.auto_prefer_standard);
+
+            for ch in " m/4ai6g45p 2k7w941;4xk7".chars() {
+                let _ = eng.process_key(ch);
+            }
+            assert_eq!(eng.get_display_text(), "通用模式真的太棒了");
+            eng.reset_buffer();
+            assert!(eng.is_auto_active_standard());
+        }
+
+        // 大千慣性啟動後，空白緩衝區下 0x31 ('1'=ㄅ) 與 0x35 ('5'=ㄓ) 必須於 OnTestKeyDown 攔截
+        assert!(svc.evaluate_test_key_down_with_mods(0x31, false, false, false, false, false, false));
+        assert!(svc.evaluate_test_key_down_with_mods(0x35, false, false, false, false, false, false));
+
+        {
+            let mut eng = svc.engine.lock().unwrap();
+            let _ = eng.process_key('j');
+            let _ = eng.process_key('n');
+            assert!(!eng.is_auto_active_standard());
+            assert!(!eng.auto_prefer_standard);
+            eng.reset_buffer();
+        }
+
+        assert!(!svc.evaluate_test_key_down_with_mods(0x31, false, false, false, false, false, false));
+        assert!(!svc.evaluate_test_key_down_with_mods(0x35, false, false, false, false, false, false));
     }
 }

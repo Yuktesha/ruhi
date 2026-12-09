@@ -5689,6 +5689,11 @@ fn main() {
     let mut neural_lambda: f64 = 4.5;
     let mut neural_margin: Option<f64> = None;
     let mut neural_max_trie_nodes: Option<usize> = None;
+    let mut gold_lm_path: Option<PathBuf> = None;
+    let mut gold_lm_lambda: Option<f64> = None;
+    let mut gold_lm_sem: Option<f64> = None;
+    let mut gold_lm_cap: Option<f64> = None;
+    let mut gold_auto_route = false;
     let mut confirm_final_blind_test = false;
     let mut commit_override: Option<String> = None;
 
@@ -5818,6 +5823,38 @@ fn main() {
                 });
                 neural_max_trie_nodes = Some(v);
                 i += 2;
+            }
+            "--gold-lm" if i + 1 < args.len() => {
+                gold_lm_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--gold-lm-lambda" if i + 1 < args.len() => {
+                let v = args[i + 1].parse::<f64>().unwrap_or_else(|_| {
+                    eprintln!("錯誤：無效的 --gold-lm-lambda 數值 `{}`", args[i + 1]);
+                    std::process::exit(1);
+                });
+                gold_lm_lambda = Some(v);
+                i += 2;
+            }
+            "--gold-lm-sem" if i + 1 < args.len() => {
+                let v = args[i + 1].parse::<f64>().unwrap_or_else(|_| {
+                    eprintln!("錯誤：無效的 --gold-lm-sem 數值 `{}`", args[i + 1]);
+                    std::process::exit(1);
+                });
+                gold_lm_sem = Some(v);
+                i += 2;
+            }
+            "--gold-lm-cap" if i + 1 < args.len() => {
+                let v = args[i + 1].parse::<f64>().unwrap_or_else(|_| {
+                    eprintln!("錯誤：無效的 --gold-lm-cap 數值 `{}`", args[i + 1]);
+                    std::process::exit(1);
+                });
+                gold_lm_cap = Some(v);
+                i += 2;
+            }
+            "--gold-auto-route" => {
+                gold_auto_route = true;
+                i += 1;
             }
             "--confirm-final-blind-test" => {
                 confirm_final_blind_test = true;
@@ -6033,11 +6070,65 @@ fn main() {
         );
     }
 
+    if let Some(ref glm_p) = gold_lm_path {
+        if set_name != "dev" && !confirm_final_blind_test {
+            eprintln!(
+                "錯誤：--gold-lm 僅允許搭配 `--set dev` 使用，嚴禁對 `{}.tsv` 執行實驗性重排評估！（定案後單次盲測須加 `--confirm-final-blind-test`）",
+                set_name
+            );
+            std::process::exit(1);
+        }
+        let mut analyst = ruhi::router::GoldSemanticAnalyst::new();
+        if glm_p.is_dir() {
+            let loaded = analyst.mount_dir(glm_p);
+            if loaded == 0 {
+                eprintln!("錯誤：目錄 `{}` 中未找到有效的 GOLD LM `.tsv` 檔案", glm_p.display());
+                std::process::exit(1);
+            }
+        } else if glm_p.is_file() {
+            analyst.mount_tsv_file(glm_p).unwrap_or_else(|e| {
+                eprintln!("無法載入 GOLD LM `{}`: {}", glm_p.display(), e);
+                std::process::exit(1);
+            });
+        } else {
+            eprintln!("錯誤：找不到 --gold-lm 路徑 `{}`", glm_p.display());
+            std::process::exit(1);
+        }
+        if let Some(v) = gold_lm_lambda {
+            analyst.config.lambda_lm = v;
+        }
+        if let Some(v) = gold_lm_sem {
+            analyst.config.lambda_sem = v;
+        }
+        if let Some(v) = gold_lm_cap {
+            analyst.config.delta_cap = v;
+        }
+        if gold_auto_route {
+            analyst.config.auto_route_domain = true;
+        }
+        let summaries = analyst.list_models();
+        eprintln!(
+            "[GOLD LM] 已掛載 {} 個模型（lambda_lm={:.2}, lambda_sem={:.2}, delta_cap={:.2}, auto_route={}）: {}",
+            summaries.len(),
+            analyst.config.lambda_lm,
+            analyst.config.lambda_sem,
+            analyst.config.delta_cap,
+            analyst.config.auto_route_domain,
+            summaries
+                .iter()
+                .map(|m| format!("{}[{} u={} b={} t={}]", m.id, m.lang_code, m.unigrams, m.bigrams, m.trigrams))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        ruhi::router::gold_lm::set_global_eval_override(Some(analyst));
+    }
+
     // 評估語料不公開：輸出報告預設不含句子原文；僅 dev 集可加 `--with-text` 於本機做錯誤分析（test 與 typing_tw 集一律遮蔽）
     let with_text = args.iter().any(|a| a == "--with-text");
     let hide_text =
         set_name == "test" || set_name == "typing_tw" || !with_text || do_gate || init_gate_baseline;
     let mut report = evaluate_compiled_dataset(&engine, &compiled, &set_name, hide_text);
+    ruhi::router::gold_lm::set_global_eval_override(None);
 
     if init_gate_baseline {
         let target_bp = baseline_path

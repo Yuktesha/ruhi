@@ -292,6 +292,15 @@ pub struct GrammarSettings {
     /// 異體雙寫偏好預設集（`"general"` 一般自動學習 / `"official_tw"` 中華民國公文書正寫偏好 / `"custom"` 完全手動自訂）
     #[serde(default = "default_variant_preset")]
     pub variant_preset: String,
+    /// GOLD 多語可插拔語言模型與本機語意分析器開關
+    #[serde(default)]
+    pub enable_gold_lm: bool,
+    /// GOLD GoldAutoRouter 語系／語境自動無感分流開關
+    #[serde(default = "default_true")]
+    pub enable_gold_auto_route: bool,
+    /// GOLD 語意分析融合權重 $\lambda_{gold}$
+    #[serde(default = "default_gold_lm_lambda")]
+    pub gold_lm_lambda: f64,
 }
 
 pub fn default_classical_mode() -> String {
@@ -316,6 +325,10 @@ pub fn default_neural_reranker_lambda() -> f64 {
 
 pub fn default_neural_reranker_timeout_ms() -> u16 {
     35
+}
+
+pub fn default_gold_lm_lambda() -> f64 {
+    0.45
 }
 
 pub fn normalize_classical_mode(raw: &str) -> String {
@@ -344,6 +357,9 @@ impl Default for GrammarSettings {
             neural_reranker_timeout_ms: default_neural_reranker_timeout_ms(),
             variant_memory_enabled: true,
             variant_preset: default_variant_preset(),
+            enable_gold_lm: false,
+            enable_gold_auto_route: true,
+            gold_lm_lambda: default_gold_lm_lambda(),
         }
     }
 }
@@ -841,6 +857,15 @@ fn merge_settings_from_value(settings: &mut RuhiSettings, val: &Value) {
         if let Some(v) = gr.get("variant_preset").and_then(Value::as_str) {
             settings.grammar.variant_preset = normalize_variant_preset(v);
         }
+        if let Some(v) = gr.get("enable_gold_lm").and_then(Value::as_bool) {
+            settings.grammar.enable_gold_lm = v;
+        }
+        if let Some(v) = gr.get("enable_gold_auto_route").and_then(Value::as_bool) {
+            settings.grammar.enable_gold_auto_route = v;
+        }
+        if let Some(v) = gr.get("gold_lm_lambda").and_then(Value::as_f64) {
+            settings.grammar.gold_lm_lambda = v.clamp(0.05, 2.0);
+        }
     }
 
     if let Some(ai) = val.get("ai_and_privacy").and_then(Value::as_object) {
@@ -1054,6 +1079,15 @@ fn sync_from_flat_map(settings: &mut RuhiSettings, map: &Map<String, Value>) {
     if let Some(v) = map.get("variant_preset").and_then(Value::as_str) {
         settings.grammar.variant_preset = normalize_variant_preset(v);
     }
+    if let Some(v) = map.get("enable_gold_lm").and_then(Value::as_bool) {
+        settings.grammar.enable_gold_lm = v;
+    }
+    if let Some(v) = map.get("enable_gold_auto_route").and_then(Value::as_bool) {
+        settings.grammar.enable_gold_auto_route = v;
+    }
+    if let Some(v) = map.get("gold_lm_lambda").and_then(Value::as_f64) {
+        settings.grammar.gold_lm_lambda = v.clamp(0.05, 2.0);
+    }
 }
 
 /// 確保目前預設鍵盤模式一定包含在 `enabled_keyboard_modes` 清單中
@@ -1123,6 +1157,7 @@ pub fn save_settings(root: &Path, settings: &mut RuhiSettings) -> Result<(), Str
     settings.grammar.variant_preset = normalize_variant_preset(&settings.grammar.variant_preset);
     settings.grammar.neural_reranker_lambda = settings.grammar.neural_reranker_lambda.clamp(0.1, 10.0);
     settings.grammar.neural_reranker_timeout_ms = settings.grammar.neural_reranker_timeout_ms.clamp(5, 100);
+    settings.grammar.gold_lm_lambda = settings.grammar.gold_lm_lambda.clamp(0.05, 2.0);
 
     let pretty_settings = serde_json::to_string_pretty(settings)
         .map_err(|e| format!("序列化 settings_config.json 失敗: {e}"))?;
@@ -1354,6 +1389,18 @@ pub fn save_settings(root: &Path, settings: &mut RuhiSettings) -> Result<(), Str
         map.insert(
             "variant_preset".to_string(),
             json!(settings.grammar.variant_preset),
+        );
+        map.insert(
+            "enable_gold_lm".to_string(),
+            json!(settings.grammar.enable_gold_lm),
+        );
+        map.insert(
+            "enable_gold_auto_route".to_string(),
+            json!(settings.grammar.enable_gold_auto_route),
+        );
+        map.insert(
+            "gold_lm_lambda".to_string(),
+            json!(settings.grammar.gold_lm_lambda),
         );
 
         if let Ok(s) = serde_json::to_string_pretty(&Value::Object(map)) {
@@ -1605,6 +1652,42 @@ mod tests {
         assert!(reloaded.grammar.enable_neural_reranker);
         assert!((reloaded.grammar.neural_reranker_lambda - 10.0).abs() < 1e-6);
         assert_eq!(reloaded.grammar.neural_reranker_timeout_ms, 100);
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_gold_lm_config_sync_roundtrip() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "ruhi_gold_lm_cfg_sync_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::create_dir_all(&tmp_dir);
+
+        let initial = load_settings(&tmp_dir);
+        assert!(!initial.grammar.enable_gold_lm);
+        assert!(initial.grammar.enable_gold_auto_route);
+        assert!((initial.grammar.gold_lm_lambda - 0.45).abs() < 1e-6);
+
+        let mut s = initial;
+        s.grammar.enable_gold_lm = true;
+        s.grammar.enable_gold_auto_route = false;
+        s.grammar.gold_lm_lambda = 5.0; // clamps to 2.0
+        save_settings(&tmp_dir, &mut s).unwrap();
+        assert!((s.grammar.gold_lm_lambda - 2.0).abs() < 1e-6);
+
+        let flat: Value =
+            serde_json::from_str(&fs::read_to_string(tmp_dir.join("config.json")).unwrap())
+                .unwrap();
+        assert_eq!(flat.get("enable_gold_lm"), Some(&json!(true)));
+        assert_eq!(flat.get("enable_gold_auto_route"), Some(&json!(false)));
+        assert_eq!(flat.get("gold_lm_lambda"), Some(&json!(2.0)));
+
+        let reloaded = load_settings(&tmp_dir);
+        assert!(reloaded.grammar.enable_gold_lm);
+        assert!(!reloaded.grammar.enable_gold_auto_route);
+        assert!((reloaded.grammar.gold_lm_lambda - 2.0).abs() < 1e-6);
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

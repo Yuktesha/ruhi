@@ -164,3 +164,9 @@ ruhi-android/build/
 ruhi-android/app/build/
 ruhi-android/app/src/main/jniLibs/
 ruhi-android/app/src/main/assets/ruhi_data/
+
+# Video exports & ruhi-video build artifacts
+exports/
+ruhi-video/target/
+*.mp4
+*.bundle

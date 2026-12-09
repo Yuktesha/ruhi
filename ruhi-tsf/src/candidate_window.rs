@@ -236,6 +236,7 @@ pub fn mode_code_from_menu_cmd_id(cmd: u32) -> Option<&'static str> {
         2010 => Some("four_corner"),
         2013 => Some("longkan"),
         2015 => Some("pinyin"),
+        2016 => Some("auto"),
         _ => None,
     }
 }
@@ -275,6 +276,7 @@ pub fn get_mode_badge_and_name_i18n(kb_mode: &str, is_caps: bool, ui_lang: &str)
                 return ("EU", "Pan-European / Roman Mode");
             }
             match kb_mode.to_lowercase().as_str() {
+                "auto" | "universal" | "smart" | "gold_auto" => ("AUTO", "Universal Auto-Detect"),
                 "english" | "en" | "latin" | "western" | "euro" | "sanskrit" => ("EU", "Pan-European / Roman Mode"),
                 "hsu" => ("HSU", "Hsu Bopomofo"),
                 "japanese" | "jp" | "romaji" | "kana" => ("JA", "Japanese Romaji"),
@@ -295,6 +297,7 @@ pub fn get_mode_badge_and_name_i18n(kb_mode: &str, is_caps: bool, ui_lang: &str)
                 return ("欧", "汎欧州／ローマ字モード");
             }
             match kb_mode.to_lowercase().as_str() {
+                "auto" | "universal" | "smart" | "gold_auto" => ("通", "汎用自動認識"),
                 "english" | "en" | "latin" | "western" | "euro" | "sanskrit" => ("欧", "汎欧州／ローマ字モード"),
                 "hsu" => ("許", "許氏双拼注音"),
                 "japanese" | "jp" | "romaji" | "kana" => ("日", "日本語ローマ字"),
@@ -315,6 +318,7 @@ pub fn get_mode_badge_and_name_i18n(kb_mode: &str, is_caps: bool, ui_lang: &str)
                 return ("EU", "범유럽 / 로마자 모드");
             }
             match kb_mode.to_lowercase().as_str() {
+                "auto" | "universal" | "smart" | "gold_auto" => ("통", "범용 자동 인식"),
                 "english" | "en" | "latin" | "western" | "euro" | "sanskrit" => ("EU", "범유럽 / 로마자 모드"),
                 "hsu" => ("許", "허씨 쌍핀 주음"),
                 "japanese" | "jp" | "romaji" | "kana" => ("日", "일본어 로마자"),
@@ -335,6 +339,7 @@ pub fn get_mode_badge_and_name_i18n(kb_mode: &str, is_caps: bool, ui_lang: &str)
                 return ("歐", "泛歐／羅馬字模式");
             }
             match kb_mode.to_lowercase().as_str() {
+                "auto" | "universal" | "smart" | "gold_auto" => ("通", "通用自動辨識"),
                 "english" | "en" | "latin" | "western" | "euro" | "sanskrit" => ("歐", "泛歐／羅馬字模式"),
                 "hsu" => ("許", "許氏雙拼注音"),
                 "japanese" | "jp" | "romaji" | "kana" => ("日", "日文羅馬字"),
@@ -356,6 +361,7 @@ pub fn get_mode_badge_and_name_i18n(kb_mode: &str, is_caps: bool, ui_lang: &str)
 pub fn get_mode_menu_items_i18n(ui_lang: &str) -> &'static [(u32, &'static str, &'static str)] {
     match ui_lang {
         "en-US" => &[
+            (2016, "auto", "Universal Auto-Detect (AUTO)\tCtrl/Shift + CapsLock"),
             (2001, "hsu", "Hsu Bopomofo (HSU)\tCtrl/Shift + CapsLock"),
             (2005, "japanese", "Japanese Romaji (JA)\tCtrl/Shift + CapsLock"),
             (2009, "korean", "Korean (KO)\tCtrl/Shift + CapsLock"),
@@ -368,6 +374,7 @@ pub fn get_mode_menu_items_i18n(ui_lang: &str) -> &'static [(u32, &'static str, 
             (2015, "pinyin", "Hanyu / Tongyong Pinyin (PY)\tCtrl/Shift + CapsLock"),
         ],
         "ja-JP" => &[
+            (2016, "auto", "汎用自動認識 (通)\tCtrl/Shift + CapsLock"),
             (2001, "hsu", "許氏双拼注音 (許)\tCtrl/Shift + CapsLock"),
             (2005, "japanese", "日本語ローマ字入力 (日)\tCtrl/Shift + CapsLock"),
             (2009, "korean", "韓国語入力 (韓)\tCtrl/Shift + CapsLock"),
@@ -380,6 +387,7 @@ pub fn get_mode_menu_items_i18n(ui_lang: &str) -> &'static [(u32, &'static str, 
             (2015, "pinyin", "漢語／通用ピンイン (拼)\tCtrl/Shift + CapsLock"),
         ],
         "ko-KR" => &[
+            (2016, "auto", "범용 자동 인식 (통)\tCtrl/Shift + CapsLock"),
             (2001, "hsu", "허씨 쌍핀 주음 (許)\tCtrl/Shift + CapsLock"),
             (2005, "japanese", "일본어 로마자 입력 (日)\tCtrl/Shift + CapsLock"),
             (2009, "korean", "한국어 입력 (한)\tCtrl/Shift + CapsLock"),
@@ -392,6 +400,7 @@ pub fn get_mode_menu_items_i18n(ui_lang: &str) -> &'static [(u32, &'static str, 
             (2015, "pinyin", "한어/통용 병음 (拼)\tCtrl/Shift + CapsLock"),
         ],
         _ => &[
+            (2016, "auto", "✨ 通用自動辨識 (通)\tCtrl/Shift + CapsLock"),
             (2001, "hsu", "許氏雙拼注音 (許)\tCtrl/Shift + CapsLock"),
             (2005, "japanese", "日文羅馬字輸入 (日)\tCtrl/Shift + CapsLock"),
             (2009, "korean", "韓文輸入法 (韓)\tCtrl/Shift + CapsLock"),

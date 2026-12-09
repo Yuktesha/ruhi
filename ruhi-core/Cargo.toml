@@ -41,6 +41,14 @@ path = "src/bin/ruhi_ngbin.rs"
 name = "ruhi_reranker"
 path = "src/bin/ruhi_reranker.rs"
 
+[[bin]]
+name = "ruhi_gold_lm_bench"
+path = "src/bin/ruhi_gold_lm_bench.rs"
+
+[[bin]]
+name = "ruhi_gold_lm_build"
+path = "src/bin/ruhi_gold_lm_build.rs"
+
 [profile.dev]
 debug = 0
 strip = "debuginfo"

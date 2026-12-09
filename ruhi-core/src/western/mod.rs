@@ -465,12 +465,22 @@ impl WesternEngine {
     pub fn record_candidate_choice(&self, query_token: &str, chosen: &str) {
         let q = query_token.trim();
         let c = chosen.trim();
-        if q.is_empty() || c.is_empty() || q == c || Self::same_candidate_surface(q, c) {
+        if q.is_empty() || c.is_empty() {
             return;
         }
         let query_key = q.to_lowercase();
         if query_key.is_empty() {
             return;
+        }
+        if q == c || Self::same_candidate_surface(q, c) {
+            let has_conflicting_pref = self
+                .preferred_choices_for(&query_key)
+                .first()
+                .map(|top| top != c)
+                .unwrap_or(false);
+            if !has_conflicting_pref {
+                return;
+            }
         }
         let key = self.session_key();
         let now_secs = current_unix_secs();
@@ -481,6 +491,124 @@ impl WesternEngine {
             st.record_choice(&query_key, c, now_secs);
             st.flush_if_dirty();
         }
+    }
+
+    fn is_hsu_noise_token(tok_lower: &str) -> bool {
+        tok_lower.contains("jj")
+            || tok_lower.contains("vv")
+            || tok_lower.contains("qq")
+            || tok_lower.contains("xx")
+            || tok_lower.contains("ww")
+    }
+
+    fn is_branded_mixed_case(tok: &str) -> bool {
+        tok.len() >= 2
+            && tok.len() <= 24
+            && tok.is_ascii()
+            && tok.chars().all(|c| c.is_ascii_alphabetic())
+            && tok.chars().any(|c| c.is_ascii_lowercase())
+            && tok.chars().skip(1).any(|c| c.is_ascii_uppercase())
+    }
+
+    fn is_learnable_all_caps(tok: &str, lexicon: &WesternLexicon) -> bool {
+        tok.len() >= 2
+            && tok.len() <= 8
+            && tok.is_ascii()
+            && tok.chars().all(|c| c.is_ascii_uppercase())
+            && lexicon.get_weight(&tok.to_ascii_lowercase()).unwrap_or(0.0) < 60.0
+    }
+
+    fn is_learnable_oov_personal_word(tok: &str, lexicon: &WesternLexicon) -> bool {
+        if tok.len() < 3
+            || tok.len() > 24
+            || !tok.is_ascii()
+            || !tok.chars().all(|c| c.is_ascii_alphabetic())
+        {
+            return false;
+        }
+        let lower = tok.to_ascii_lowercase();
+        !Self::is_hsu_noise_token(&lower)
+            && !lexicon.contains(&lower)
+            && lower.chars().any(|c| matches!(c, 'a' | 'e' | 'i' | 'o' | 'u' | 'y'))
+    }
+
+    /// 查詢使用者先前已學習之個人歐文詞條或大小寫偏好是否存在符合 `prefix_lower` 之前綴
+    pub fn has_learned_word_or_prefix(&self, prefix_lower: &str) -> bool {
+        if prefix_lower.len() < 2 {
+            return false;
+        }
+        let key = self.session_key();
+        let needs_reload = {
+            let Ok(map) = western_prefs_store().read() else {
+                return false;
+            };
+            let Some(st) = map.get(&key) else {
+                return false;
+            };
+            if !st.needs_reload_check() {
+                return st.entries.keys().any(|k| k.starts_with(prefix_lower));
+            }
+            true
+        };
+        if needs_reload {
+            if let Ok(mut map) = western_prefs_store().write() {
+                if let Some(st) = map.get_mut(&key) {
+                    st.maybe_reload_if_newer();
+                    return st.entries.keys().any(|k| k.starts_with(prefix_lower));
+                }
+            }
+        }
+        false
+    }
+
+    /// 查詢使用者先前已學習之個人歐文詞條或大小寫偏好是否精確包含 `word_lower`
+    pub fn has_learned_exact_word(&self, word_lower: &str) -> bool {
+        if word_lower.len() < 2 {
+            return false;
+        }
+        let key = self.session_key();
+        let needs_reload = {
+            let Ok(map) = western_prefs_store().read() else {
+                return false;
+            };
+            let Some(st) = map.get(&key) else {
+                return false;
+            };
+            if !st.needs_reload_check() {
+                return st.entries.contains_key(word_lower);
+            }
+            true
+        };
+        if needs_reload {
+            if let Ok(mut map) = western_prefs_store().write() {
+                if let Some(st) = map.get_mut(&key) {
+                    st.maybe_reload_if_newer();
+                    return st.entries.contains_key(word_lower);
+                }
+            }
+        }
+        false
+    }
+
+    /// 若使用者以全小寫輸入個人曾學習過之品牌混寫／專有大寫／未登錄歐文詞條，自動投影為其偏好的大小寫書寫形態；
+    /// 只要輸入含有明確 Shift 大寫，一律尊重當前手寫大小寫，不予覆寫。
+    pub fn resolve_learned_casing(&self, token: &str) -> String {
+        if token.len() < 2 || !token.bytes().all(|b| b.is_ascii_lowercase()) {
+            return token.to_string();
+        }
+        let prefs = self.preferred_choices_for(token);
+        if let Some(pref) = prefs.into_iter().find(|p| p.eq_ignore_ascii_case(token)) {
+            if pref == token {
+                return token.to_string();
+            }
+            if Self::is_branded_mixed_case(&pref)
+                || Self::is_learnable_all_caps(&pref, &self.lexicon)
+                || !self.lexicon.contains(token)
+            {
+                return pref;
+            }
+        }
+        token.to_string()
     }
 
     fn preferred_choices_for(&self, query: &str) -> Vec<String> {
@@ -750,46 +878,75 @@ impl WesternEngine {
         if parsed_clauses.is_empty() {
             return;
         }
-        let key = self.session_key();
-        let Ok(mut store) = western_session_store().lock() else {
-            return;
-        };
-        if !store.contains_key(&key) && store.len() >= 64 {
-            if let Some(evict_key) = store.keys().next().copied() {
-                store.remove(&evict_key);
+        let mut learned_tokens: Vec<(String, String)> = Vec::new();
+        for clause_words in &parsed_clauses {
+            for w in clause_words {
+                let lower = w.to_ascii_lowercase();
+                if Self::is_hsu_noise_token(&lower) {
+                    continue;
+                }
+                if Self::is_branded_mixed_case(w)
+                    || Self::is_learnable_all_caps(w, &self.lexicon)
+                    || Self::is_learnable_oov_personal_word(w, &self.lexicon)
+                {
+                    learned_tokens.push((lower, w.clone()));
+                }
             }
         }
-        let mem = store.entry(key).or_default();
+        let key = self.session_key();
+        {
+            let Ok(mut store) = western_session_store().lock() else {
+                return;
+            };
+            if !store.contains_key(&key) && store.len() >= 64 {
+                if let Some(evict_key) = store.keys().next().copied() {
+                    store.remove(&evict_key);
+                }
+            }
+            let mem = store.entry(key).or_default();
 
-        for clause_words in parsed_clauses {
-            for w in &clause_words {
-                if w.chars().count() >= 2 {
-                    let w_low = w.to_lowercase();
-                    if let Some(pos) = mem.recent_words.iter().position(|(low, _)| low == &w_low) {
-                        mem.recent_words.remove(pos);
+            for clause_words in parsed_clauses {
+                for w in &clause_words {
+                    if w.chars().count() >= 2 {
+                        let w_low = w.to_lowercase();
+                        if let Some(pos) = mem.recent_words.iter().position(|(low, _)| low == &w_low) {
+                            mem.recent_words.remove(pos);
+                        }
+                        mem.recent_words.push_back((w_low, w.clone()));
+                        while mem.recent_words.len() > SESSION_CTX_CAP {
+                            mem.recent_words.pop_front();
+                        }
                     }
-                    mem.recent_words.push_back((w_low, w.clone()));
-                    while mem.recent_words.len() > SESSION_CTX_CAP {
-                        mem.recent_words.pop_front();
+                }
+
+                for pair in clause_words.windows(2) {
+                    let p_low = pair[0].to_lowercase();
+                    let c_orig = &pair[1];
+                    let c_low = c_orig.to_lowercase();
+                    if let Some(pos) = mem
+                        .recent_bigrams
+                        .iter()
+                        .position(|(p, c)| p == &p_low && c.to_lowercase() == c_low)
+                    {
+                        mem.recent_bigrams.remove(pos);
+                    }
+                    mem.recent_bigrams.push_back((p_low, c_orig.clone()));
+                    while mem.recent_bigrams.len() > SESSION_CTX_CAP {
+                        mem.recent_bigrams.pop_front();
                     }
                 }
             }
-
-            for pair in clause_words.windows(2) {
-                let p_low = pair[0].to_lowercase();
-                let c_orig = &pair[1];
-                let c_low = c_orig.to_lowercase();
-                if let Some(pos) = mem
-                    .recent_bigrams
-                    .iter()
-                    .position(|(p, c)| p == &p_low && c.to_lowercase() == c_low)
-                {
-                    mem.recent_bigrams.remove(pos);
+        }
+        if !learned_tokens.is_empty() {
+            let now_secs = current_unix_secs();
+            if let Ok(mut map) = western_prefs_store().write() {
+                ensure_western_prefs_store_capacity(&mut map, key);
+                let st = map.entry(key).or_default();
+                st.maybe_reload_if_newer();
+                for (lower, surface) in learned_tokens {
+                    st.record_choice(&lower, &surface, now_secs);
                 }
-                mem.recent_bigrams.push_back((p_low, c_orig.clone()));
-                while mem.recent_bigrams.len() > SESSION_CTX_CAP {
-                    mem.recent_bigrams.pop_front();
-                }
+                st.flush_if_dirty();
             }
         }
     }

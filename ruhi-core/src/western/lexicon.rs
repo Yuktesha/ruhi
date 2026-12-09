@@ -83,7 +83,7 @@ pub const EMBEDDED_CORE_ENGLISH_WORDS: &[(&str, f32)] = &[
     ("input", 90.0), ("output", 90.0), ("data", 90.0), ("user", 90.0), ("project", 90.0),
     ("server", 90.0), ("client", 90.0), ("page", 90.0), ("web", 90.0), ("browser", 90.0),
     ("apple", 90.0), ("google", 90.0), ("microsoft", 90.0), ("windows", 90.0), ("linux", 90.0),
-    ("rust", 90.0), ("python", 90.0), ("javascript", 90.0), ("html", 90.0), ("css", 90.0),
+    ("rust", 90.0), ("ruhi", 55.0), ("python", 90.0), ("javascript", 90.0), ("html", 90.0), ("css", 90.0),
     ("small", 85.0), ("big", 85.0), ("large", 85.0), ("great", 85.0), ("high", 85.0),
     ("open", 85.0), ("close", 85.0), ("read", 85.0), ("write", 85.0), ("build", 85.0),
     ("create", 85.0), ("delete", 85.0), ("edit", 85.0), ("save", 85.0), ("help", 85.0),

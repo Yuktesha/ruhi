@@ -24,6 +24,9 @@ impl WesternConfidenceScorer {
         "db", "ui", "ux", "ip", "url", "uri", "os", "io", "npm", "pip", "git", "tsv",
         "csv", "pdf", "png", "jpg", "svg", "exe", "dll", "app", "cmd", "ps1", "sh",
         "src", "pkg", "lib", "fn", "mut", "pub", "str", "vec", "i32", "u32", "f32",
+        "ai", "ml", "llm", "rag", "nlp", "npu", "tpu", "ram", "rom", "ssd", "hdd",
+        "usb", "lan", "wan", "vpn", "cdn", "jwt", "orm", "ide", "ime", "tsf", "ffi",
+        "abi", "ast", "dag", "wasm",
     ];
 
     /// 計算單一詞元或輸入緩衝區的「歐文正向信心度」

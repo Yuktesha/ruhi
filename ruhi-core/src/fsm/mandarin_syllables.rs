@@ -59,3 +59,10 @@ pub const VALID_MANDARIN_SYLLABLES: &[&str] = &[
 pub fn is_valid_mandarin_syllable(bpm: &str) -> bool {
     VALID_MANDARIN_SYLLABLES.binary_search(&bpm).is_ok()
 }
+
+pub fn is_valid_mandarin_prefix(prefix: &str) -> bool {
+    if prefix.is_empty() {
+        return true;
+    }
+    VALID_MANDARIN_SYLLABLES.iter().any(|s| s.starts_with(prefix))
+}

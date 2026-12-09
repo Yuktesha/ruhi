@@ -174,7 +174,7 @@ impl HsuFSM {
         let med = &self.cur_medial;
         let fin = &self.cur_final;
 
-        if med == "ㄧ" || med == "ㄩ" {
+        if !self.is_standard_layout && (med == "ㄧ" || med == "ㄩ") {
             if init == "ㄓ" || init == "ㄍ" {
                 init = "ㄐ".to_string();
             } else if init == "ㄔ" {
@@ -186,7 +186,7 @@ impl HsuFSM {
         format!("{}{}{}", init, med, fin)
     }
 
-    /// 檢驗當前未決組字結構是否已構成非法漢語音位搭配（如 ㄊ+ㄛ、ㄅ+ㄡ、ㄡ+ㄡ 等）
+    /// 檢驗當前未決組字結構是否已構成非法漢語音位搭配（如 ㄊ+ㄛ、ㄅ+ㄡ、ㄖ+ㄩ 等）
     pub fn has_invalid_pending(&self) -> bool {
         if !self.has_pending() {
             return false;
@@ -194,24 +194,66 @@ impl HsuFSM {
         if !self.cur_final.is_empty() {
             let base = self.get_normalized_pending_base();
             !crate::fsm::mandarin_syllables::is_valid_mandarin_syllable(&base)
+        } else if !self.cur_initial.is_empty() && !self.cur_medial.is_empty() {
+            let base = self.get_normalized_pending_base();
+            !crate::fsm::mandarin_syllables::is_valid_mandarin_prefix(&base)
         } else {
             false
         }
     }
 
-    fn find_init(k: char) -> Option<&'static str> {
+    /// 無狀態重播 `raw_keys` 推算目前未決（pending）音節之原始按鍵序列，維持 `HsuFSM` 結構體二進位佈局不變。
+    pub fn pending_raw_keys(&self, layout: &str, allow_single_sym_headcode_chain: bool) -> String {
+        if !self.has_pending() || self.raw_keys.is_empty() {
+            return String::new();
+        }
+        let mut probe = HsuFSM::new();
+        let mut pending: Vec<char> = Vec::new();
+        for &ch in &self.raw_keys {
+            let prev_syls = probe.syllables.len();
+            let prev_raw_len = probe.raw_keys.len();
+            let k_low = ch.to_ascii_lowercase();
+            let prev_was_r_rollback = !matches!(layout, "standard" | "daikien" | "et26" | "eten26")
+                && probe.cur_final == "ㄚ"
+                && probe.raw_keys.last() == Some(&'r')
+                && probe.cur_medial == "ㄨ"
+                && (k_low == 'x' || k_low == 'e');
+            let ok = probe.parse_key_with_layout_options(ch, layout, allow_single_sym_headcode_chain);
+            if !ok || probe.raw_keys.len() == prev_raw_len {
+                continue;
+            }
+            if probe.syllables.len() > prev_syls {
+                pending.clear();
+                if prev_was_r_rollback {
+                    pending.push('r');
+                    pending.push(k_low);
+                } else if probe.has_pending() {
+                    pending.push(k_low);
+                }
+            } else if probe.has_pending() {
+                pending.push(k_low);
+            }
+        }
+        pending.into_iter().collect()
+    }
+
+    pub(crate) fn is_standalone_syllabic_initial(init: &str) -> bool {
+        matches!(init, "ㄓ" | "ㄔ" | "ㄕ" | "ㄖ" | "ㄗ" | "ㄘ" | "ㄙ")
+    }
+
+    pub(crate) fn find_init(k: char) -> Option<&'static str> {
         INIT_KEYS.iter().find(|&&(c, _)| c == k).map(|&(_, v)| v)
     }
 
-    fn find_med(k: char) -> Option<&'static str> {
+    pub(crate) fn find_med(k: char) -> Option<&'static str> {
         MED_KEYS.iter().find(|&&(c, _)| c == k).map(|&(_, v)| v)
     }
 
-    fn find_final(k: char) -> Option<&'static str> {
+    pub(crate) fn find_final(k: char) -> Option<&'static str> {
         FINAL_KEYS.iter().find(|&&(c, _)| c == k).map(|&(_, v)| v)
     }
 
-    fn find_tone(k: char) -> Option<char> {
+    pub(crate) fn find_tone(k: char) -> Option<char> {
         TONE_KEYS.iter().find(|&&(c, _)| c == k).map(|&(_, t)| t)
     }
 
@@ -479,6 +521,17 @@ impl HsuFSM {
                 return true;
             }
             if let Some(fin) = Self::find_final(k) {
+                let candidate_base = format!("{}{}", self.cur_initial, fin);
+                if Self::is_standalone_syllabic_initial(&self.cur_initial)
+                    && !crate::fsm::mandarin_syllables::is_valid_mandarin_syllable(&candidate_base)
+                {
+                    if let Some(next_init) = Self::find_init(k) {
+                        self.commit_current('1');
+                        self.cur_initial = next_init.to_string();
+                        self.raw_keys.push(k);
+                        return true;
+                    }
+                }
                 self.cur_final = fin.to_string();
                 self.raw_keys.push(k);
                 return true;
@@ -565,7 +618,7 @@ impl HsuFSM {
         false
     }
 
-    fn normalize_syllable(mut init: String, med: String, mut fin: String, tone: char) -> HsuSyllable {
+    pub(crate) fn normalize_syllable(mut init: String, med: String, mut fin: String, tone: char) -> HsuSyllable {
         // 1. 輕聲特殊簡拼補全：ds -> ㄉㄜ˙, ms -> ㄇㄜ˙, ls -> ㄌㄜ˙, ns -> ㄋㄜ˙, js -> ㄓㄜ˙, bs -> ㄅㄚ˙
         if tone == '5' && med.is_empty() && fin.is_empty() {
             match init.as_str() {

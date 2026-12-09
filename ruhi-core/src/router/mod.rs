@@ -16,6 +16,15 @@ pub mod discourse_reranker;
 pub mod rlnm;
 pub mod neural_reranker;
 pub mod variant_prefs;
+pub mod generated_gold_lm;
+pub mod generated_gold_lm_pack;
+pub mod gold_lm;
+pub mod generated_gold_tensor_lm;
+pub mod generated_gold_tokenizer;
+pub mod generated_gold_transformer_lm;
+pub mod generated_gold_transformer_v2;
+pub mod gold_tensor_lm;
+pub mod gold_universal;
 
 pub use lattice::{LatticeDAG, LatticeNode};
 pub use viterbi::{LatticeBackwardProfile, MultiCharBonusPolicy, ViterbiRouter};
@@ -23,5 +32,11 @@ pub use classical_register::{ClassicalRegisterMode, ClassicalRegisterProfile};
 pub use ngram_lm::{NgramCompileStats, NgramLanguageModel};
 pub use transitions::TransitionEngine;
 pub use morpheme_ontology::{MorphemeClass, MorphemeMask256, MorphemeOntology};
+pub use gold_lm::{
+    GoldCandInput, GoldDecodeCandidate, GoldLmConfig, GoldLmModelSummary, GoldSemanticAnalyst,
+    GoldSlotInput, GoldTokenizerSummary, GoldTransformerSummary, GoldTransformerV2Summary,
+};
+pub use gold_tensor_lm::{AutoRouteDecision, GoldAutoRoutedSystem, GoldTensorPackFile};
+pub use gold_universal::{FuzzyKeyParse, UniversalArbitrationResult, UniversalTrack};
 
 

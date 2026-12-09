@@ -1465,6 +1465,7 @@ impl RuhiStudioApp {
     /// 將輸入模式代碼轉為友善顯示名稱
     fn mode_code_display_name(code: &str) -> &'static str {
         match code {
+            "auto" | "universal" | "smart" | "gold_auto" => "✨ 通用自動辨識",
             "user_abbrev" | "abbrev" | "user_dict" => "🔖 自訂詞庫（頭碼／自訂縮略碼）",
             "punct" | "symbol" | "tilde" | "fullwidth" | "none" => "〰 直出全形波浪號「～」",
             other => find_mode_descriptor(other)
@@ -1529,7 +1530,17 @@ impl RuhiStudioApp {
                         )
                         .width(210.0 * scale)
                         .show_ui(ui, |ui| {
-                            for desc in ALL_MODES {
+                            if ui
+                                .selectable_value(
+                                    &mut self.settings.keyboard.layout,
+                                    "auto".to_string(),
+                                    "✨ 通用自動辨識",
+                                )
+                                .changed()
+                            {
+                                quick_mode_changed = true;
+                            }
+                            for desc in ALL_MODES.iter().filter(|d| d.id != "auto") {
                                 if ui
                                     .selectable_value(
                                         &mut self.settings.keyboard.layout,
@@ -1547,7 +1558,22 @@ impl RuhiStudioApp {
                     let cur_mode_id = find_mode_descriptor(&self.settings.keyboard.layout)
                         .map(|d| d.id.to_string())
                         .unwrap_or_else(|| self.settings.keyboard.layout.clone());
-                    for desc in ALL_MODES {
+                    let is_auto_cur = cur_mode_id == "auto";
+                    if ui
+                        .selectable_label(
+                            is_auto_cur,
+                            egui::RichText::new("✨ 通用自動辨識")
+                                .size(11.8 * scale)
+                                .strong(),
+                        )
+                        .on_hover_text("一鍵切換為 GOLD 通用自動辨識（免切模式直接盲打中／英／日）")
+                        .clicked()
+                        && !is_auto_cur
+                    {
+                        self.settings.keyboard.layout = "auto".to_string();
+                        quick_mode_changed = true;
+                    }
+                    for desc in ALL_MODES.iter().filter(|d| d.id != "auto") {
                         let is_cur = cur_mode_id == desc.id;
                         if ui
                             .selectable_label(
@@ -1788,6 +1814,15 @@ impl RuhiStudioApp {
             ui.heading("🌏 東亞漢字文化圈 (CJK) ▸ 🇹🇼 漢語支 (C) ▸ 🔊 音韻拼讀系 (Phonetic & Bopomofo)");
             ui.add_space(6.0);
 
+            self.render_spectrum_method_node(
+                ui,
+                Some("auto"),
+                "✨ 通用自動辨識（Universal Auto-Detect · 通）",
+                "GOLD 全語言智慧仲裁",
+                "免切模式、免調設定，直接盲打自動辨識繁中許氏（支援漏按聲調）、標準大千、日文羅馬字與英文混打（如 this is a book、來試試看 gold 語言金語言、jn txl uljjhxajcelcxrxjfyf）。",
+            );
+
+            ui.add_space(6.0);
             self.render_spectrum_method_node(
                 ui,
                 Some("hsu"),
@@ -2112,7 +2147,7 @@ impl RuhiStudioApp {
                 }
                 for desc in ALL_MODES
                     .iter()
-                    .filter(|d| !matches!(d.id, "japanese" | "korean" | "english"))
+                    .filter(|d| !matches!(d.id, "japanese" | "korean" | "english" | "auto"))
                 {
                     if ui
                         .radio_value(&mut cur_target, desc.id.to_string(), desc.display_name)
@@ -3301,6 +3336,105 @@ impl RuhiStudioApp {
                     }
                 });
                 if params_changed {
+                    self.auto_save_settings_quiet();
+                }
+            }
+        });
+
+        ui.add_space(10.0);
+
+        ui.group(|ui| {
+            ui.heading("GOLD 多語張量語意分析師與自動分流（純本機）");
+            ui.add_space(6.0);
+
+            let gold_dir = [
+                self.root_dir.join("ruhi_lexicon").join("data").join("gold_lm"),
+                self.root_dir.join("data").join("gold_lm"),
+                self.root_dir.join("dist").join("data").join("gold_lm"),
+            ]
+            .into_iter()
+            .find(|p| p.is_dir());
+
+            let gold_status = if let Some(ref gd) = gold_dir {
+                let mut tsv_count = 0usize;
+                let mut glmp_count = 0usize;
+                let mut glmt_count = 0usize;
+                let mut gltk_count = 0usize;
+                let mut glmt2_count = 0usize;
+                if let Ok(rd) = std::fs::read_dir(gd) {
+                    for e in rd.flatten() {
+                        let p = e.path();
+                        if p.is_file() {
+                            if let Some(n) = p.file_name().and_then(|s| s.to_str()) {
+                                if n.ends_with(".glm.tsv") {
+                                    tsv_count += 1;
+                                } else if n.ends_with(".glmp") {
+                                    glmp_count += 1;
+                                } else if n.ends_with(".glmt2") {
+                                    glmt2_count += 1;
+                                } else if n.ends_with(".glmt") {
+                                    glmt_count += 1;
+                                } else if n.ends_with(".gltk") {
+                                    gltk_count += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                let has_master = gd.join("master_multilang.goldlm.json").is_file();
+                let has_rlna = gd.join("rlnm_zh_tw_neural_factors.rlna").is_file();
+                format!(
+                    "狀態：已偵測 data/gold_lm ({} 語言包, {} GLMP, {} GLMT, {} GLTK0001 分詞器, {} GLMT0002 多層 Transformer v2+LoRA, MasterPack={}, RLNA神經因子={})。",
+                    tsv_count,
+                    glmp_count,
+                    glmt_count,
+                    gltk_count,
+                    glmt2_count,
+                    if has_master { "就緒" } else { "無" },
+                    if has_rlna { "就緒" } else { "無" }
+                )
+            } else {
+                "狀態：尚未部署 data/gold_lm/ 目錄（停用或待放置語言包後啟用）。".to_string()
+            };
+            ui.label(egui::RichText::new(gold_status).color(palette.fg_muted.to_egui()));
+            ui.add_space(4.0);
+
+            if two_tier_checkbox(
+                ui,
+                &mut self.settings.grammar.enable_gold_lm,
+                "啟用 GOLD 多語語意重排與本機自適應學習",
+                "於本地掛載跨語系語言模型（繁中科技／美式英文／日文／韓文）並記錄個人常用語境。",
+                &palette,
+            ) {
+                self.auto_save_settings_quiet();
+            }
+
+            if self.settings.grammar.enable_gold_lm {
+                ui.add_space(4.0);
+                if two_tier_checkbox(
+                    ui,
+                    &mut self.settings.grammar.enable_gold_auto_route,
+                    "啟用 GoldAutoRouter 語系／語境自動無感分流",
+                    "依當前字元腳本與語意重心即時切換最適領域模型，降低日常語句干擾。",
+                    &palette,
+                ) {
+                    self.auto_save_settings_quiet();
+                }
+
+                ui.add_space(6.0);
+                let mut gold_params_changed = false;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("語意重排權重 λ_gold：");
+                    let mut glam = self.settings.grammar.gold_lm_lambda as f32;
+                    if ui
+                        .add(egui::Slider::new(&mut glam, 0.05..=1.50).fixed_decimals(2))
+                        .changed()
+                    {
+                        self.settings.grammar.gold_lm_lambda = glam as f64;
+                        gold_params_changed = true;
+                    }
+                });
+                if gold_params_changed {
                     self.auto_save_settings_quiet();
                 }
             }
@@ -4730,12 +4864,12 @@ impl RuhiStudioApp {
         ui.add_space(10.0);
 
         ui.group(|ui| {
-            ui.heading("系統狀態與全 Rust 原生架構資訊");
+            ui.heading("系統狀態與原生架構資訊");
             ui.add_space(6.0);
             ui.label(
                 egui::RichText::new(format!(
-                    "核心版本：RuhI v{} (100% Pure Rust — ruhi-core + ruhi-tsf + ruhi-settings + atg_lib)",
-                    "0.9.9.12.6"
+                    "核心版本：RuhI v{} (Native Rust + GOLD — ruhi-core + ruhi-tsf + ruhi-settings + atg_lib)",
+                    "0.9.26.12.9-0558"
                 ))
                 .strong(),
             );
@@ -4991,7 +5125,17 @@ impl eframe::App for RuhiStudioApp {
                             )
                             .width(mode_w)
                             .show_ui(ui, |ui| {
-                                for desc in ALL_MODES {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.settings.keyboard.layout,
+                                        "auto".to_string(),
+                                        "✨ 通用自動辨識",
+                                    )
+                                    .changed()
+                                {
+                                    top_mode_changed = true;
+                                }
+                                for desc in ALL_MODES.iter().filter(|d| d.id != "auto") {
                                     if ui
                                         .selectable_value(
                                             &mut self.settings.keyboard.layout,
