@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
@@ -232,6 +232,7 @@ pub struct GoldSemanticAnalyst {
     user_correction_deltas: HashMap<(String, String), f64>,
     episodic_memory: gcl::EpisodicMemory,
     pub episodic_correction_count: usize,
+    user_lora_path: Option<PathBuf>,
 }
 
 impl Default for GoldSemanticAnalyst {
@@ -258,6 +259,7 @@ impl GoldSemanticAnalyst {
             user_correction_deltas: HashMap::new(),
             episodic_memory: gcl::episodic_new(0.95, 1.5),
             episodic_correction_count: 0,
+            user_lora_path: None,
         }
     }
 
@@ -819,6 +821,34 @@ impl GoldSemanticAnalyst {
         self.load_gllr_bytes(&bytes)
     }
 
+    pub fn set_user_lora_path(&mut self, path: Option<PathBuf>) {
+        self.user_lora_path = path;
+    }
+
+    pub fn user_lora_path(&self) -> Option<&Path> {
+        self.user_lora_path.as_deref()
+    }
+
+    pub fn save_user_lora(&self) -> Result<PathBuf, String> {
+        let path = self
+            .user_lora_path
+            .clone()
+            .ok_or_else(|| "user_lora_path is not configured".to_string())?;
+        let bytes = self
+            .save_gllr_bytes()
+            .ok_or_else(|| "no GLMT2 LoRA adapter mounted to save".to_string())?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create {}: {}", parent.display(), e))?;
+        }
+        let tmp_path = path.with_extension("gllr.tmp");
+        fs::write(&tmp_path, &bytes)
+            .map_err(|e| format!("failed to write {}: {}", tmp_path.display(), e))?;
+        fs::rename(&tmp_path, &path)
+            .map_err(|e| format!("failed to rename {} to {}: {}", tmp_path.display(), path.display(), e))?;
+        Ok(path)
+    }
+
     fn mount_sem_vecs_only_from_tsv(&mut self, path: &Path) {
         let Ok(content) = fs::read_to_string(path) else {
             return;
@@ -907,6 +937,10 @@ impl GoldSemanticAnalyst {
             if self.mount_glmt2_file(&p).is_ok() {
                 mounted += 1;
             }
+        }
+        let local_user_lora = dir.join("user_lora.gllr");
+        if local_user_lora.is_file() {
+            let _ = self.load_gllr_file(&local_user_lora);
         }
         mounted
     }
@@ -2280,6 +2314,14 @@ impl GoldSemanticAnalyst {
             return;
         }
         let boundary = self.resolve_boundary_token(prev_ctx);
+        self.record_episodic_correction(&boundary, rej, acc);
+        if boundary == PUNCT_BOUNDARY_TOK || boundary == EOS_BOUNDARY_TOK || boundary == "<bos>" {
+            for b in [PUNCT_BOUNDARY_TOK, EOS_BOUNDARY_TOK, "<bos>"] {
+                if b != boundary {
+                    self.record_episodic_correction(b, rej, acc);
+                }
+            }
+        }
         let bump = |map: &mut HashMap<(String, String), f64>, ctx_tok: &str, w: &str, delta: f64| {
             let e = map
                 .entry((ctx_tok.to_string(), w.to_string()))
@@ -2309,6 +2351,7 @@ impl GoldSemanticAnalyst {
                 pref_toks.push("<bos>".to_string());
             }
             let acc_toks = self.tokenize_v2(acc);
+            let mut lora_updated = false;
             for entry in &mut self.transformer_v2_models {
                 if entry.weight <= 0.0 {
                     continue;
@@ -2329,9 +2372,13 @@ impl GoldSemanticAnalyst {
                             );
                         }
                         entry.lora_steps += 1;
+                        lora_updated = true;
                     }
                     rolling_ctx.push(tok.clone());
                 }
+            }
+            if lora_updated && self.user_lora_path.is_some() {
+                let _ = self.save_user_lora();
             }
         }
     }
@@ -2992,6 +3039,17 @@ pub fn mount_gold_lm_dir_for_key(key: usize, dir: &Path) -> Result<usize, String
         .map_err(|_| "ENGINE_GOLD_LM lock poisoned".to_string())?;
     let entry = map.entry(key).or_insert_with(GoldSemanticAnalyst::new);
     let n = entry.mount_dir(dir);
+    #[cfg(not(test))]
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let user_lora = PathBuf::from(appdata)
+            .join("Ruhi")
+            .join("data")
+            .join("user_lora.gllr");
+        if user_lora.is_file() {
+            let _ = entry.load_gllr_file(&user_lora);
+        }
+        entry.set_user_lora_path(Some(user_lora));
+    }
     entry.config.follow_runtime_config = true;
     Ok(n)
 }
@@ -3229,6 +3287,19 @@ pub fn record_correction_for_key(
             a.record_correction(prev_ctx, rejected, accepted, next_ctx);
         }
     }
+}
+
+pub fn save_user_lora_for_key(key: usize) -> Result<PathBuf, String> {
+    if key == 0 {
+        return Err("invalid engine key (0)".to_string());
+    }
+    let map = store()
+        .read()
+        .map_err(|_| "ENGINE_GOLD_LM lock poisoned".to_string())?;
+    let a = map
+        .get(&key)
+        .ok_or_else(|| "no GoldSemanticAnalyst mounted for key".to_string())?;
+    a.save_user_lora()
 }
 
 pub fn remove_key(key: usize) {
@@ -4225,5 +4296,51 @@ B\t量子\t晶騙\t-8.0
         let idx = bytes.len() - 4;
         bytes[idx] ^= 0x5A;
         assert!(restored.load_gllr_bytes(&bytes).is_err());
+    }
+
+    #[test]
+    fn record_correction_wires_episodic_memory_and_persists_user_lora_gllr() {
+        let corpus = vec![
+            "請問，嗯，沒問題。".to_string(),
+            "恩，謝謝交流。".to_string(),
+        ];
+        let tok = gtk::bpe_train_ref(&corpus, 8, 1);
+        let tok_pack = gtk::tok_encode_pack_ref(&tok);
+        let model = gt2::tlm2_init_ref(&tok.vocab, 2, 16, 2, 32, 14, 20261210);
+        let qm = gt2::tlm2_quantize_ref(&model);
+        let qm_pack = gt2::qtlm2_encode_pack_ref(&qm);
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "ruhi_gllr_persist_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).expect("create temp dir");
+        fs::write(tmp_dir.join("test.gltk"), &tok_pack).expect("write test.gltk");
+        fs::write(tmp_dir.join("test.glmt2"), &qm_pack).expect("write test.glmt2");
+
+        let user_lora_path = tmp_dir.join("user_lora.gllr");
+        let mut analyst = GoldSemanticAnalyst::new();
+        let mounted = analyst.mount_dir(&tmp_dir);
+        assert!(mounted >= 2, "expected gltk+glmt2 mounted, got {}", mounted);
+        analyst.set_user_lora_path(Some(user_lora_path.clone()));
+
+        analyst.record_correction("請問，", "恩", "嗯", "");
+        assert!(analyst.episodic_correction_count >= 1);
+        assert!(analyst.episodic_delta_for("<punct>", "嗯") > 0.0);
+        assert!(analyst.episodic_delta_for("<punct>", "恩") < 0.0);
+        assert!(user_lora_path.is_file(), "user_lora.gllr should be persisted automatically");
+        let persisted = fs::read(&user_lora_path).expect("read persisted user_lora.gllr");
+        assert!(persisted.starts_with(gcl::GLLR_MAGIC.as_bytes()));
+
+        let expected_a = analyst.transformer_v2_models[0].lora.a_mat.clone();
+        let mut fresh = GoldSemanticAnalyst::new();
+        fresh.mount_dir(&tmp_dir);
+        assert!(fresh.transformer_v2_models[0].lora_steps >= 1);
+        for (a, b) in fresh.transformer_v2_models[0].lora.a_mat.iter().zip(expected_a.iter()) {
+            assert!((a - b).abs() < 1e-6);
+        }
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }
