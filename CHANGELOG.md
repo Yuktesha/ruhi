@@ -1,5 +1,17 @@
 # 如喜（RuhI）通用智慧型輸入法 — 改版說明 (Changelog)
 
+## v0.9.9.12.10 (2026-12-10) — 緊急修復標準大千注音聲調鍵誤觸數字結算（「我」變「窩3」）、通用自動辨識模式暨 GOLD v2.4.0 持續學習核心整合
+
+### 🛠️ 緊急修正：標準大千注音（`standard`）三聲／聲調數字鍵誤拆為字面數字
+- **問題根因**：於 `v0.9.9.12.6` 之 Windows TSF 按鍵前置處理（[`ruhi-tsf/src/service.rs`](ruhi-tsf/src/service.rs)）中，數字插入前置結算邏輯 `digit_consolidate` 未排除標準大千模式，導致輸入 `j` (`ㄨ`) + `i` (`ㄛ`) 後按下三聲鍵 `3` (`ˇ`) 時，TSF 搶先將未決音節以一聲結算為「窩」並清空音節狀態機，使後續 `'3'` 直接以字面輸出而成為「窩3」（二聲 `6`、四聲 `4`、輕聲 `7` 亦受影響）。
+- **修正內容**：於 `digit_consolidate` 完整納入標準大千與通用自動模式大千偵測排除（`!is_std_or_auto_std && !is_auto_probe_std_digit`），並於 `ruhi-tsf` 新增涵蓋 `standard`（混打啟用／關閉）與 `auto` 模式之 [`test_tsf_standard_daqian_ji3_wo_no_digit_split_261210`](ruhi-tsf/src/service.rs) 端對端回歸測試，確保 `j+i+3` 穩定組出「我」且整句多聲調連打零異常。
+
+### ✨ 第十二模式「通用自動辨識」暨跨標點語意／GOLD v2.4.0 持續學習核心整合
+- **通用自動辨識模式（`auto` 徽章「通」）與無切換混打強化**：支援零設定自動辨識許氏雙拼、標準大千注音、日文羅馬字與純英文詞彙，並修補通用模式下先打中文接歐文詞彙（如 `ruhi`）之緩衝保留與大小寫顯示、雙字感嘆詞跨標點／句首語境辨識（`嗯`／`恩`）、以及多音節詞與俗字精修。
+- **GOLD v2.4.0 三層持續學習標準程式庫整合（[`generated_gold_continual_lm.rs`](ruhi-core/src/router/generated_gold_continual_lm.rs)、[`gold_lm.rs`](ruhi-core/src/router/gold_lm.rs)）**：於 `GoldSemanticAnalyst` 接入 L1 即時情節聯想記憶（`EpisodicMemory`）與 L2 附 SHA-256 校驗碼之持久化 LoRA 封裝（`GLLR0001`），維持 `ruhi-tsf` Layer-A COM ABI 佈局零變動。
+
+---
+
 ## v0.9.9.12.6 (2026-12-06) — 第十一種輸入模式「漢語／通用拼音」免切換雙軌混打暨全端整合
 
 ### 🔤 全新第十一種輸入模式：`[拼] 漢語／通用拼音`（免切換雙軌相容）

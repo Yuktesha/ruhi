@@ -12695,4 +12695,54 @@ mod tests {
         assert!(!svc.evaluate_test_key_down_with_mods(0x31, false, false, false, false, false, false));
         assert!(!svc.evaluate_test_key_down_with_mods(0x35, false, false, false, false, false, false));
     }
+
+    #[test]
+    fn test_tsf_standard_daqian_ji3_wo_no_digit_split_261210() {
+        // 回歸保護：標準大千注音（含混打啟用／關閉與通用自動軌）下輸入「我」(j+i+3) 與多音節句，
+        // TSF digit_consolidate 不得搶先結算「窩」並洩漏字面數字 '3'（「窩3」）。
+        let check_ji3 = |kb_mode: &str, mixed_en: bool| {
+            let svc = make_p1_t4_test_svc(kb_mode);
+            {
+                let mut eng = RuhiEngine::new();
+                eng.enable_mixed_english = mixed_en;
+                eng.set_keyboard_mode(kb_mode);
+                eng.transitions.disabled_rules.insert("neural_reranker".to_string());
+                *svc.engine.lock().unwrap() = eng;
+            }
+            for &(vk, ch) in &[(0x4Au32, 'j'), (0x49u32, 'i'), (0x33u32, '3')] {
+                let mut eng = svc.engine.lock().unwrap();
+                let is_std_or_auto_std = matches!(eng.keyboard_mode.as_str(), "standard" | "daikien")
+                    || eng.is_auto_active_standard();
+                let is_auto_probe_std_digit =
+                    ch.is_ascii_digit() && eng.should_auto_switch_to_standard_on_key(ch);
+                let would_digit_consolidate = ch.is_ascii_digit()
+                    && !is_std_or_auto_std
+                    && !is_auto_probe_std_digit;
+                assert!(
+                    !would_digit_consolidate,
+                    "mode={kb_mode} mixed={mixed_en}: 鍵 '{ch}' ({vk:#x}) 不應觸發 digit_consolidate"
+                );
+                let _ = eng.process_key(ch);
+            }
+            let disp = svc.engine.lock().unwrap().get_display_text();
+            assert_eq!(disp, "我", "mode={kb_mode} mixed={mixed_en}: j+i+3 應組出「我」而非「窩3」");
+            assert_ne!(disp, "窩3");
+            assert!(!disp.contains('3'));
+            // 鍵盤「我」完成後，`3` 作為已啟用大千軌的聲調鍵於 has_buffer 狀態仍必須被 OnTestKeyDown 攔截
+            assert!(svc.evaluate_test_key_down_with_mods(0x33, false, false, false, false, false, false));
+
+            // 接著驗證句中與整句聲調（3/6/4/7）連打不被數字分割
+            let mut eng = svc.engine.lock().unwrap();
+            eng.reset_buffer();
+            for ch in "ji3u3ru/ qu/60 cjo6ru8 xk7".chars() {
+                let _ = eng.process_key(ch);
+            }
+            assert_eq!(eng.get_display_text(), "我已經平安回家了");
+        };
+
+        check_ji3("standard", true);
+        check_ji3("standard", false);
+        check_ji3("auto", true);
+        check_ji3("auto", false);
+    }
 }
