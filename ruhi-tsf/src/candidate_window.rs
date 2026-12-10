@@ -694,6 +694,7 @@ pub struct CandidateState {
     pub target_range: (usize, usize),
     pub selection_range: (usize, usize),
     pub is_caps_on: bool,
+    pub is_insert_mode: bool,
     pub font_size: f32,
     pub candidate_font_size: f32,
     pub desk_opacity: u32,
@@ -787,6 +788,7 @@ fn default_candidate_state() -> CandidateState {
         target_range: (0, 0),
         selection_range: (0, 0),
         is_caps_on: false,
+        is_insert_mode: true,
         font_size: 32.0,
         candidate_font_size: 24.0,
         desk_opacity: 95,
@@ -1088,6 +1090,13 @@ impl CandidateWindow {
         self.ensure_bound_to_current_module();
         let _ = write_candidate_state(|state| {
             state.quick_key_mode = mode.to_string();
+        });
+    }
+
+    pub fn set_insert_mode(&mut self, is_insert: bool) {
+        self.ensure_bound_to_current_module();
+        let _ = write_candidate_state(|state| {
+            state.is_insert_mode = is_insert;
         });
     }
 
@@ -1421,11 +1430,23 @@ impl CandidateWindow {
         let ref_x = if state.input_display_mode == "floating_fixed" { state.fixed_x } else { resolved_cx };
         let ref_y = if state.input_display_mode == "floating_fixed" { state.fixed_y } else { resolved_cy };
         let (screen_l, screen_t, screen_r, screen_b) = Self::get_monitor_work_area(ref_x, ref_y);
-        let screen_avail_w = ((screen_r - screen_l) - 24).max(460) as f32;
+        let screen_avail_w = ((screen_r - screen_l) - 16).max(320) as f32;
 
-        let max_line_chars = state.max_composition_chars.clamp(8, 80);
+        // 精確跨平台定位規格：
+        // 1. 跟隨游標時，依游標至螢幕右緣之實際剩餘寬度自動縮短每行字數，避免右緣溢出或整座左推
+        let min_desk_w = (260.0 * dpi_scale).round() as i32;
+        let anchor_x = resolved_cx.clamp(screen_l + 8, (screen_r - min_desk_w - 8).max(screen_l + 8));
+        let right_avail_w = if state.input_display_mode == "floating_fixed" {
+            screen_avail_w
+        } else {
+            ((screen_r - 8 - anchor_x).max(min_desk_w) as f32).min(screen_avail_w)
+        };
+
+        let configured_max_chars = state.max_composition_chars.clamp(4, 80);
+        let comp_avail_px = (right_avail_w - 48.0 * dpi_scale).max(160.0 * dpi_scale) as i32;
+        let fit_chars = ((comp_avail_px as f32) / (font_h * 1.02).max(1.0)).floor().max(4.0) as usize;
+        let max_line_chars = configured_max_chars.min(fit_chars);
         let comp_chars: Vec<char> = state.composition_text.chars().collect();
-        let comp_avail_px = (screen_avail_w - 64.0 * dpi_scale).max(200.0) as i32;
         let (_clusters, num_lines, max_used_px, max_line_px) =
             Self::layout_composition_clusters_bounded(&comp_chars, font_h, max_line_chars, Some(comp_avail_px));
 
@@ -1458,17 +1479,18 @@ impl CandidateWindow {
             0.0
         };
 
-        let max_w_limit = ((max_line_px as f32) + 64.0 * dpi_scale)
+        let min_width_px = (320.0 * dpi_scale).min(right_avail_w);
+        let max_w_limit = ((max_line_px as f32) + 48.0 * dpi_scale)
             .max(cand_w)
             .max(coach_w)
             .max(tuner_w)
-            .max(460.0 * dpi_scale)
+            .max(min_width_px)
             .min(screen_avail_w);
         let width = comp_w
             .max(cand_w)
             .max(coach_w)
             .max(tuner_w)
-            .clamp(440.0 * dpi_scale, max_w_limit) as i32;
+            .clamp(min_width_px, max_w_limit) as i32;
 
         let pad_x = (8.0 * dpi_scale) as i32;
         let quick_bar_reserve = if state.is_shift_down_popup {
@@ -1523,9 +1545,13 @@ impl CandidateWindow {
             let fy = raw_fy.clamp(min_y, max_y);
             (fx, fy)
         } else {
+            // 精確跨平台定位規格：
+            // 1. 可完整顯示於游標下方時：輸入座左上角對齊目標游標下緣 (resolved_cx, resolved_cy)
+            // 2. 下方無法完整顯示時：輸入座左下角對齊目標文字格左上角 (resolved_cy - caret_line_h - height)
             let fx = resolved_cx.clamp(min_x, max_x);
-            let fy = if resolved_cy + height > screen_b - 20 {
-                (resolved_cy - height - 32).clamp(min_y, max_y)
+            let caret_line_h = (28.0 * dpi_scale).round() as i32;
+            let fy = if resolved_cy + height > screen_b - 8 {
+                (resolved_cy - caret_line_h - height).clamp(min_y, max_y)
             } else {
                 resolved_cy.clamp(min_y, max_y)
             };
@@ -2808,32 +2834,32 @@ unsafe fn paint_candidate_window(hwnd: HWND, hdc: HDC) {
     }
     let old_bmp = SelectObject(mem_dc, mem_bmp);
 
-    // 【沙盒雙調色盤精確繼承 (100% Matching Ruhi Sandbox main_window.py)】
+    // 【跨平台統一深曜石＋香檳金調色盤 (Aligned with Linux RuhI Input Desk #D2AE6D)】
     let (bg_main, bg_comp, bg_cand, ink_primary, ink_secondary, ink_muted, accent_commit, accent_blue, accent_num, border_color) = if state.is_dark_theme {
         (
-            COLORREF(0x00221E1E), // #1E1E22 主底色
-            COLORREF(0x00302525), // #252530 組字區底色
-            COLORREF(0x001E1A1A), // #1A1A1E 候選欄底色
-            COLORREF(0x00ECE8E8), // #E8E8EC 主墨色 (候選字與白字)
-            COLORREF(0x00B8B0B0), // #B0B0B8 副墨色 (半/許)
-            COLORREF(0x00787070), // #707078 淡墨色 (狀態文字)
-            COLORREF(0x0099D334), // #34D399 翠玉綠 (組字漢字最美麗的核心代表色！)
-            COLORREF(0x00FAA560), // #60A5FA 選中藍
-            COLORREF(0x00F88C81), // #818CF8 序號紫
-            COLORREF(0x00423A3A), // #3A3A42 邊框
+            COLORREF(0x001A1412), // #12141A 深曜石主底色
+            COLORREF(0x00221A17), // #171A22 組字區底色
+            COLORREF(0x001F1714), // #14171F 候選欄底色
+            COLORREF(0x00DCE6EA), // #EAE6DC 溫潤象牙主墨色 (候選字)
+            COLORREF(0x008FC9E6), // #E6C98F 香檳金副墨色 (如喜 · 通/許)
+            COLORREF(0x0094A0A8), // #A8A094 暖石淡墨色 (狀態列提示)
+            COLORREF(0x00ECF3F6), // #F6F3EC 柔白象牙組字色 (高辨識度大字)
+            COLORREF(0x0029566E), // #6E5629 古銅金選中底色 (配白字高對比)
+            COLORREF(0x006DAED2), // #D2AE6D 品牌金 (候選序號與游標)
+            COLORREF(0x005285A3), // #A38552 典雅金邊框
         )
     } else {
         (
-            COLORREF(0x00F0F5F7), // #F7F5F0 溫潤宣紙底色
-            COLORREF(0x00F5FDFF), // #FFFDF5 組字區底色
-            COLORREF(0x00E5EDF0), // #F0EDE5 候選欄底色
-            COLORREF(0x00211D1C), // #1C1D21 主墨色
-            COLORREF(0x00574D4A), // #4A4D57 副墨色
-            COLORREF(0x009D928E), // #8E929D 淡墨色
-            COLORREF(0x00699605), // #059669 翠玉深綠
-            COLORREF(0x00EB6325), // #2563EB 選中藍
-            COLORREF(0x00F16663), // #6366F1 序號紫
-            COLORREF(0x00CDD7DD), // #DDD7CD 邊框
+            COLORREF(0x00F3F8FA), // #FAF8F3 溫潤宣紙底色
+            COLORREF(0x00F7FBFF), // #FFFBF7 組字區底色
+            COLORREF(0x00EBEFF2), // #F2EFEB 候選欄底色
+            COLORREF(0x0020262A), // #2A2620 暖炭主墨色
+            COLORREF(0x00164F6D), // #6D4F16 深金徽章色
+            COLORREF(0x006A727B), // #7B726A 暖灰淡墨色
+            COLORREF(0x00181B1D), // #1D1B18 深墨組字色
+            COLORREF(0x002A769E), // #9E762A 典雅金選中底色 (配白字高對比)
+            COLORREF(0x00266B94), // #946B26 沉穩金序號與游標
+            COLORREF(0x003E86B0), // #B0863E 暖金邊框
         )
     };
 
@@ -3147,7 +3173,7 @@ unsafe fn paint_candidate_window(hwnd: HWND, hdc: HDC) {
 
         let cur = state.cursor_pos.min(comp_chars.len());
         let sel_bg_brush = cached_gdi_brush(accent_blue);
-        let cursor_brush = cached_gdi_brush(accent_commit);
+        let cursor_brush = cached_gdi_brush(accent_num);
 
         let base_left_x = comp_rect.left + (12.0 * state.dpi_scale) as i32;
         let base_top_y = comp_rect.top + (6.0 * state.dpi_scale) as i32;
@@ -3166,19 +3192,30 @@ unsafe fn paint_candidate_window(hwnd: HWND, hdc: HDC) {
             last_line_top = line_top;
             last_line_bottom = line_bottom;
 
-            // 繪製游標垂直線
-            if cur >= i && cur < cluster_end {
+            // 繪製游標：插入模式畫零寬度細金色豎線；覆蓋模式將於字元繪製後於目標字下方畫加粗橫底線
+            let is_caret_here = cur >= i && cur < cluster_end;
+            if is_caret_here && state.is_insert_mode {
                 let caret_r = RECT {
-                    left: pen_x,
+                    left: pen_x - 1,
                     top: line_top + (2.0 * state.dpi_scale) as i32,
-                    right: pen_x + (2.0 * state.dpi_scale).max(2.0) as i32,
+                    right: pen_x + (2.5 * state.dpi_scale).max(2.0).round() as i32 - 1,
                     bottom: line_bottom - (2.0 * state.dpi_scale) as i32,
                 };
                 FillRect(mem_dc, &caret_r, cursor_brush);
-                pen_x += (3.0 * state.dpi_scale) as i32;
             }
 
             if comp_chars[i] == '\n' {
+                if is_caret_here && !state.is_insert_mode {
+                    let ovr_w = (font_h * 0.55).max(12.0 * state.dpi_scale).round() as i32;
+                    let ovr_h = (4.5 * state.dpi_scale).max(4.0).round() as i32;
+                    let ovr_r = RECT {
+                        left: pen_x,
+                        top: line_bottom - ovr_h - (2.0 * state.dpi_scale) as i32,
+                        right: pen_x + ovr_w,
+                        bottom: line_bottom - (2.0 * state.dpi_scale) as i32,
+                    };
+                    FillRect(mem_dc, &ovr_r, cursor_brush);
+                }
                 pen_x = base_left_x;
                 last_line_top = line_top + line_step_h;
                 last_line_bottom = last_line_top + line_step_h;
@@ -3215,7 +3252,7 @@ unsafe fn paint_candidate_window(hwnd: HWND, hdc: HDC) {
                 FillRect(mem_dc, &hl_r, sel_bg_brush);
                 SetTextColor(mem_dc, COLORREF(0x00FFFFFF));
             } else {
-                SetTextColor(mem_dc, accent_commit); // 碧玉翠綠色
+                SetTextColor(mem_dc, accent_commit);
             }
 
             let mut r_ch = RECT { left: pen_x, top: line_top, right: pen_x + sz_ch.cx + 4, bottom: line_bottom };
@@ -3223,17 +3260,42 @@ unsafe fn paint_candidate_window(hwnd: HWND, hdc: HDC) {
             c_w.push(0);
             DrawTextW(mem_dc, &mut c_w, &mut r_ch, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
+            // 覆蓋模式游標：於目前字元下方繪製醒目加粗金色橫底線
+            if is_caret_here && !state.is_insert_mode {
+                let ovr_h = (4.5 * state.dpi_scale).max(4.0).round() as i32;
+                let ovr_w = sz_ch.cx.max((12.0 * state.dpi_scale) as i32);
+                let ovr_r = RECT {
+                    left: pen_x,
+                    top: line_bottom - ovr_h - (2.0 * state.dpi_scale) as i32,
+                    right: pen_x + ovr_w,
+                    bottom: line_bottom - (2.0 * state.dpi_scale) as i32,
+                };
+                FillRect(mem_dc, &ovr_r, cursor_brush);
+            }
+
             pen_x += sz_ch.cx;
         }
         // 若游標在句尾
         if cur == comp_chars.len() {
-            let caret_r = RECT {
-                left: pen_x,
-                top: last_line_top + (2.0 * state.dpi_scale) as i32,
-                right: pen_x + (2.0 * state.dpi_scale).max(2.0) as i32,
-                bottom: last_line_bottom - (2.0 * state.dpi_scale) as i32,
-            };
-            FillRect(mem_dc, &caret_r, cursor_brush);
+            if state.is_insert_mode {
+                let caret_r = RECT {
+                    left: pen_x,
+                    top: last_line_top + (2.0 * state.dpi_scale) as i32,
+                    right: pen_x + (2.5 * state.dpi_scale).max(2.0).round() as i32,
+                    bottom: last_line_bottom - (2.0 * state.dpi_scale) as i32,
+                };
+                FillRect(mem_dc, &caret_r, cursor_brush);
+            } else {
+                let ovr_w = (font_h * 0.55).max(12.0 * state.dpi_scale).round() as i32;
+                let ovr_h = (4.5 * state.dpi_scale).max(4.0).round() as i32;
+                let ovr_r = RECT {
+                    left: pen_x,
+                    top: last_line_bottom - ovr_h - (2.0 * state.dpi_scale) as i32,
+                    right: pen_x + ovr_w,
+                    bottom: last_line_bottom - (2.0 * state.dpi_scale) as i32,
+                };
+                FillRect(mem_dc, &ovr_r, cursor_brush);
+            }
         }
 
         SelectObject(mem_dc, old_f);
@@ -3672,6 +3734,48 @@ unsafe fn paint_candidate_window(hwnd: HWND, hdc: HDC) {
             bottom: status_rect.bottom,
         };
         DrawTextW(mem_dc, &mut mode_text, &mut mode_rect, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+
+        // 插入／覆蓋狀態膠囊標籤（位於模式標記左側，與 Linux 版同步）
+        let ins_pill_label = match eff_ui_lang {
+            "en-US" => if state.is_insert_mode { "INS" } else { "OVR" },
+            "ja-JP" => if state.is_insert_mode { "挿入" } else { "上書" },
+            "ko-KR" => if state.is_insert_mode { "삽입" } else { "덮어" },
+            _ => if state.is_insert_mode { "插入" } else { "覆蓋" },
+        };
+        let ins_wide_no_null: Vec<u16> = ins_pill_label.encode_utf16().collect();
+        let mut sz_ins = SIZE::default();
+        let _ = GetTextExtentPoint32W(mem_dc, &ins_wide_no_null, &mut sz_ins);
+        let ins_pad_x = (8.0 * state.dpi_scale).round() as i32;
+        let ins_right = mode_hit_rect.left - (6.0 * state.dpi_scale) as i32;
+        let ins_left = ins_right - sz_ins.cx - ins_pad_x * 2;
+        if ins_left > status_rect.left + (90.0 * state.dpi_scale) as i32 {
+            let ins_rect = RECT {
+                left: ins_left,
+                top: status_rect.top + (2.0 * state.dpi_scale) as i32,
+                right: ins_right,
+                bottom: status_rect.bottom - (2.0 * state.dpi_scale) as i32,
+            };
+            let (pill_bg, pill_border, pill_fg) = if state.is_insert_mode {
+                if state.is_dark_theme {
+                    (COLORREF(0x0024201B), COLORREF(0x004A6E82), ink_muted)
+                } else {
+                    (COLORREF(0x00E8EEF2), border_color, ink_muted)
+                }
+            } else if state.is_dark_theme {
+                // 覆蓋模式：暖橘警示膠囊（高辨識度）
+                (COLORREF(0x00264270), COLORREF(0x004282EB), COLORREF(0x00AED3FF))
+            } else {
+                (COLORREF(0x00C8DDF7), COLORREF(0x002060C8), COLORREF(0x0000338A))
+            };
+            let pill_bg_brush = cached_gdi_brush(pill_bg);
+            let pill_border_brush = cached_gdi_brush(pill_border);
+            FillRect(mem_dc, &ins_rect, pill_bg_brush);
+            FrameRect(mem_dc, &ins_rect, pill_border_brush);
+            SetTextColor(mem_dc, pill_fg);
+            let mut ins_text: Vec<u16> = ins_pill_label.encode_utf16().chain(Some(0)).collect();
+            let mut ins_r = ins_rect;
+            DrawTextW(mem_dc, &mut ins_text, &mut ins_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
 
         SelectObject(mem_dc, old_f3);
     }
@@ -5265,6 +5369,7 @@ mod tests {
             target_range: (0, 0),
             selection_range: (0, 0),
             is_caps_on: false,
+            is_insert_mode: true,
             font_size: 32.0,
             candidate_font_size: 24.0,
             desk_opacity: 95,

@@ -1251,6 +1251,266 @@ impl RuhiEngine {
         self.cursor_pos = target;
     }
 
+    /// 計算輸入座顯示文字之詞界位置清單（整合 Viterbi 分詞段與歐文／韓文／標點／空白邊界）
+    pub fn compute_word_boundaries(&self) -> Vec<usize> {
+        use std::collections::BTreeSet;
+        let text = self.get_display_text();
+        let chars: Vec<char> = text.chars().collect();
+        let total = chars.len();
+        if total == 0 {
+            return vec![0];
+        }
+        let mut bset = BTreeSet::new();
+        bset.insert(0);
+        bset.insert(total);
+
+        let mut covered = vec![false; total];
+        if !self.is_latin_mode && !self.segments.is_empty() {
+            for seg in &self.segments {
+                if seg.start_idx < total && seg.end_idx <= total && seg.start_idx < seg.end_idx {
+                    bset.insert(seg.start_idx);
+                    bset.insert(seg.end_idx);
+                    for i in seg.start_idx..seg.end_idx {
+                        covered[i] = true;
+                    }
+                }
+            }
+        }
+
+        #[derive(PartialEq, Eq, Clone, Copy)]
+        enum CharKind {
+            AsciiWord,
+            HangulWord,
+            Whitespace,
+            Punct,
+            CjkSingle,
+            Other,
+        }
+
+        let classify = |ch: char| -> CharKind {
+            if ch.is_ascii_alphanumeric()
+                || ch == '_'
+                || ch == '\''
+                || ('\u{0300}'..='\u{036F}').contains(&ch)
+                || crate::western::WesternEngine::strip_char_diacritic(ch).is_ascii_alphabetic()
+            {
+                CharKind::AsciiWord
+            } else if ('\u{AC00}'..='\u{D7A3}').contains(&ch) || ('\u{3131}'..='\u{318E}').contains(&ch) {
+                CharKind::HangulWord
+            } else if ch.is_whitespace() {
+                CharKind::Whitespace
+            } else if ch.is_ascii_punctuation() || Self::is_clause_punctuation(ch) {
+                CharKind::Punct
+            } else if ('\u{4e00}'..='\u{9fa5}').contains(&ch) || ('\u{3400}'..='\u{4dbf}').contains(&ch) {
+                CharKind::CjkSingle
+            } else {
+                CharKind::Other
+            }
+        };
+
+        for i in 0..total {
+            if !covered[i] && classify(chars[i]) == CharKind::CjkSingle {
+                bset.insert(i);
+                bset.insert(i + 1);
+            }
+            if i > 0 && !covered[i] && !covered[i - 1] && classify(chars[i]) != classify(chars[i - 1]) {
+                bset.insert(i);
+            }
+        }
+        bset.into_iter().collect()
+    }
+
+    fn find_prev_word_pos(&self) -> usize {
+        let text = self.get_display_text();
+        let chars: Vec<char> = text.chars().collect();
+        let mut pos = self.cursor_pos.min(chars.len());
+        while pos > 0 && chars[pos - 1].is_whitespace() {
+            pos -= 1;
+        }
+        let boundaries = self.compute_word_boundaries();
+        boundaries.iter().rev().copied().find(|&b| b < pos).unwrap_or(0)
+    }
+
+    fn find_next_word_pos(&self) -> usize {
+        let text = self.get_display_text();
+        let chars: Vec<char> = text.chars().collect();
+        let total = chars.len();
+        let mut pos = self.cursor_pos.min(total);
+        if pos < total && chars[pos].is_whitespace() {
+            while pos < total && chars[pos].is_whitespace() {
+                pos += 1;
+            }
+            return pos;
+        }
+        let boundaries = self.compute_word_boundaries();
+        let mut next_b = boundaries.iter().copied().find(|&b| b > pos).unwrap_or(total);
+        while next_b < total && chars[next_b].is_whitespace() {
+            next_b += 1;
+        }
+        next_b
+    }
+
+    /// `Ctrl + Left`：依詞界往左移動游標
+    pub fn move_cursor_prev_word(&mut self) {
+        if self.fsm.has_pending() && !self.is_latin_mode {
+            self.fsm.commit_current('1');
+            self.update_sentence_composition();
+        }
+        self.selection_anchor = None;
+        self.cursor_pos = self.find_prev_word_pos();
+        self.candidate_target_range = None;
+        self.update_active_candidates();
+    }
+
+    /// `Ctrl + Right`：依詞界往右移動游標
+    pub fn move_cursor_next_word(&mut self) {
+        if self.fsm.has_pending() && !self.is_latin_mode {
+            self.fsm.commit_current('1');
+            self.update_sentence_composition();
+        }
+        self.selection_anchor = None;
+        self.cursor_pos = self.find_next_word_pos();
+        self.candidate_target_range = None;
+        self.update_active_candidates();
+    }
+
+    /// `Ctrl + Shift + Left`：依詞界往左延伸選取範圍
+    pub fn select_cursor_prev_word(&mut self) {
+        if self.fsm.has_pending() && !self.is_latin_mode {
+            self.fsm.commit_current('1');
+            self.update_sentence_composition();
+        }
+        if self.selection_anchor.is_none() {
+            self.selection_anchor = Some(self.cursor_pos);
+        }
+        self.cursor_pos = self.find_prev_word_pos();
+    }
+
+    /// `Ctrl + Shift + Right`：依詞界往右延伸選取範圍
+    pub fn select_cursor_next_word(&mut self) {
+        if self.fsm.has_pending() && !self.is_latin_mode {
+            self.fsm.commit_current('1');
+            self.update_sentence_composition();
+        }
+        if self.selection_anchor.is_none() {
+            self.selection_anchor = Some(self.cursor_pos);
+        }
+        self.cursor_pos = self.find_next_word_pos();
+    }
+
+    /// `Ctrl + A`：全選目前輸入座緩衝區內容
+    pub fn select_all_buffer(&mut self) {
+        if self.fsm.has_pending() && !self.is_latin_mode {
+            self.fsm.commit_current('1');
+            self.update_sentence_composition();
+        }
+        let total = self.get_display_text().chars().count();
+        if total > 0 {
+            self.selection_anchor = Some(0);
+            self.cursor_pos = total;
+        }
+    }
+
+    /// 刪除指定字元區間 `[start..end)`（供 `Delete` / `Ctrl+Delete` 與選區刪除共用）
+    pub fn delete_char_range(&mut self, start: usize, end: usize) -> EngineResponse {
+        if self.fsm.has_pending() && !self.is_latin_mode {
+            self.fsm.commit_current('1');
+            self.update_sentence_composition();
+        }
+        if self.is_latin_mode || self.is_english_keyboard_mode() {
+            let chars: Vec<char> = self.raw_ascii_buffer.chars().collect();
+            let total = chars.len();
+            let s = start.min(total);
+            let e = end.min(total);
+            if e <= s {
+                return self.build_response("none", "");
+            }
+            let updated: String = chars[..s].iter().chain(chars[e..].iter()).collect();
+            self.selection_anchor = None;
+            if updated.is_empty() {
+                self.reset_buffer();
+            } else {
+                self.raw_ascii_buffer = updated.clone();
+                self.composed_sentence = updated.clone();
+                self.sentence_chars = updated.chars().map(|c| c.to_string()).collect();
+                self.cursor_pos = s;
+                self.current_candidates = vec![updated];
+            }
+            return self.build_response("delete", "");
+        }
+
+        let total = self.fsm.syllables.len();
+        if total == 0 || total != self.sentence_chars.len() {
+            return self.build_response("none", "");
+        }
+        let s = start.min(total);
+        let e = end.min(total);
+        if e <= s {
+            return self.build_response("none", "");
+        }
+        let removed_len = e - s;
+        self.fsm.syllables.drain(s..e);
+
+        let mut new_pinned = std::collections::HashMap::new();
+        for (&k, v) in &self.user_pinned {
+            if k < s {
+                new_pinned.insert(k, v.clone());
+            } else if k >= e {
+                new_pinned.insert(k - removed_len, v.clone());
+            }
+        }
+        self.user_pinned = new_pinned;
+
+        let mut new_cuts = std::collections::HashSet::new();
+        for &c in &self.manual_cuts {
+            if c <= s {
+                new_cuts.insert(c);
+            } else if c >= e {
+                new_cuts.insert(c - removed_len);
+            }
+        }
+        self.manual_cuts = new_cuts;
+
+        self.selection_anchor = None;
+        self.cursor_pos = s;
+        if self.fsm.syllables.is_empty() {
+            self.reset_buffer();
+        } else {
+            self.update_sentence_composition();
+        }
+        self.build_response("delete", "")
+    }
+
+    /// `Delete`：有選取範圍時刪除選區，否則刪除游標右側一字
+    pub fn delete_forward_char(&mut self) -> EngineResponse {
+        if let Some((s, e)) = self.get_selection_range() {
+            if e > s {
+                return self.delete_char_range(s, e);
+            }
+        }
+        let cur = self.cursor_pos;
+        let total = self.get_display_text().chars().count();
+        if cur >= total {
+            return self.build_response("none", "");
+        }
+        self.delete_char_range(cur, cur + 1)
+    }
+
+    /// `Ctrl + Delete`：有選取範圍時刪除選區，否則依詞界向後刪除一詞
+    pub fn delete_forward_word(&mut self) -> EngineResponse {
+        if let Some((s, e)) = self.get_selection_range() {
+            if e > s {
+                return self.delete_char_range(s, e);
+            }
+        }
+        let cur = self.cursor_pos;
+        let next_pos = self.find_next_word_pos();
+        if next_pos <= cur {
+            return self.build_response("none", "");
+        }
+        self.delete_char_range(cur, next_pos)
+    }
+
     /// `Shift + Enter`：於輸入座游標位置插入換行字元 `'\n'`（支援多行輸入座段落內換行）
     pub fn insert_newline_in_composition(&mut self) -> EngineResponse {
         if self.fsm.has_pending() && !self.is_latin_mode {
@@ -6787,6 +7047,33 @@ impl RuhiEngine {
             self.select_cursor_next_punct();
             return self.build_response("select_range", "");
         }
+        // 0D-4. Ctrl + 左/右方向鍵：於前後詞界之間移動（含 Ctrl + Shift + 左/右 按詞標記、Ctrl+A 全選、Delete / Ctrl+Delete）
+        if matches!(key_str, "Ctrl+Left" | "Ctrl+left" | "ctrl+left") {
+            self.move_cursor_prev_word();
+            return self.build_response("move_cursor", "");
+        }
+        if matches!(key_str, "Ctrl+Right" | "Ctrl+right" | "ctrl+right") {
+            self.move_cursor_next_word();
+            return self.build_response("move_cursor", "");
+        }
+        if matches!(key_str, "Ctrl+Shift+Left" | "Ctrl+Shift+left" | "ctrl+shift+left") {
+            self.select_cursor_prev_word();
+            return self.build_response("select_range", "");
+        }
+        if matches!(key_str, "Ctrl+Shift+Right" | "Ctrl+Shift+right" | "ctrl+shift+right") {
+            self.select_cursor_next_word();
+            return self.build_response("select_range", "");
+        }
+        if matches!(key_str, "Ctrl+a" | "Ctrl+A" | "ctrl+a") {
+            self.select_all_buffer();
+            return self.build_response("select_range", "");
+        }
+        if matches!(key_str, "Ctrl+Delete" | "Ctrl+delete" | "ctrl+delete") {
+            return self.delete_forward_word();
+        }
+        if matches!(key_str, "Delete" | "delete") {
+            return self.delete_forward_char();
+        }
 
         // 0E. 跨輸入法通用 Ctrl+符號組合鍵（如 Ctrl+` / Ctrl+Shift+` / Ctrl+~ 輸出全形波浪號「～」、Ctrl+. 輸出刪節號「……」等；歐文模式下絕不攔截）
         if (key_str.starts_with("Ctrl+") || key_str.starts_with("ctrl+"))
@@ -7092,6 +7379,11 @@ impl RuhiEngine {
             return self.build_response("reset", "");
         }
         if key_str == "BackSpace" || key_str == "backspace" || key_str == "\x08" {
+            if let Some((s, e)) = self.get_selection_range() {
+                if e > s {
+                    return self.delete_char_range(s, e);
+                }
+            }
             if self.inline_longkan_active
                 || self.is_english_keyboard_mode()
                 || matches!(self.mode, EngineMode::QuickNum | EngineMode::TemplateSelect | EngineMode::LexiconSwitch)
@@ -29331,5 +29623,50 @@ mod tests {
             "archaic 軜 must never appear in {:?}!",
             out
         );
+    }
+
+    #[test]
+    fn test_cross_platform_word_navigation_and_delete_std_and_hsu_261210() {
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("data");
+        if !data_dir.join("lexicon_core.tsv").exists() {
+            return;
+        }
+        // 1. 標準大千模式：輸入「如喜輸入法」並驗證 Ctrl+Left / Ctrl+Right / Ctrl+Shift+Left / Ctrl+Delete
+        let mut eng_std = RuhiEngine::new_with_data_dir(data_dir.to_str().unwrap());
+        eng_std.set_keyboard_mode("standard");
+        for k in ["b", "j", "6", "v", "u", "3", "g", "j", " ", "b", "j", "4", "z", "8", "3"] {
+            eng_std.process_key_str(k);
+        }
+        let orig = eng_std.get_display_text();
+        let orig_len = orig.chars().count();
+        assert_eq!(orig_len, 5, "standard composed should be 5 chars, got {:?}", orig);
+        eng_std.process_key_str("Ctrl+Left");
+        assert!(eng_std.cursor_pos < orig_len, "Ctrl+Left should jump left of end");
+        let after_prev = eng_std.cursor_pos;
+        eng_std.process_key_str("Ctrl+Right");
+        assert_eq!(eng_std.cursor_pos, orig_len, "Ctrl+Right should return to end");
+        eng_std.process_key_str("Ctrl+Shift+Left");
+        assert_eq!(eng_std.get_selection_range(), Some((after_prev, orig_len)));
+        eng_std.process_key_str("Home");
+        eng_std.process_key_str("Ctrl+Delete");
+        assert!(
+            eng_std.get_display_text().chars().count() < orig_len,
+            "Ctrl+Delete at Home should delete first word"
+        );
+
+        // 2. 許氏雙拼模式：輸入「如喜」並驗證 Ctrl+A / Delete 與龍龕 Tab 融合前選取
+        let mut eng_hsu = RuhiEngine::new_with_data_dir(data_dir.to_str().unwrap());
+        eng_hsu.set_keyboard_mode("hsu");
+        for k in ["r", "u", "d", "x", "i", "f"] {
+            eng_hsu.process_key_str(k);
+        }
+        let hsu_len = eng_hsu.get_display_text().chars().count();
+        assert!(hsu_len >= 2, "hsu composed should have >=2 chars");
+        eng_hsu.process_key_str("Ctrl+A");
+        assert_eq!(eng_hsu.get_selection_range(), Some((0, hsu_len)));
+        eng_hsu.process_key_str("Delete");
+        assert!(eng_hsu.get_display_text().is_empty(), "Ctrl+A + Delete should clear buffer");
     }
 }

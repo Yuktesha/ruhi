@@ -292,6 +292,9 @@ std::string RuhiFcitx5Engine::mapKeyToRuhiString(const fcitx::Key &key,
         if (sym == FcitxKey_BackSpace && !hasShift) {
             return "Ctrl+BackSpace";
         }
+        if (sym == FcitxKey_Delete && !hasShift) {
+            return "Ctrl+Delete";
+        }
         if ((sym == FcitxKey_Return || sym == FcitxKey_KP_Enter) && !hasShift) {
             return "Ctrl+Return";
         }
@@ -300,6 +303,15 @@ std::string RuhiFcitx5Engine::mapKeyToRuhiString(const fcitx::Key &key,
         }
         if (sym == FcitxKey_Down) {
             return hasShift ? "Ctrl+Shift+Down" : "Ctrl+Down";
+        }
+        if (sym == FcitxKey_Left) {
+            return hasShift ? "Ctrl+Shift+Left" : "Ctrl+Left";
+        }
+        if (sym == FcitxKey_Right) {
+            return hasShift ? "Ctrl+Shift+Right" : "Ctrl+Right";
+        }
+        if ((sym == FcitxKey_a || sym == FcitxKey_A) && !hasShift) {
+            return "Ctrl+A";
         }
         return {};
     }

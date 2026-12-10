@@ -1,0 +1,1473 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""RuhI (如喜) IBus Input Method Engine for Linux (GNOME Wayland / X11).
+
+Bridges IBus directly to RuhI's pure-Rust `libruhi_session.so` C-ABI and
+renders RuhI's signature three-layer Floating Input Desk (如喜三層懸浮輸入座):
+  Row 1 (Top):    Composition Zone (大字組字區)
+  Row 2 (Middle): Candidate Bar    (候選選字列)
+  Row 3 (Bottom): Status Bar       (極簡底部狀態列，可拖曳移動)
+Plus a 1.2s floating mini capsule toast when toggling modes with an empty buffer.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import logging
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+# Use XWayland override-redirect popup so the floating Input Desk never steals
+# keyboard focus and can be positioned precisely on GNOME Wayland & X11.
+if "--test" not in sys.argv and "--no-gui" not in sys.argv:
+    os.environ.setdefault("DISPLAY", ":0")
+    os.environ["GDK_BACKEND"] = "x11"
+
+import gi
+
+gi.require_version("IBus", "1.0")
+from gi.repository import GLib, GObject, IBus  # noqa: E402
+
+GTK_AVAILABLE = False
+try:
+    if "--test" not in sys.argv and "--no-gui" not in sys.argv:
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("Gdk", "3.0")
+        from gi.repository import Gdk, Gtk, Pango  # noqa: E402
+
+        ok, _ = Gtk.init_check([])
+        GTK_AVAILABLE = bool(ok)
+except Exception:
+    GTK_AVAILABLE = False
+
+LOG_PATH = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "ruhi-ibus.log"
+LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+logging.basicConfig(
+    filename=str(LOG_PATH),
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+)
+log = logging.getLogger("ibus-ruhi")
+
+
+def _resolve_lib_path() -> str:
+    candidates = [
+        os.environ.get("RUHI_SESSION_LIB", ""),
+        str(Path.home() / ".local" / "lib" / "libruhi_session.so"),
+        "/usr/local/lib/libruhi_session.so",
+        "/usr/lib/libruhi_session.so",
+        "/home/yuktesha/ATGprjs/ruhi/ruhi-session/target/release/libruhi_session.so",
+    ]
+    for p in candidates:
+        if p and Path(p).is_file():
+            return p
+    return "libruhi_session.so"
+
+
+def _resolve_data_dir() -> str:
+    env_dir = os.environ.get("RUHI_DATA_DIR", "").strip()
+    if env_dir and (Path(env_dir) / "lexicon_core.tsv").is_file():
+        return env_dir
+
+    xdg_data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+    candidates = [
+        xdg_data / "ruhi" / "data",
+        Path("/usr/share/ruhi/data"),
+        Path("/home/yuktesha/ATGprjs/ruhi/ruhi_lexicon/data"),
+    ]
+    for d in candidates:
+        if (d / "lexicon_core.tsv").is_file():
+            return str(d)
+    return str(candidates[0])
+
+
+def _resolve_user_data_dir() -> str:
+    xdg_data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+    user_dir = xdg_data / "ruhi"
+    user_dir.mkdir(parents=True, exist_ok=True)
+    return str(user_dir)
+
+
+def _load_user_config_dict(data_dir: str, user_data_dir: str) -> dict[str, Any]:
+    cfg: dict[str, Any] = {}
+    xdg_cfg = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    cfg_path = xdg_cfg / "ruhi" / "config.json"
+    if cfg_path.is_file():
+        try:
+            loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                cfg = loaded
+        except Exception as exc:
+            log.warning("Failed to parse %s: %s", cfg_path, exc)
+
+    if not cfg.get("user_data_dir"):
+        cfg["user_data_dir"] = user_data_dir
+
+    if not cfg.get("initial_keyboard_mode"):
+        km = cfg.get("keyboard_mode")
+        if isinstance(km, str) and km.strip():
+            cfg["initial_keyboard_mode"] = km.strip()
+
+    if not cfg.get("enabled_keyboard_modes"):
+        cfg["enabled_keyboard_modes"] = ["auto", "english", "hsu"]
+
+    if "mount_extensions" not in cfg:
+        cfg["mount_extensions"] = True
+
+    reranker_bin = Path.home() / ".local" / "bin" / "ruhi_reranker"
+    model_bin = Path(data_dir) / "rlnm_zh_tw.bin"
+    if not cfg.get("neural_reranker_exe_path") and reranker_bin.is_file():
+        cfg["neural_reranker_exe_path"] = str(reranker_bin)
+    if not cfg.get("neural_reranker_model_path") and model_bin.is_file():
+        cfg["neural_reranker_model_path"] = str(model_bin)
+    if "enable_neural_reranker" not in cfg:
+        cfg["enable_neural_reranker"] = reranker_bin.is_file() and model_bin.is_file()
+
+    return cfg
+
+
+def _detect_dark_theme(theme_pref: str) -> bool:
+    pref = (theme_pref or "system").strip().lower()
+    if pref == "dark":
+        return True
+    if pref == "light":
+        return False
+    try:
+        out = subprocess.check_output(
+            ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"],
+            stderr=subprocess.DEVNULL,
+            timeout=1.0,
+        ).decode("utf-8", errors="ignore").lower()
+        return "dark" in out
+    except Exception:
+        return True
+
+
+class RuhiSessionBridge:
+    """Thin ctypes wrapper around `libruhi_session.so`."""
+
+    def __init__(self) -> None:
+        lib_path = _resolve_lib_path()
+        log.info("Loading libruhi_session from %s", lib_path)
+        self.lib = ctypes.CDLL(lib_path)
+
+        self.lib.ruhi_session_create.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+        self.lib.ruhi_session_create.restype = ctypes.c_void_p
+
+        self.lib.ruhi_session_destroy.argtypes = [ctypes.c_void_p]
+        self.lib.ruhi_session_destroy.restype = None
+
+        self.lib.ruhi_session_process_key_str.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        self.lib.ruhi_session_process_key_str.restype = ctypes.c_void_p
+
+        self.lib.ruhi_session_toggle_mode.argtypes = [ctypes.c_void_p]
+        self.lib.ruhi_session_toggle_mode.restype = ctypes.c_void_p
+
+        self.lib.ruhi_session_cycle_mode.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+        self.lib.ruhi_session_cycle_mode.restype = ctypes.c_void_p
+
+        self.lib.ruhi_session_toggle_fullwidth.argtypes = [ctypes.c_void_p]
+        self.lib.ruhi_session_toggle_fullwidth.restype = ctypes.c_void_p
+
+        self.lib.ruhi_session_select_candidate.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+        self.lib.ruhi_session_select_candidate.restype = ctypes.c_void_p
+
+        self.lib.ruhi_session_commit_all.argtypes = [ctypes.c_void_p]
+        self.lib.ruhi_session_commit_all.restype = ctypes.c_void_p
+
+        self.lib.ruhi_session_reset.argtypes = [ctypes.c_void_p]
+        self.lib.ruhi_session_reset.restype = ctypes.c_void_p
+
+        self.lib.ruhi_session_get_state.argtypes = [ctypes.c_void_p]
+        self.lib.ruhi_session_get_state.restype = ctypes.c_void_p
+
+        self.lib.ruhi_session_free_string.argtypes = [ctypes.c_void_p]
+        self.lib.ruhi_session_free_string.restype = None
+
+        self.data_dir = _resolve_data_dir()
+        self.user_data_dir = _resolve_user_data_dir()
+        self.config_dict = _load_user_config_dict(self.data_dir, self.user_data_dir)
+        self.config_json = json.dumps(self.config_dict, ensure_ascii=False)
+
+        log.info(
+            "Initializing RuhI session (data_dir=%s, user_data_dir=%s, display_mode=%s)",
+            self.data_dir,
+            self.user_data_dir,
+            self.config_dict.get("input_display_mode", "smart_auto"),
+        )
+        self.handle = self.lib.ruhi_session_create(
+            self.data_dir.encode("utf-8"),
+            self.config_json.encode("utf-8"),
+        )
+        if not self.handle:
+            raise RuntimeError(f"ruhi_session_create failed for data_dir={self.data_dir}")
+
+    def _take_json(self, ptr: Optional[int]) -> Optional[dict[str, Any]]:
+        if not ptr:
+            return None
+        try:
+            raw = ctypes.cast(ptr, ctypes.c_char_p).value
+            if not raw:
+                return None
+            parsed = json.loads(raw.decode("utf-8"))
+            return parsed if isinstance(parsed, dict) else None
+        except Exception as exc:
+            log.warning("Failed to decode snapshot JSON: %s", exc)
+            return None
+        finally:
+            self.lib.ruhi_session_free_string(ptr)
+
+    def get_state(self) -> Optional[dict[str, Any]]:
+        return self._take_json(self.lib.ruhi_session_get_state(self.handle))
+
+    def process_key(self, key_str: str) -> Optional[dict[str, Any]]:
+        return self._take_json(
+            self.lib.ruhi_session_process_key_str(self.handle, key_str.encode("utf-8"))
+        )
+
+    def toggle_mode(self) -> Optional[dict[str, Any]]:
+        return self._take_json(self.lib.ruhi_session_toggle_mode(self.handle))
+
+    def cycle_mode(self, forward: bool) -> Optional[dict[str, Any]]:
+        return self._take_json(self.lib.ruhi_session_cycle_mode(self.handle, 1 if forward else 0))
+
+    def toggle_fullwidth(self) -> Optional[dict[str, Any]]:
+        return self._take_json(self.lib.ruhi_session_toggle_fullwidth(self.handle))
+
+    def select_candidate(self, index: int) -> Optional[dict[str, Any]]:
+        return self._take_json(self.lib.ruhi_session_select_candidate(self.handle, int(index)))
+
+    def commit_all(self) -> Optional[dict[str, Any]]:
+        return self._take_json(self.lib.ruhi_session_commit_all(self.handle))
+
+    def reset(self) -> Optional[dict[str, Any]]:
+        return self._take_json(self.lib.ruhi_session_reset(self.handle))
+
+    def close(self) -> None:
+        if self.handle:
+            log.info("Destroying RuhI session and flushing user caches")
+            self.lib.ruhi_session_destroy(self.handle)
+            self.handle = None
+
+
+class RuhiInputDeskWindow:
+    """Three-layer translucent Floating Input Desk (如喜三層懸浮輸入座) matching Windows order:
+    Row 1 (Top):    Composition Zone (大字組字區)
+    Row 2 (Middle): Candidate Bar    (候選選字列)
+    Row 3 (Bottom): Status Bar       (極簡底部狀態列，拖曳可移動)
+    """
+
+    def __init__(self, cfg: dict[str, Any]) -> None:
+        self.cfg = cfg
+        self.display_mode = str(cfg.get("input_display_mode", "smart_auto")).strip().lower()
+        self.font_size = max(18, min(88, int(cfg.get("font_size", 50))))
+        self.cand_font_size = max(14, min(64, int(cfg.get("candidate_font_size", 30))))
+        self.desk_opacity = max(35, min(100, int(cfg.get("desk_opacity", 80))))
+        self.max_comp_chars = max(10, min(60, int(cfg.get("max_composition_chars", 25))))
+        self.orientation = str(cfg.get("orientation", "horizontal")).strip().lower()
+        self.is_dark = _detect_dark_theme(str(cfg.get("theme", "system")))
+
+        self._on_select_cb: Optional[Callable[[int], None]] = None
+        self._caret: tuple[int, int, int, int] = (0, 0, 0, 0)
+        self._has_valid_caret: bool = False
+        self._last_logged_caret: tuple[int, int, int, int] = (-1, -1, -1, -1)
+        self._custom_pos: Optional[tuple[int, int]] = None
+        self._dragging = False
+        self._drag_offset = (0, 0)
+        self._toast_timer_id: Optional[int] = None
+        self._reposition_idle_id: Optional[int] = None
+        self._caret_byte_idx: Optional[int] = None
+        self._insert_mode: bool = True
+
+        self.win = Gtk.Window(type=Gtk.WindowType.POPUP)
+        self.win.set_decorated(False)
+        self.win.set_accept_focus(False)
+        self.win.set_focus_on_map(False)
+        self.win.set_keep_above(True)
+        self.win.set_app_paintable(True)
+        self.win.set_skip_taskbar_hint(True)
+        self.win.set_skip_pager_hint(True)
+        # Keep resizable=True on POPUP so XWayland never locks old height and clips candidates!
+        self.win.set_resizable(True)
+
+        screen = Gdk.Screen.get_default()
+        if screen is not None:
+            visual = screen.get_rgba_visual()
+            if visual is not None:
+                self.win.set_visual(visual)
+
+        self._install_css()
+
+        # Root container card
+        self.card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.card.get_style_context().add_class("ruhi-desk")
+        self.win.add(self.card)
+
+        # Row 1 (TOP): Large composition text area inside a Gtk.Overlay so we can draw
+        # a crisp 2.5px gold caret bar at exact Pango coordinates with zero text gap (no pycairo needed!).
+        self.comp_overlay = Gtk.Overlay()
+        self.comp_label = Gtk.Label()
+        self.comp_label.get_style_context().add_class("ruhi-comp")
+        self.comp_label.set_xalign(0.0)
+        self.comp_label.set_valign(Gtk.Align.START)
+        self.comp_label.set_vexpand(False)
+        self.comp_label.set_line_wrap(False)
+        self.comp_label.set_selectable(False)
+        self.comp_overlay.add(self.comp_label)
+
+        self.caret_fixed = Gtk.Fixed()
+        self.caret_fixed.set_can_focus(False)
+        self.caret_bar = Gtk.Box()
+        self.caret_bar.get_style_context().add_class("ruhi-caret")
+        self.caret_bar.set_size_request(3, max(16, int(self.font_size * 0.92)))
+        self.caret_fixed.put(self.caret_bar, 0, 0)
+        self.comp_overlay.add_overlay(self.caret_fixed)
+        self.comp_overlay.set_overlay_pass_through(self.caret_fixed, True)
+        self.card.pack_start(self.comp_overlay, False, False, 0)
+
+        # Row 2 (MIDDLE): Candidate separator + candidate strip (directly under composition!)
+        self.cand_sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+        self.cand_sep.get_style_context().add_class("ruhi-sep")
+        self.card.pack_start(self.cand_sep, False, False, 2)
+
+        cand_orient = (
+            Gtk.Orientation.VERTICAL
+            if self.orientation == "vertical"
+            else Gtk.Orientation.HORIZONTAL
+        )
+        self.cand_box = Gtk.Box(orientation=cand_orient, spacing=8)
+        self.cand_box.get_style_context().add_class("ruhi-cand-bar")
+        self.card.pack_start(self.cand_box, False, False, 0)
+
+        # Row 3 (BOTTOM): Minimal draggable status bar (matching Windows RuhI Input Desk!)
+        self.status_sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+        self.status_sep.get_style_context().add_class("ruhi-sep-subtle")
+        self.card.pack_start(self.status_sep, False, False, 1)
+
+        self.status_ev = Gtk.EventBox()
+        self.status_ev.set_visible_window(False)
+        self.status_ev.add_events(
+            Gdk.EventMask.BUTTON_PRESS_MASK
+            | Gdk.EventMask.BUTTON_RELEASE_MASK
+            | Gdk.EventMask.POINTER_MOTION_MASK
+        )
+        self.status_ev.connect("button-press-event", self._on_status_press)
+        self.status_ev.connect("button-release-event", self._on_status_release)
+        self.status_ev.connect("motion-notify-event", self._on_status_motion)
+
+        status_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.badge_label = Gtk.Label(label="如喜 · 通")
+        self.badge_label.get_style_context().add_class("ruhi-badge")
+        self.badge_label.set_halign(Gtk.Align.START)
+
+        self.ins_label = Gtk.Label(label="插入")
+        self.ins_label.get_style_context().add_class("ruhi-ins")
+        self.ins_label.set_halign(Gtk.Align.START)
+
+        self.meta_label = Gtk.Label(label="")
+        self.meta_label.get_style_context().add_class("ruhi-meta")
+        self.meta_label.set_halign(Gtk.Align.END)
+        self.meta_label.set_hexpand(True)
+
+        status_box.pack_start(self.badge_label, False, False, 0)
+        status_box.pack_start(self.ins_label, False, False, 0)
+        status_box.pack_end(self.meta_label, True, True, 0)
+        self.status_ev.add(status_box)
+        self.card.pack_start(self.status_ev, False, False, 0)
+
+    def _install_css(self) -> None:
+        alpha = self.desk_opacity / 100.0
+        if self.is_dark:
+            bg = f"rgba(18, 20, 26, {alpha:.2f})"
+            fg = "#F6F3EC"
+            border = "rgba(210, 174, 109, 0.72)"
+            badge_bg = "rgba(210, 174, 109, 0.22)"
+            badge_fg = "#E6C98F"
+            meta_fg = "rgba(235, 228, 214, 0.65)"
+            sep_bg = "rgba(210, 174, 109, 0.35)"
+            sep_subtle = "rgba(210, 174, 109, 0.16)"
+            cand_active_bg = "rgba(210, 174, 109, 0.30)"
+            cand_active_fg = "#FFFFFF"
+            cand_fg = "#EAE6DC"
+        else:
+            bg = f"rgba(250, 248, 243, {alpha:.2f})"
+            fg = "#1D1B18"
+            border = "rgba(176, 134, 62, 0.78)"
+            badge_bg = "rgba(210, 174, 109, 0.28)"
+            badge_fg = "#6D4F16"
+            meta_fg = "rgba(55, 48, 38, 0.65)"
+            sep_bg = "rgba(176, 134, 62, 0.35)"
+            sep_subtle = "rgba(176, 134, 62, 0.18)"
+            cand_active_bg = "rgba(210, 174, 109, 0.40)"
+            cand_active_fg = "#111111"
+            cand_fg = "#2A2620"
+
+        badge_px = max(13, min(20, int(self.cand_font_size * 0.56)))
+        meta_px = max(12, min(18, int(self.cand_font_size * 0.50)))
+        css = f"""
+        window {{
+            background-color: transparent;
+        }}
+        .ruhi-desk {{
+            background-color: {bg};
+            border: 1.5px solid {border};
+            border-radius: 16px;
+            padding: 14px 22px 12px 22px;
+        }}
+        .ruhi-comp {{
+            color: {fg};
+            font-family: "Noto Sans CJK TC", "Noto Sans CJK HK", sans-serif;
+            font-size: {self.font_size}px;
+            font-weight: 500;
+            padding: 2px 4px 4px 2px;
+        }}
+        .ruhi-caret {{
+            background-color: {"#D2AE6D" if self.is_dark else "#946B26"};
+            border-radius: 1px;
+        }}
+        .ruhi-sep {{
+            background-color: {sep_bg};
+            min-height: 1px;
+        }}
+        .ruhi-sep-subtle {{
+            background-color: {sep_subtle};
+            min-height: 1px;
+        }}
+        .ruhi-cand-bar {{
+            padding: 4px 0px;
+        }}
+        .ruhi-cand {{
+            color: {cand_fg};
+            font-family: "Noto Sans CJK TC", "Noto Sans CJK HK", sans-serif;
+            font-size: {self.cand_font_size}px;
+            padding: 4px 10px;
+            border-radius: 10px;
+        }}
+        .ruhi-cand-active {{
+            background-color: {cand_active_bg};
+            color: {cand_active_fg};
+            border: 1px solid {border};
+            font-weight: 700;
+        }}
+        .ruhi-badge {{
+            background-color: {badge_bg};
+            color: {badge_fg};
+            border-radius: 999px;
+            padding: 2px 12px;
+            font-family: "Noto Sans CJK TC", "Noto Sans CJK HK", sans-serif;
+            font-size: {badge_px}px;
+            font-weight: 700;
+        }}
+        .ruhi-ins {{
+            background-color: rgba(210, 174, 109, 0.12);
+            color: {meta_fg};
+            border: 1px solid rgba(210, 174, 109, 0.30);
+            border-radius: 999px;
+            padding: 2px 9px;
+            font-family: "Noto Sans CJK TC", "Noto Sans CJK HK", sans-serif;
+            font-size: {meta_px}px;
+            font-weight: 600;
+        }}
+        .ruhi-ovr {{
+            background-color: rgba(235, 130, 66, 0.32);
+            color: {"#FFD3AE" if self.is_dark else "#8A3300"};
+            border: 1px solid rgba(235, 130, 66, 0.78);
+            border-radius: 999px;
+            padding: 2px 9px;
+            font-family: "Noto Sans CJK TC", "Noto Sans CJK HK", sans-serif;
+            font-size: {meta_px}px;
+            font-weight: 700;
+        }}
+        .ruhi-meta {{
+            color: {meta_fg};
+            font-family: "Noto Sans CJK TC", "Noto Sans CJK HK", sans-serif;
+            font-size: {meta_px}px;
+        }}
+        """
+        provider = Gtk.CssProvider()
+        provider.load_from_data(css.encode("utf-8"))
+        screen = Gdk.Screen.get_default()
+        if screen is not None:
+            Gtk.StyleContext.add_provider_for_screen(
+                screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            )
+
+    def _on_status_press(self, _widget: Any, event: Any) -> bool:
+        if event.button == 1:
+            wx, wy = self.win.get_position()
+            self._dragging = True
+            self._drag_offset = (int(event.x_root - wx), int(event.y_root - wy))
+            return True
+        return False
+
+    def _on_status_release(self, _widget: Any, _event: Any) -> bool:
+        self._dragging = False
+        return True
+
+    def _on_status_motion(self, _widget: Any, event: Any) -> bool:
+        if self._dragging:
+            nx = int(event.x_root - self._drag_offset[0])
+            ny = int(event.y_root - self._drag_offset[1])
+            self._custom_pos = (nx, ny)
+            self.win.move(nx, ny)
+            return True
+        return False
+
+    def set_cursor_location(self, x: int, y: int, w: int, h: int) -> None:
+        raw = (int(x), int(y), int(w), int(h))
+        self._caret = raw
+        self._has_valid_caret = (raw[0] > 0 or raw[1] > 0)
+        if raw != self._last_logged_caret:
+            self._last_logged_caret = raw
+            log.info("Caret location reported by IBus: x=%d y=%d w=%d h=%d", *raw)
+        if self.win.get_visible():
+            self._schedule_layout()
+
+    def _get_monitor_geometry(self) -> tuple[int, int, int, int]:
+        display = Gdk.Display.get_default()
+        if display is None:
+            return (0, 0, 1920, 1080)
+        mon = None
+        if self._has_valid_caret:
+            mon = display.get_monitor_at_point(self._caret[0], self._caret[1])
+        if mon is None:
+            mon = display.get_primary_monitor() or display.get_monitor(0)
+        if mon is None:
+            return (0, 0, 1920, 1080)
+        geo = mon.get_geometry()
+        return (geo.x, geo.y, geo.width, geo.height)
+
+    def _effective_max_comp_chars(self) -> int:
+        """Shorten per-line char count automatically if caret is near the right screen edge."""
+        gx, _gy, gw, _gh = self._get_monitor_geometry()
+        follow = self.display_mode != "floating_fixed" and self._custom_pos is None and self._has_valid_caret
+        if follow:
+            anchor_x = max(gx + 8, min(self._caret[0], gx + gw - 260))
+            avail_px = (gx + gw - 16) - anchor_x
+        else:
+            avail_px = gw - 96
+        # Reserve card horizontal padding (44px) + slight safety margin (16px)
+        usable_px = max(240, avail_px - 60)
+        fit_chars = int(usable_px / max(1.0, self.font_size * 1.02))
+        return max(4, min(self.max_comp_chars, fit_chars))
+
+    def _cancel_toast_timer(self) -> None:
+        if self._toast_timer_id is not None:
+            GLib.source_remove(self._toast_timer_id)
+            self._toast_timer_id = None
+
+    def _update_caret_overlay(self) -> None:
+        """Position a 3px vertical gold bar (Insert) or thick underline block (Overwrite)."""
+        if self._caret_byte_idx is None or not self.comp_label.get_visible():
+            self.caret_bar.hide()
+            return
+        layout = self.comp_label.get_layout()
+        if layout is None:
+            self.caret_bar.hide()
+            return
+        plain = layout.get_text() or ""
+        plain_bytes = plain.encode("utf-8")
+        byte_idx = max(0, min(self._caret_byte_idx, len(plain_bytes)))
+        pos = layout.index_to_pos(byte_idx)
+        lx, ly = self.comp_label.get_layout_offsets()
+        alloc = self.comp_label.get_allocation()
+        x = int(round((lx - alloc.x) + (pos.x / Pango.SCALE)))
+        y = int(round((ly - alloc.y) + (pos.y / Pango.SCALE)))
+        line_h = max(16, int(round(max(pos.height / Pango.SCALE, self.font_size * 0.95))))
+        if self._insert_mode:
+            self.caret_bar.set_size_request(3, max(16, line_h - 8))
+            self.caret_fixed.move(self.caret_bar, max(0, x - 1), max(0, y + 4))
+        else:
+            # Overwrite mode: thick horizontal bar right beneath the target character cell
+            char_w = int(round(pos.width / Pango.SCALE))
+            if char_w < 8:
+                char_w = max(14, int(self.font_size * 0.55))
+            self.caret_bar.set_size_request(char_w, 5)
+            self.caret_fixed.move(self.caret_bar, max(0, x), max(0, y + line_h - 8))
+        self.caret_fixed.show()
+        self.caret_bar.show()
+        self.caret_fixed.queue_resize()
+
+    def _format_comp_markup(
+        self, text: str, cursor_pos: int, sel_start: int, sel_end: int
+    ) -> str:
+        n = len(text)
+        cpos = max(0, min(cursor_pos, n))
+        has_sel = sel_start >= 0 and sel_end > sel_start
+        s = max(0, min(sel_start, n)) if has_sel else -1
+        e = max(s, min(sel_end, n)) if has_sel else -1
+
+        parts: list[str] = []
+        plain_parts: list[str] = []
+        caret_byte_idx: Optional[int] = None
+        col_units = 0.0
+        max_units = float(self._effective_max_comp_chars())
+        for idx, ch in enumerate(text):
+            if ch == "\n":
+                if idx == cpos and not has_sel:
+                    caret_byte_idx = len("".join(plain_parts).encode("utf-8"))
+                parts.append("\n")
+                plain_parts.append("\n")
+                col_units = 0.0
+                continue
+            ch_w = 0.55 if ord(ch) < 128 else 1.0
+            if col_units > 0.0 and col_units + ch_w > max_units:
+                parts.append("\n")
+                plain_parts.append("\n")
+                col_units = 0.0
+            if idx == cpos and not has_sel:
+                caret_byte_idx = len("".join(plain_parts).encode("utf-8"))
+            esc = GLib.markup_escape_text(ch)
+            if has_sel and s <= idx < e:
+                parts.append(
+                    f'<span background="#D2AE6D" foreground="#111111">{esc}</span>'
+                )
+            else:
+                parts.append(esc)
+            plain_parts.append(ch)
+            col_units += ch_w
+        if cpos == n and not has_sel:
+            caret_byte_idx = len("".join(plain_parts).encode("utf-8"))
+        self._caret_byte_idx = caret_byte_idx
+        return "".join(parts)
+
+    def _resize_and_reposition(self) -> bool:
+        self._reposition_idle_id = None
+        if not self.win.get_visible():
+            return False
+        gx, gy, gw, gh = self._get_monitor_geometry()
+        max_w = max(320, gw - 32)
+        _min_w, nat_w = self.card.get_preferred_width()
+        win_w = max(320, min(nat_w, max_w))
+        _min_h, nat_h = self.card.get_preferred_height_for_width(win_w)
+        win_h = max(nat_h, 58)
+        self.win.resize(win_w, win_h)
+
+        if self._custom_pos is not None:
+            # Keep user-dragged left edge fixed; if near bottom half, expand upward cleanly
+            tx, ty = self._custom_pos
+        elif self.display_mode != "floating_fixed" and self._has_valid_caret:
+            cx, cy, _cw, ch = self._caret
+            # Spec Rule 1: Top-left aligned to target caret bottom edge if it fits completely
+            tx = cx
+            if tx + win_w > gx + gw - 8:
+                tx = max(gx + 8, gx + gw - win_w - 8)
+            below_y = cy + max(ch, 20) + 4
+            if below_y + win_h <= gy + gh - 8:
+                ty = below_y
+            else:
+                # Spec Rule 2: Cannot fit below -> bottom-left aligned to target cell top-left!
+                ty = cy - win_h - 4
+        else:
+            # Fallback when app does not expose global caret coordinates (e.g. pure Wayland surface):
+            # Anchor left edge steadily (never re-center on every char!) and grow upward from bottom anchor.
+            ref_w = min(max_w, int(self.max_comp_chars * self.font_size * 1.02) + 52)
+            tx = gx + max(16, (gw - ref_w) // 2)
+            if tx + win_w > gx + gw - 16:
+                tx = max(gx + 16, gx + gw - win_w - 16)
+            ty = gy + gh - win_h - 110
+
+        tx = max(gx + 8, min(tx, gx + gw - win_w - 8))
+        ty = max(gy + 8, min(ty, gy + gh - win_h - 8))
+        self.win.move(tx, ty)
+        self._update_caret_overlay()
+        return False
+
+    def _schedule_layout(self) -> None:
+        self._resize_and_reposition()
+        if self._reposition_idle_id is None:
+            self._reposition_idle_id = GLib.idle_add(self._resize_and_reposition)
+
+    def show_mode_toast(self, mode_badge: str, fullwidth_mode: bool) -> None:
+        """Briefly show a 1.2s mini status capsule when switching modes on an empty buffer."""
+        self._cancel_toast_timer()
+        self.comp_overlay.hide()
+        self.comp_label.hide()
+        self.caret_bar.hide()
+        self.cand_sep.hide()
+        self.cand_box.hide()
+        self.status_sep.hide()
+        badge_text = f"如喜 · {mode_badge}{'·全形' if fullwidth_mode else ''}"
+        self.badge_label.set_text(badge_text)
+        self.ins_label.hide()
+        self.meta_label.set_text("CapsLock 切換 · Shift+Space 全半形")
+        self.win.show()
+        self.card.show()
+        self.status_ev.show_all()
+        self.ins_label.hide()
+        self._schedule_layout()
+        self._toast_timer_id = GLib.timeout_add(1200, self._on_toast_timeout)
+
+    def _on_toast_timeout(self) -> bool:
+        self._toast_timer_id = None
+        self.win.hide()
+        return False
+
+    def update(
+        self,
+        snap: dict[str, Any],
+        mode_badge: str,
+        fullwidth_mode: bool,
+        on_select: Callable[[int], None],
+    ) -> None:
+        self._cancel_toast_timer()
+        self._on_select_cb = on_select
+        has_buffer = bool(snap.get("has_buffer", False))
+        show_candidates = bool(snap.get("show_candidates", False))
+        composed = snap.get("composed", "") or ""
+        preedit_raw = snap.get("preedit", "") or ""
+        display_text = composed if composed else preedit_raw
+
+        if not has_buffer and not show_candidates:
+            self.hide()
+            return
+
+        self._insert_mode = bool(snap.get("insert_mode", True))
+
+        # Row 1 (Top): Composition text
+        if display_text:
+            cursor_pos = int(snap.get("cursor_pos", len(display_text)))
+            sel_start = int(snap.get("selection_start", -1)) if composed else -1
+            sel_end = int(snap.get("selection_end", -1)) if composed else -1
+            markup = self._format_comp_markup(display_text, cursor_pos, sel_start, sel_end)
+            self.comp_label.set_markup(markup)
+            self.comp_overlay.show()
+            self.comp_label.show()
+            self._update_caret_overlay()
+        else:
+            self.comp_overlay.hide()
+            self.comp_label.hide()
+            self.caret_bar.hide()
+
+        # Row 2 (Middle): Candidate strip directly beneath composition
+        for child in self.cand_box.get_children():
+            self.cand_box.remove(child)
+
+        candidates = snap.get("candidates") or []
+        if show_candidates and isinstance(candidates, list) and candidates:
+            page_size = int(snap.get("page_size", 9))
+            eff_page_size = page_size if 1 <= page_size <= 10 else 9
+            cand_idx = int(snap.get("candidate_idx", 0))
+            clamped_idx = cand_idx if 0 <= cand_idx < len(candidates) else 0
+            page_num = clamped_idx // eff_page_size
+            total_pages = (len(candidates) + eff_page_size - 1) // eff_page_size
+            page_start = page_num * eff_page_size
+            page_end = min(len(candidates), page_start + eff_page_size)
+            quick_key_mode = snap.get("quick_key_mode", "1234")
+            labels = (
+                ["a", "s", "d", "f", "g", "h", "j", "k", "l", ";"]
+                if quick_key_mode == "asdf"
+                else ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
+            )
+            self.meta_label.set_text(
+                f"第 {page_num + 1}/{total_pages} 頁 · PgUp/PgDn 翻頁 · Esc 關閉"
+            )
+
+            for offset, global_idx in enumerate(range(page_start, page_end)):
+                lbl_key = labels[offset] if offset < len(labels) else str(offset + 1)
+                word_esc = GLib.markup_escape_text(str(candidates[global_idx]))
+                item_markup = (
+                    f'<span foreground="#D2AE6D" weight="bold">{lbl_key}.</span> {word_esc}'
+                )
+                ev = Gtk.EventBox()
+                ev.set_visible_window(False)
+                lbl = Gtk.Label()
+                lbl.set_markup(item_markup)
+                lbl.get_style_context().add_class("ruhi-cand")
+                if global_idx == clamped_idx:
+                    lbl.get_style_context().add_class("ruhi-cand-active")
+                ev.add(lbl)
+                ev.connect("button-press-event", self._make_cand_click(global_idx))
+                self.cand_box.pack_start(ev, False, False, 0)
+
+            self.cand_sep.show()
+            self.cand_box.show_all()
+        else:
+            self.meta_label.set_text("↓ 選字 · ↑ 選詞 · Enter 送出 · 拖曳底部可移動")
+            self.cand_sep.hide()
+            self.cand_box.hide()
+
+        # Row 3 (Bottom): Minimal status bar + Insert/Overwrite badge
+        badge_text = f"如喜 · {mode_badge}{'·全' if fullwidth_mode else ''}"
+        self.badge_label.set_text(badge_text)
+        ctx_ins = self.ins_label.get_style_context()
+        if self._insert_mode:
+            self.ins_label.set_text("插入")
+            ctx_ins.remove_class("ruhi-ovr")
+            ctx_ins.add_class("ruhi-ins")
+        else:
+            self.ins_label.set_text("覆蓋")
+            ctx_ins.remove_class("ruhi-ins")
+            ctx_ins.add_class("ruhi-ovr")
+        self.status_sep.show()
+        self.status_ev.show_all()
+
+        self.card.show()
+        self.win.show()
+        self._schedule_layout()
+
+    def _make_cand_click(self, global_idx: int) -> Callable[[Any, Any], bool]:
+        def _handler(_widget: Any, event: Any) -> bool:
+            if event.button == 1 and self._on_select_cb is not None:
+                self._on_select_cb(global_idx)
+                return True
+            return False
+
+        return _handler
+
+    def hide(self) -> None:
+        self._cancel_toast_timer()
+        self.win.hide()
+
+    def destroy(self) -> None:
+        self._cancel_toast_timer()
+        if self._reposition_idle_id is not None:
+            GLib.source_remove(self._reposition_idle_id)
+            self._reposition_idle_id = None
+        self.win.destroy()
+
+
+_SHARED_BRIDGE: Optional[RuhiSessionBridge] = None
+_SHARED_DESK: Optional[RuhiInputDeskWindow] = None
+
+
+def get_shared_bridge() -> RuhiSessionBridge:
+    global _SHARED_BRIDGE
+    if _SHARED_BRIDGE is None:
+        _SHARED_BRIDGE = RuhiSessionBridge()
+    return _SHARED_BRIDGE
+
+
+def get_shared_desk(cfg: dict[str, Any]) -> Optional[RuhiInputDeskWindow]:
+    global _SHARED_DESK
+    if not GTK_AVAILABLE:
+        return None
+    if _SHARED_DESK is None:
+        try:
+            _SHARED_DESK = RuhiInputDeskWindow(cfg)
+        except Exception as exc:
+            log.exception("Failed to create RuhiInputDeskWindow, falling back to inline: %s", exc)
+            return None
+    return _SHARED_DESK
+
+
+def close_shared_resources() -> None:
+    global _SHARED_BRIDGE, _SHARED_DESK
+    if _SHARED_DESK is not None:
+        try:
+            _SHARED_DESK.destroy()
+        except Exception:
+            pass
+        _SHARED_DESK = None
+    if _SHARED_BRIDGE is not None:
+        _SHARED_BRIDGE.close()
+        _SHARED_BRIDGE = None
+
+
+close_shared_bridge = close_shared_resources
+
+
+_KP_DIGITS = {
+    IBus.KEY_KP_0: "0",
+    IBus.KEY_KP_1: "1",
+    IBus.KEY_KP_2: "2",
+    IBus.KEY_KP_3: "3",
+    IBus.KEY_KP_4: "4",
+    IBus.KEY_KP_5: "5",
+    IBus.KEY_KP_6: "6",
+    IBus.KEY_KP_7: "7",
+    IBus.KEY_KP_8: "8",
+    IBus.KEY_KP_9: "9",
+}
+
+_CTRL_PUNCT_CHARS = set(",.';:`~/?![]\\-=\"<>")
+
+
+def map_key_to_ruhi(
+    keyval: int,
+    has_ctrl: bool,
+    has_shift: bool,
+    has_buffer: bool,
+    fullwidth_mode: bool,
+) -> str:
+    if has_ctrl:
+        if has_buffer:
+            if keyval == IBus.KEY_BackSpace and not has_shift:
+                return "Ctrl+BackSpace"
+            if keyval in (IBus.KEY_Delete, IBus.KEY_KP_Delete) and not has_shift:
+                return "Ctrl+Delete"
+            if keyval in (IBus.KEY_Return, IBus.KEY_KP_Enter) and not has_shift:
+                return "Ctrl+Return"
+            if keyval in (IBus.KEY_Up, IBus.KEY_KP_Up):
+                return "Ctrl+Shift+Up" if has_shift else "Ctrl+Up"
+            if keyval in (IBus.KEY_Down, IBus.KEY_KP_Down):
+                return "Ctrl+Shift+Down" if has_shift else "Ctrl+Down"
+            if keyval in (IBus.KEY_Left, IBus.KEY_KP_Left):
+                return "Ctrl+Shift+Left" if has_shift else "Ctrl+Left"
+            if keyval in (IBus.KEY_Right, IBus.KEY_KP_Right):
+                return "Ctrl+Shift+Right" if has_shift else "Ctrl+Right"
+            if keyval in (IBus.KEY_a, IBus.KEY_A) and not has_shift:
+                return "Ctrl+A"
+        # Forward Ctrl + punctuation (e.g., Ctrl+, / Ctrl+. / Ctrl+' / Ctrl+`) for Chinese symbols
+        if 0x21 <= keyval <= 0x7E:
+            ch = chr(keyval)
+            if ch in _CTRL_PUNCT_CHARS:
+                return f"Ctrl+Shift+{ch}" if has_shift else f"Ctrl+{ch}"
+        return ""
+
+    if keyval in (IBus.KEY_Return, IBus.KEY_KP_Enter):
+        if not has_buffer:
+            return ""
+        return "Shift+Return" if has_shift else "Return"
+
+    if keyval == IBus.KEY_BackSpace:
+        if not has_buffer:
+            return ""
+        return "Shift+BackSpace" if has_shift else "BackSpace"
+
+    if keyval in (IBus.KEY_Delete, IBus.KEY_KP_Delete):
+        return "Delete" if has_buffer else ""
+
+    if keyval in (IBus.KEY_Insert, IBus.KEY_KP_Insert):
+        return "Insert" if (has_buffer and not has_shift) else ""
+
+    if keyval == IBus.KEY_Escape:
+        return "Escape" if has_buffer else ""
+
+    if keyval == IBus.KEY_Tab:
+        if not has_buffer:
+            return ""
+        return "Shift+Tab" if has_shift else "Tab"
+
+    if keyval == IBus.KEY_ISO_Left_Tab:
+        return "Shift+Tab" if has_buffer else ""
+
+    if keyval == IBus.KEY_space:
+        if not has_buffer and not fullwidth_mode:
+            return ""
+        return "Space"
+
+    if keyval in (IBus.KEY_Up, IBus.KEY_KP_Up):
+        return "Up" if has_buffer else ""
+
+    if keyval in (IBus.KEY_Down, IBus.KEY_KP_Down):
+        if not has_buffer:
+            return ""
+        return "Shift+Down" if has_shift else "Down"
+
+    if keyval in (IBus.KEY_Left, IBus.KEY_KP_Left):
+        if not has_buffer:
+            return ""
+        return "Shift+Left" if has_shift else "Left"
+
+    if keyval in (IBus.KEY_Right, IBus.KEY_KP_Right):
+        if not has_buffer:
+            return ""
+        return "Shift+Right" if has_shift else "Right"
+
+    if keyval in (IBus.KEY_Home, IBus.KEY_KP_Home):
+        if not has_buffer:
+            return ""
+        return "Shift+Home" if has_shift else "Home"
+
+    if keyval in (IBus.KEY_End, IBus.KEY_KP_End):
+        if not has_buffer:
+            return ""
+        return "Shift+End" if has_shift else "End"
+
+    if keyval in (IBus.KEY_Page_Up, IBus.KEY_KP_Page_Up):
+        return "PageUp" if has_buffer else ""
+
+    if keyval in (IBus.KEY_Page_Down, IBus.KEY_KP_Page_Down):
+        return "PageDown" if has_buffer else ""
+
+    if keyval in _KP_DIGITS:
+        return _KP_DIGITS[keyval]
+
+    if 0x21 <= keyval <= 0x7E:
+        return chr(keyval)
+
+    return ""
+
+
+class RuhiIBusEngine(IBus.Engine):
+    __gtype_name__ = "RuhiIBusEngine"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._bridge: Optional[RuhiSessionBridge] = None
+        self._desk: Optional[RuhiInputDeskWindow] = None
+        self._use_floating_desk: bool = GTK_AVAILABLE
+        self._has_buffer: bool = False
+        self._fullwidth_mode: bool = False
+        self._mode_badge: str = "通"
+        self._keyboard_mode: str = "auto"
+        self._page_size: int = 9
+        self._page_start: int = 0
+
+        self._prop_list = IBus.PropList()
+        self._mode_prop = IBus.Property(
+            key="InputMode",
+            prop_type=IBus.PropType.NORMAL,
+            label=IBus.Text.new_from_string("如喜模式：通（CapsLock 切換）"),
+            icon="",
+            tooltip=IBus.Text.new_from_string("切換中／歐模式（CapsLock）"),
+            sensitive=True,
+            visible=True,
+            state=IBus.PropState.UNCHECKED,
+            sub_props=None,
+        )
+        self._mode_prop.set_symbol(IBus.Text.new_from_string("通"))
+        self._prop_list.append(self._mode_prop)
+
+        self._cycle_prop = IBus.Property(
+            key="CycleMode",
+            prop_type=IBus.PropType.NORMAL,
+            label=IBus.Text.new_from_string("循環鍵盤模式（Ctrl+CapsLock）"),
+            icon="",
+            tooltip=IBus.Text.new_from_string("依序切換已啟用鍵盤模式"),
+            sensitive=True,
+            visible=True,
+            state=IBus.PropState.UNCHECKED,
+            sub_props=None,
+        )
+        self._prop_list.append(self._cycle_prop)
+
+        self._desk_prop = IBus.Property(
+            key="DeskMode",
+            prop_type=IBus.PropType.TOGGLE,
+            label=IBus.Text.new_from_string("如喜懸浮輸入座模式"),
+            icon="",
+            tooltip=IBus.Text.new_from_string("切換三層懸浮輸入座／系統行內組字"),
+            sensitive=GTK_AVAILABLE,
+            visible=True,
+            state=IBus.PropState.CHECKED if GTK_AVAILABLE else IBus.PropState.UNCHECKED,
+            sub_props=None,
+        )
+        self._prop_list.append(self._desk_prop)
+
+        self._fullwidth_prop = IBus.Property(
+            key="FullWidth",
+            prop_type=IBus.PropType.TOGGLE,
+            label=IBus.Text.new_from_string("全形模式（Shift+Space）"),
+            icon="",
+            tooltip=IBus.Text.new_from_string("切換半形／全形"),
+            sensitive=True,
+            visible=True,
+            state=IBus.PropState.UNCHECKED,
+            sub_props=None,
+        )
+        self._prop_list.append(self._fullwidth_prop)
+
+    def _ensure_bridge(self) -> Optional[RuhiSessionBridge]:
+        if self._bridge is None:
+            try:
+                self._bridge = get_shared_bridge()
+                mode_cfg = str(
+                    self._bridge.config_dict.get("input_display_mode", "smart_auto")
+                ).strip().lower()
+                self._use_floating_desk = GTK_AVAILABLE and (mode_cfg != "inline_underline")
+                if self._use_floating_desk:
+                    self._desk = get_shared_desk(self._bridge.config_dict)
+                    if self._desk is None:
+                        self._use_floating_desk = False
+                snap = self._bridge.get_state()
+                if snap:
+                    self._sync_cached_state(snap)
+            except Exception as exc:
+                log.exception("Failed to initialize RuhI session bridge: %s", exc)
+                return None
+        return self._bridge
+
+    def _sync_cached_state(self, snap: dict[str, Any]) -> None:
+        self._has_buffer = bool(snap.get("has_buffer", False))
+        self._fullwidth_mode = bool(snap.get("fullwidth_mode", False))
+        badge = snap.get("mode_badge")
+        if isinstance(badge, str) and badge:
+            self._mode_badge = badge
+        km = snap.get("keyboard_mode")
+        if isinstance(km, str) and km:
+            self._keyboard_mode = km
+
+    def _refresh_status_props(self) -> None:
+        sym = f"{self._mode_badge}·全" if self._fullwidth_mode else self._mode_badge
+        self._mode_prop.set_symbol(IBus.Text.new_from_string(sym))
+        self._mode_prop.set_label(
+            IBus.Text.new_from_string(f"如喜模式：{sym}（CapsLock 切換）")
+        )
+        self._desk_prop.set_state(
+            IBus.PropState.CHECKED if self._use_floating_desk else IBus.PropState.UNCHECKED
+        )
+        self._fullwidth_prop.set_state(
+            IBus.PropState.CHECKED if self._fullwidth_mode else IBus.PropState.UNCHECKED
+        )
+        self.update_property(self._mode_prop)
+        self.update_property(self._desk_prop)
+        self.update_property(self._fullwidth_prop)
+
+    def _clear_ui(self) -> None:
+        self.hide_preedit_text()
+        self.hide_auxiliary_text()
+        self.hide_lookup_table()
+        if self._desk is not None:
+            self._desk.hide()
+
+    def _on_desk_candidate_clicked(self, global_idx: int) -> None:
+        bridge = self._ensure_bridge()
+        if bridge is not None:
+            self._apply_snapshot(bridge.select_candidate(global_idx))
+
+    def _apply_snapshot(self, snap: Optional[dict[str, Any]], is_mode_toggle: bool = False) -> None:
+        if not snap:
+            return
+
+        prev_badge = self._mode_badge
+        prev_fw = self._fullwidth_mode
+        self._sync_cached_state(snap)
+
+        committed = snap.get("committed_chunk", "")
+        if isinstance(committed, str) and committed:
+            self.commit_text(IBus.Text.new_from_string(committed))
+
+        if self._use_floating_desk and self._desk is not None:
+            self.hide_preedit_text()
+            self.hide_auxiliary_text()
+            self.hide_lookup_table()
+            if (
+                is_mode_toggle
+                and not self._has_buffer
+                and not snap.get("show_candidates", False)
+            ):
+                self._desk.show_mode_toast(self._mode_badge, self._fullwidth_mode)
+            else:
+                self._desk.update(
+                    snap,
+                    self._mode_badge,
+                    self._fullwidth_mode,
+                    self._on_desk_candidate_clicked,
+                )
+        else:
+            if self._desk is not None:
+                self._desk.hide()
+            self._apply_inline_ibus_ui(snap)
+
+        if prev_badge != self._mode_badge or prev_fw != self._fullwidth_mode:
+            self._refresh_status_props()
+
+    def _apply_inline_ibus_ui(self, snap: dict[str, Any]) -> None:
+        has_buffer = self._has_buffer
+        show_candidates = bool(snap.get("show_candidates", False))
+        composed = snap.get("composed", "") or ""
+        preedit_raw = snap.get("preedit", "") or ""
+        display_text = composed if composed else preedit_raw
+
+        if has_buffer and display_text:
+            text_len = len(display_text)
+            cursor_pos = int(snap.get("cursor_pos", text_len))
+            cursor_pos = max(0, min(cursor_pos, text_len))
+            sel_start = int(snap.get("selection_start", -1))
+            sel_end = int(snap.get("selection_end", -1))
+
+            ib_text = IBus.Text.new_from_string(display_text)
+            attrs = IBus.AttrList()
+            attrs.append(IBus.attr_underline_new(IBus.AttrUnderline.SINGLE, 0, text_len))
+            if composed and sel_start >= 0 and sel_end > sel_start:
+                s = max(0, min(sel_start, text_len))
+                e = max(s, min(sel_end, text_len))
+                if e > s:
+                    attrs.append(IBus.attr_background_new(0xD2AE6D, s, e))
+                    attrs.append(IBus.attr_foreground_new(0x111111, s, e))
+            ib_text.set_attributes(attrs)
+            self.update_preedit_text_with_mode(
+                ib_text, cursor_pos, True, IBus.PreeditFocusMode.COMMIT
+            )
+        else:
+            self.hide_preedit_text()
+
+        if has_buffer or show_candidates:
+            aux = f"[如喜 | {self._mode_badge}{'·全' if self._fullwidth_mode else ''}]"
+            self.update_auxiliary_text(IBus.Text.new_from_string(aux), True)
+        else:
+            self.hide_auxiliary_text()
+
+        candidates = snap.get("candidates") or []
+        if show_candidates and isinstance(candidates, list) and candidates:
+            page_size = int(snap.get("page_size", 9))
+            eff_page_size = page_size if 1 <= page_size <= 10 else 9
+            cand_idx = int(snap.get("candidate_idx", 0))
+            clamped_idx = cand_idx if 0 <= cand_idx < len(candidates) else 0
+            quick_key_mode = snap.get("quick_key_mode", "1234")
+
+            self._page_size = eff_page_size
+            self._page_start = (clamped_idx // eff_page_size) * eff_page_size
+
+            table = IBus.LookupTable.new(eff_page_size, 0, True, True)
+            table.set_orientation(IBus.Orientation.HORIZONTAL)
+            labels = (
+                ["a", "s", "d", "f", "g", "h", "j", "k", "l", ";"]
+                if quick_key_mode == "asdf"
+                else ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
+            )
+            for lbl in labels[:eff_page_size]:
+                table.append_label(IBus.Text.new_from_string(lbl))
+            for cand in candidates:
+                table.append_candidate(IBus.Text.new_from_string(str(cand)))
+            table.set_cursor_pos(clamped_idx)
+            self.update_lookup_table(table, True)
+        else:
+            self.hide_lookup_table()
+
+    def do_set_cursor_location(self, x: int, y: int, w: int, h: int) -> None:
+        if self._desk is not None:
+            self._desk.set_cursor_location(x, y, w, h)
+
+    def do_enable(self) -> None:
+        self._ensure_bridge()
+        self.register_properties(self._prop_list)
+        self._refresh_status_props()
+
+    def do_disable(self) -> None:
+        bridge = self._bridge
+        if bridge and self._has_buffer:
+            self._apply_snapshot(bridge.commit_all())
+        self._clear_ui()
+
+    def do_focus_in(self) -> None:
+        self._ensure_bridge()
+        self.register_properties(self._prop_list)
+        self._refresh_status_props()
+
+    def do_focus_out(self) -> None:
+        bridge = self._bridge
+        if bridge and self._has_buffer:
+            self._apply_snapshot(bridge.commit_all())
+        self._clear_ui()
+
+    def do_reset(self) -> None:
+        bridge = self._bridge
+        if bridge and self._has_buffer:
+            self._apply_snapshot(bridge.reset())
+        else:
+            self._clear_ui()
+
+    def do_property_activate(self, prop_name: str, state: int) -> None:
+        bridge = self._ensure_bridge()
+        if not bridge:
+            return
+        if prop_name == "InputMode":
+            self._apply_snapshot(bridge.toggle_mode(), is_mode_toggle=True)
+        elif prop_name == "CycleMode":
+            self._apply_snapshot(bridge.cycle_mode(True), is_mode_toggle=True)
+        elif prop_name == "FullWidth":
+            self._apply_snapshot(bridge.toggle_fullwidth(), is_mode_toggle=True)
+        elif prop_name == "DeskMode" and GTK_AVAILABLE:
+            self._use_floating_desk = not self._use_floating_desk
+            if self._use_floating_desk and self._desk is None:
+                self._desk = get_shared_desk(bridge.config_dict)
+            self._clear_ui()
+            self._apply_snapshot(bridge.get_state())
+            self._refresh_status_props()
+
+    def do_candidate_clicked(self, index: int, button: int, state: int) -> None:
+        bridge = self._ensure_bridge()
+        if not bridge:
+            return
+        global_idx = self._page_start + int(index)
+        self._apply_snapshot(bridge.select_candidate(global_idx))
+
+    def do_page_up(self) -> None:
+        bridge = self._ensure_bridge()
+        if bridge and self._has_buffer:
+            self._apply_snapshot(bridge.process_key("PageUp"))
+
+    def do_page_down(self) -> None:
+        bridge = self._ensure_bridge()
+        if bridge and self._has_buffer:
+            self._apply_snapshot(bridge.process_key("PageDown"))
+
+    def do_process_key_event(self, keyval: int, keycode: int, state: int) -> bool:
+        if state & IBus.ModifierType.RELEASE_MASK:
+            return False
+
+        has_ctrl = bool(state & IBus.ModifierType.CONTROL_MASK)
+        has_shift = bool(state & IBus.ModifierType.SHIFT_MASK)
+        has_alt = bool(state & IBus.ModifierType.MOD1_MASK)
+        has_super = bool(
+            state
+            & (
+                IBus.ModifierType.SUPER_MASK
+                | IBus.ModifierType.META_MASK
+                | IBus.ModifierType.MOD4_MASK
+            )
+        )
+        has_lock = bool(state & IBus.ModifierType.LOCK_MASK)
+
+        if has_alt or has_super:
+            return False
+
+        bridge = self._ensure_bridge()
+        if not bridge:
+            return False
+
+        # CapsLock switches Chinese <-> English / cycles enabled modes
+        if keyval == IBus.KEY_Caps_Lock:
+            if has_ctrl and not has_shift:
+                snap = bridge.cycle_mode(True)
+            elif has_shift and not has_ctrl:
+                snap = bridge.cycle_mode(False)
+            elif not has_ctrl and not has_shift:
+                snap = bridge.toggle_mode()
+            else:
+                return False
+            if snap:
+                self._apply_snapshot(snap, is_mode_toggle=True)
+                return True
+            return False
+
+        # Shift + Space toggles fullwidth / halfwidth
+        if keyval == IBus.KEY_space and has_shift and not has_ctrl:
+            snap = bridge.toggle_fullwidth()
+            if snap:
+                self._apply_snapshot(snap, is_mode_toggle=True)
+                return True
+            return False
+
+        # Neutralize stray XKB CapsLock state so CapsLock works cleanly as a mode toggle
+        eff_keyval = keyval
+        if has_lock:
+            if 0x41 <= eff_keyval <= 0x5A and not has_shift:
+                eff_keyval += 32
+            elif 0x61 <= eff_keyval <= 0x7A and has_shift:
+                eff_keyval -= 32
+
+        ruhi_key = map_key_to_ruhi(
+            eff_keyval, has_ctrl, has_shift, self._has_buffer, self._fullwidth_mode
+        )
+        if not ruhi_key:
+            return False
+
+        snap = bridge.process_key(ruhi_key)
+        if not snap:
+            return False
+
+        if ruhi_key in ("Down", "Up", "Shift+Down", "Tab", "PageUp", "PageDown"):
+            log.info(
+                "Nav key=%s action=%s show_cands=%s n_cands=%d mode=%s",
+                ruhi_key,
+                snap.get("action"),
+                snap.get("show_candidates"),
+                len(snap.get("candidates") or []),
+                snap.get("keyboard_mode"),
+            )
+
+        action = snap.get("action", "")
+        has_buf_after = bool(snap.get("has_buffer", False))
+        committed = snap.get("committed_chunk", "")
+
+        if action == "none" and not has_buf_after and not committed:
+            if has_lock and not has_ctrl and 0x21 <= eff_keyval <= 0x7E:
+                self.commit_text(IBus.Text.new_from_string(chr(eff_keyval)))
+                return True
+            return False
+
+        self._apply_snapshot(snap)
+        return True
+
+
+class RuhiIBusApp:
+    def __init__(self, exec_by_ibus: bool) -> None:
+        IBus.init()
+        self.use_gtk_loop = GTK_AVAILABLE
+        self.mainloop = None if self.use_gtk_loop else GLib.MainLoop()
+        self.bus = IBus.Bus()
+        self.bus.connect("disconnected", self._on_disconnected)
+        self.factory = IBus.Factory.new(self.bus.get_connection())
+        self.factory.add_engine("ruhi", GObject.type_from_name("RuhiIBusEngine"))
+
+        if exec_by_ibus:
+            self.bus.request_name("org.freedesktop.IBus.RuhI", 0)
+        else:
+            comp = IBus.Component.new(
+                "org.freedesktop.IBus.RuhI",
+                "RuhI (如喜) Universal Chinese Input Method",
+                "0.9.9",
+                "Apache-2.0",
+                "RuhOS Community",
+                "https://github.com/Yuktesha/ruhi",
+                "",
+                "ibus-ruhi",
+            )
+            engine = IBus.EngineDesc.new(
+                "ruhi",
+                "RuhI (如喜)",
+                "如喜（RuhI）智慧型中文／多語輸入法",
+                "zh_TW",
+                "Apache-2.0",
+                "RuhOS Community",
+                "/home/yuktesha/ATGprjs/ruhi/LOGO.svg",
+                "us",
+            )
+            comp.add_engine(engine)
+            self.bus.register_component(comp)
+
+    def _on_disconnected(self, _bus: IBus.Bus) -> None:
+        self._quit()
+
+    def run(self) -> None:
+        signal.signal(signal.SIGTERM, lambda *_: self._quit())
+        signal.signal(signal.SIGINT, lambda *_: self._quit())
+        try:
+            if self.use_gtk_loop:
+                Gtk.main()
+            elif self.mainloop is not None:
+                self.mainloop.run()
+        finally:
+            close_shared_resources()
+
+    def _quit(self) -> None:
+        close_shared_resources()
+        if self.use_gtk_loop:
+            if Gtk.main_level() > 0:
+                Gtk.main_quit()
+        elif self.mainloop is not None and self.mainloop.is_running():
+            self.mainloop.quit()
+
+
+def _self_test() -> int:
+    bridge = get_shared_bridge()
+    try:
+        st0 = bridge.get_state()
+        assert st0 is not None, "get_state returned None"
+        st = None
+        for k in ("b", "j", "6", "v", "u", "3"):
+            st = bridge.process_key(k)
+        assert st is not None and st.get("composed") == "如喜", f"unexpected composed: {st}"
+        st_commit = bridge.process_key("Return")
+        assert st_commit is not None and st_commit.get("committed_chunk") == "如喜", (
+            f"unexpected commit: {st_commit}"
+        )
+        print(
+            f"SELF_TEST_OK: mode={st0.get('keyboard_mode')} badge={st0.get('mode_badge')} "
+            f"committed={st_commit.get('committed_chunk')}"
+        )
+        return 0
+    finally:
+        close_shared_resources()
+
+
+def main() -> int:
+    if "--test" in sys.argv:
+        return _self_test()
+    exec_by_ibus = "--ibus" in sys.argv
+    app = RuhiIBusApp(exec_by_ibus=exec_by_ibus)
+    app.run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

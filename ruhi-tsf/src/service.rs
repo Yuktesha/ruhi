@@ -10287,6 +10287,7 @@ impl RuhiTextService_Impl {
             if let Ok(mut cw_guard) = self.candidate_window.lock() {
                 if let Some(cw) = cw_guard.as_mut() {
                     cw.set_quick_key_mode(&eff_quick_mode);
+                    cw.set_insert_mode(*self.insert_mode.lock().unwrap_or_else(|e| e.into_inner()));
                     cw.set_quick_edit_kind(quick_edit_kind);
                     cw.set_shift_down_popup_state(is_shift_down_popup, &eff_shift_down_mode);
                     cw.set_coach_hint_with_label_mode(&coach_hint, is_ar30_live_preview, force_num_labels, force_asdf_labels);
@@ -10345,6 +10346,7 @@ impl RuhiTextService_Impl {
             if let Ok(mut cw_guard) = self.candidate_window.lock() {
                 if let Some(cw) = cw_guard.as_mut() {
                     cw.set_quick_key_mode(&eff_quick_mode);
+                    cw.set_insert_mode(*self.insert_mode.lock().unwrap_or_else(|e| e.into_inner()));
                     cw.set_quick_edit_kind(quick_edit_kind);
                     cw.set_shift_down_popup_state(is_shift_down_popup, &eff_shift_down_mode);
                     cw.set_coach_hint_with_label_mode(&coach_hint, is_ar30_live_preview, force_num_labels, force_asdf_labels);
