@@ -3704,19 +3704,34 @@ impl RuhiSession {
             return self.snapshot_from_response(&resp);
         }
 
-        // 6. Numpad Decimal ("KP_Decimal"): always halfwidth '.' inside Input Desk (except four_corner)
-        if matches!(key_str, "KP_Decimal" | "kp_decimal") {
+        // 6. Numpad Decimal & Operators ("KP_Decimal" / "KP_Add" / "KP_Subtract" / "KP_Multiply" / "KP_Divide" / "KP_Equal"):
+        //    Always halfwidth inside Input Desk (even in fullwidth or Standard Daqian mode — never triggers ㄦ/ㄥ);
+        //    four_corner, SymbolTree, and QuickNum continue to receive the underlying ASCII operator char.
+        if let Some((kp_ch, kp_str)) = match key_str {
+            "KP_Decimal" | "kp_decimal" => Some(('.', ".")),
+            "KP_Add" | "kp_add" => Some(('+', "+")),
+            "KP_Subtract" | "kp_subtract" => Some(('-', "-")),
+            "KP_Multiply" | "kp_multiply" => Some(('*', "*")),
+            "KP_Divide" | "kp_divide" => Some(('/', "/")),
+            "KP_Equal" | "kp_equal" => Some(('=', "=")),
+            _ => None,
+        } {
             let is_fc = matches!(
                 self.engine.keyboard_mode.as_str(),
                 "four_corner" | "4corner" | "fc"
-            );
-            if is_fc {
-                let resp = self.engine.process_key('.');
+            ) || (self.engine.inline_longkan_active
+                && matches!(
+                    self.engine.inline_target_mode.as_str(),
+                    "four_corner" | "4corner" | "fc"
+                ));
+            if is_fc || matches!(self.engine.mode, EngineMode::SymbolTree | EngineMode::QuickNum) {
+                let resp = self.engine.process_key(kp_ch);
                 return self.finalize_engine_response(resp, false);
             }
             if self.has_buffer() {
+                self.last_recompute_rescue = None;
                 self.consolidate_engine_to_pending();
-                self.splice_into_pending(".");
+                self.splice_into_pending(kp_str);
                 let resp = self.engine.build_response("update_preedit", "");
                 return self.snapshot_from_response(&resp);
             }
@@ -5679,6 +5694,87 @@ pub(crate) mod tests {
 
         let committed = sess.commit_all();
         assert_eq!(committed.committed_chunk, "1.２.");
+    }
+
+    #[test]
+    fn test_numpad_operators_stay_halfwidth_in_desk_across_modes_and_fullwidth() {
+        let _guard = lock_test_runtime();
+        let dir = repo_data_dir().expect("repo data dir");
+        let tmp_dir = new_temp_user_dir("kp_ops");
+        let mut cfg = RuhiSessionConfig::default();
+        cfg.punctuation_commit_mode = "A".to_string();
+        let mut sess = RuhiSession::new(&dir, cfg);
+        isolate_session_user_dir(&mut sess, &tmp_dir);
+
+        let s1 = sess.process_key_str("1");
+        assert!(s1.has_buffer);
+        for k in ["KP_Add", "KP_Subtract", "KP_Multiply", "KP_Divide", "KP_Decimal", "KP_Equal"] {
+            let st = sess.process_key_str(k);
+            assert!(st.has_buffer, "{k} 應留在輸入座中");
+            assert!(
+                st.committed_chunk.is_empty(),
+                "{k} 在輸入座內不得提前送出：{}",
+                st.committed_chunk
+            );
+        }
+        assert_eq!(sess.get_state().composed, "1+-*/.=");
+
+        let _ = sess.toggle_fullwidth();
+        let _ = sess.process_key_str("2");
+        for k in ["KP_Add", "KP_Subtract", "KP_Multiply", "KP_Divide", "KP_Decimal"] {
+            let st = sess.process_key_str(k);
+            assert!(st.has_buffer);
+            assert!(st.committed_chunk.is_empty());
+        }
+        assert_eq!(sess.get_state().composed, "1+-*/.=２+-*/.");
+
+        let committed = sess.commit_all();
+        assert_eq!(committed.committed_chunk, "1+-*/.=２+-*/.");
+        assert!(!committed.has_buffer);
+
+        for k in ["KP_Add", "KP_Subtract", "KP_Multiply", "KP_Divide", "KP_Decimal"] {
+            let empty_st = sess.process_key_str(k);
+            assert_eq!(empty_st.action, "none", "無組字狀態 {k} 應直接放行");
+            assert!(!empty_st.has_buffer);
+            assert!(empty_st.committed_chunk.is_empty());
+        }
+    }
+
+    #[test]
+    fn test_numpad_operators_standard_daqian_no_bopomofo_and_four_corner_passthrough() {
+        let _guard = lock_test_runtime();
+        let dir = repo_data_dir().expect("repo data dir");
+        let tmp_dir = new_temp_user_dir("kp_daqian_fc");
+        let mut cfg = RuhiSessionConfig::default();
+        cfg.enabled_keyboard_modes = vec!["standard".to_string(), "four_corner".to_string()];
+        cfg.initial_keyboard_mode = "standard".to_string();
+        let mut sess = RuhiSession::new(&dir, cfg);
+        isolate_session_user_dir(&mut sess, &tmp_dir);
+
+        let s_wo = type_chars(&mut sess, "ji3");
+        assert_eq!(s_wo.composed, "我");
+
+        let s_sub = sess.process_key_str("KP_Subtract");
+        assert!(s_sub.has_buffer);
+        assert!(s_sub.committed_chunk.is_empty());
+        let s_div = sess.process_key_str("KP_Divide");
+        assert!(s_div.has_buffer);
+        assert!(s_div.committed_chunk.is_empty());
+        assert_eq!(s_div.composed, "我-/");
+        assert!(!s_div.composed.contains('ㄦ') && !s_div.composed.contains('ㄥ'));
+
+        let _ = sess.commit_all();
+        let fc_mode = sess.set_keyboard_mode("four_corner");
+        assert_eq!(fc_mode.keyboard_mode, "four_corner");
+        let s_fc = sess.process_key_str("KP_Subtract");
+        assert!(s_fc.has_buffer, "四角號碼模式應接收 KP_Subtract 進入詞彙前導狀態");
+        assert_ne!(s_fc.action, "none");
+        assert!(
+            s_fc.preedit.contains("➖詞") || s_fc.composed.contains("➖詞") || s_fc.preedit.contains('-'),
+            "四角號碼模式應保留 '➖詞' 前導：preedit={}, composed={}",
+            s_fc.preedit,
+            s_fc.composed
+        );
     }
 
     #[test]

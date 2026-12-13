@@ -82,6 +82,26 @@ impl StudioCategory {
         StudioCategory::About,
     ];
 
+    pub const BASIC_ROOT_CATEGORIES: &'static [StudioCategory] = &[
+        StudioCategory::Appearance,
+        StudioCategory::KeyboardLayout,
+        StudioCategory::UserDict,
+        StudioCategory::About,
+    ];
+
+    pub const KEYBOARD_BASIC_BRANCHES: &'static [StudioCategory] = &[
+        StudioCategory::KeyboardCjkPhonetic,
+        StudioCategory::KeyboardHotkeysPunct,
+    ];
+
+    pub const ADVANCED_CATEGORIES: &'static [StudioCategory] = &[
+        StudioCategory::KeyboardCjkShape,
+        StudioCategory::KeyboardJkEurasian,
+        StudioCategory::MixedEnglish,
+        StudioCategory::Grammar,
+        StudioCategory::AiAndPrivacy,
+    ];
+
     pub const APPEARANCE_BRANCHES: &'static [StudioCategory] = &[
         StudioCategory::AppearanceLang,
         StudioCategory::AppearanceInputMode,
@@ -112,9 +132,18 @@ impl StudioCategory {
             self,
             StudioCategory::KeyboardLayout
                 | StudioCategory::KeyboardCjkPhonetic
-                | StudioCategory::KeyboardCjkShape
-                | StudioCategory::KeyboardJkEurasian
                 | StudioCategory::KeyboardHotkeysPunct
+        )
+    }
+
+    pub fn is_advanced_group(&self) -> bool {
+        matches!(
+            self,
+            StudioCategory::KeyboardCjkShape
+                | StudioCategory::KeyboardJkEurasian
+                | StudioCategory::MixedEnglish
+                | StudioCategory::Grammar
+                | StudioCategory::AiAndPrivacy
         )
     }
 
@@ -127,7 +156,10 @@ impl StudioCategory {
             | StudioCategory::KeyboardCjkPhonetic
             | StudioCategory::KeyboardCjkShape
             | StudioCategory::KeyboardJkEurasian
-            | StudioCategory::KeyboardHotkeysPunct => 1,
+            | StudioCategory::KeyboardHotkeysPunct
+            | StudioCategory::MixedEnglish
+            | StudioCategory::Grammar
+            | StudioCategory::AiAndPrivacy => 1,
             _ => 0,
         }
     }
@@ -143,63 +175,62 @@ impl StudioCategory {
             ("en-US", StudioCategory::AppearanceInputMode) => "├─ 🖥 Input Display Mode",
             ("en-US", StudioCategory::AppearanceCandidateDesk) => "├─ 📐 Layout & Font Sizes",
             ("en-US", StudioCategory::AppearanceThemeCapsule) => "└─ 🎭 Theme & Status Capsule",
-            ("en-US", StudioCategory::KeyboardLayout) => "⌨ Keyboard & Eurasian Tree",
-            ("en-US", StudioCategory::KeyboardCjkPhonetic) => "├─ 🔊 C: Phonetic (Bopomofo)",
-            ("en-US", StudioCategory::KeyboardCjkShape) => "├─ 🐉 C: Longkan, Shape & Num",
-            ("en-US", StudioCategory::KeyboardJkEurasian) => "├─ 🌍 JK & Eurasian Tree",
+            ("en-US", StudioCategory::KeyboardLayout) => "⌨ Keyboard & Typing",
+            ("en-US", StudioCategory::KeyboardCjkPhonetic) => "├─ 🔊 Layouts & Phonetic",
+            ("en-US", StudioCategory::KeyboardCjkShape) => "├─ 🐉 Longkan & Shape Codes",
+            ("en-US", StudioCategory::KeyboardJkEurasian) => "├─ 🌍 JK & Eurasian Languages",
             ("en-US", StudioCategory::KeyboardHotkeysPunct) => "└─ ⚡ Hotkeys & Punctuation",
-            ("en-US", StudioCategory::MixedEnglish) => "🔤 Eurasian Mixed Input",
-            ("en-US", StudioCategory::Grammar) => "🧠 Semantic & Grammar",
+            ("en-US", StudioCategory::MixedEnglish) => "├─ 🔤 Mixed English Tuning",
+            ("en-US", StudioCategory::Grammar) => "├─ 🧠 Semantic & Model Tuning",
             ("en-US", StudioCategory::UserDict) => "🔖 Custom Lexicon & Abbrevs",
-            ("en-US", StudioCategory::AiAndPrivacy) => "🛡 Privacy & Cloud Sync",
-            ("en-US", StudioCategory::About) => "ℹ About & Universal Vision",
+            ("en-US", StudioCategory::AiAndPrivacy) => "└─ 🛡 Privacy & Cloud Sync",
+            ("en-US", StudioCategory::About) => "ℹ About RuhI",
             ("ja-JP", StudioCategory::Appearance) => "🎨 外観と候補デスク",
             ("ja-JP", StudioCategory::AppearanceLang) => "├─ 🌐 表示言語",
             ("ja-JP", StudioCategory::AppearanceInputMode) => "├─ 🖥 入力表示モード",
             ("ja-JP", StudioCategory::AppearanceCandidateDesk) => "├─ 📐 候補配列とフォント",
             ("ja-JP", StudioCategory::AppearanceThemeCapsule) => "└─ 🎭 テーマと状態カプセル",
-            ("ja-JP", StudioCategory::KeyboardLayout) => "⌨ キー配列とユーラシア系統樹",
-            ("ja-JP", StudioCategory::KeyboardCjkPhonetic) => "├─ 🔊 漢語(C)：表音・注音系",
-            ("ja-JP", StudioCategory::KeyboardCjkShape) => "├─ 🐉 漢語(C)：龍龕形音・字形コード",
-            ("ja-JP", StudioCategory::KeyboardJkEurasian) => "├─ 🌍 日韓(JK)・欧亜全系統樹",
-            ("ja-JP", StudioCategory::KeyboardHotkeysPunct) => "└─ ⚡ 切替キーと句読点設定",
-            ("ja-JP", StudioCategory::MixedEnglish) => "🔤 欧亜スマート混打",
-            ("ja-JP", StudioCategory::Grammar) => "🧠 意味構造と文法重力",
+            ("ja-JP", StudioCategory::KeyboardLayout) => "⌨ キーボードと操作",
+            ("ja-JP", StudioCategory::KeyboardCjkPhonetic) => "├─ 🔊 基本入力配列",
+            ("ja-JP", StudioCategory::KeyboardCjkShape) => "├─ 🐉 龍龕・字形コード",
+            ("ja-JP", StudioCategory::KeyboardJkEurasian) => "├─ 🌍 日韓・欧亜言語ツリー",
+            ("ja-JP", StudioCategory::KeyboardHotkeysPunct) => "└─ ⚡ 切替キーと句読点",
+            ("ja-JP", StudioCategory::MixedEnglish) => "├─ 🔤 欧亜混打の詳細調整",
+            ("ja-JP", StudioCategory::Grammar) => "├─ 🧠 意味解析とモデル調整",
             ("ja-JP", StudioCategory::UserDict) => "🔖 ユーザー辞書・略語",
-            ("ja-JP", StudioCategory::AiAndPrivacy) => "🛡 プライバシーとクラウド同期",
+            ("ja-JP", StudioCategory::AiAndPrivacy) => "└─ 🛡 プライバシーとクラウド同期",
             ("ja-JP", StudioCategory::About) => "ℹ RuhI について",
             ("ko-KR", StudioCategory::Appearance) => "🎨 외관 및 후보창",
             ("ko-KR", StudioCategory::AppearanceLang) => "├─ 🌐 인터페이스 언어",
             ("ko-KR", StudioCategory::AppearanceInputMode) => "├─ 🖥 입력 표시 모드",
             ("ko-KR", StudioCategory::AppearanceCandidateDesk) => "├─ 📐 배열 및 글꼴 크기",
             ("ko-KR", StudioCategory::AppearanceThemeCapsule) => "└─ 🎭 테마 및 상태 캡슐",
-            ("ko-KR", StudioCategory::KeyboardLayout) => "⌨ 키보드 배열 및 유라시아 트리",
-            ("ko-KR", StudioCategory::KeyboardCjkPhonetic) => "├─ 🔊 한어(C): 표음/주음계",
-            ("ko-KR", StudioCategory::KeyboardCjkShape) => "├─ 🐉 한어(C): 용감형음/자형코드",
-            ("ko-KR", StudioCategory::KeyboardJkEurasian) => "├─ 🌍 일한(JK) 및 유라시아 트리",
+            ("ko-KR", StudioCategory::KeyboardLayout) => "⌨ 키보드 및 입력 설정",
+            ("ko-KR", StudioCategory::KeyboardCjkPhonetic) => "├─ 🔊 기본 자판 및 주음",
+            ("ko-KR", StudioCategory::KeyboardCjkShape) => "├─ 🐉 용감형음/자형코드",
+            ("ko-KR", StudioCategory::KeyboardJkEurasian) => "├─ 🌍 일한/유라시아 언어 트리",
             ("ko-KR", StudioCategory::KeyboardHotkeysPunct) => "└─ ⚡ 빠른 전환 및 문장부호",
-            ("ko-KR", StudioCategory::MixedEnglish) => "🔤 유라시아 스마트 혼용",
-            ("ko-KR", StudioCategory::Grammar) => "🧠 의미 구조 및 문법 중력",
+            ("ko-KR", StudioCategory::MixedEnglish) => "├─ 🔤 혼용 입력 세부 조정",
+            ("ko-KR", StudioCategory::Grammar) => "├─ 🧠 의미 엔진 및 모델 조정",
             ("ko-KR", StudioCategory::UserDict) => "🔖 사용자 사전 및 약어",
-            ("ko-KR", StudioCategory::AiAndPrivacy) => "🛡 개인정보 및 클라우드 동기화",
-            ("ko-KR", StudioCategory::About) => "ℹ RuhI 정보 및 비전",
+            ("ko-KR", StudioCategory::AiAndPrivacy) => "└─ 🛡 개인정보 및 클라우드 동기화",
+            ("ko-KR", StudioCategory::About) => "ℹ RuhI 정보",
             _ => match self {
-                StudioCategory::Appearance => "🎨 外觀與候選座",
+                StudioCategory::Appearance => "🎨 外觀與輸入座",
                 StudioCategory::AppearanceLang => "├─ 🌐 介面顯示語系",
                 StudioCategory::AppearanceInputMode => "├─ 🖥 輸入操作模式",
                 StudioCategory::AppearanceCandidateDesk => "├─ 📐 候選座排列與字體尺寸",
                 StudioCategory::AppearanceThemeCapsule => "└─ 🎭 色彩主題與狀態指示",
-                StudioCategory::KeyboardLayout => "⌨ 鍵盤配置與常用鍵",
-                StudioCategory::KeyboardCjkPhonetic => "├─ 🔊 漢語(C)：音韻注音系",
-                StudioCategory::KeyboardCjkShape => "├─ 🐉 漢語(C)：龍龕形音與字形碼",
-                StudioCategory::KeyboardJkEurasian => "├─ 🌍 日韓(JK)與歐亞全譜樹",
-                StudioCategory::KeyboardHotkeysPunct => "└─ ⚡ 快速切換與標點常用鍵",
-                StudioCategory::MixedEnglish => "🔤 歐亞智慧混打",
-                StudioCategory::Grammar => "🧠 語意結構與語法引力",
+                StudioCategory::KeyboardLayout => "⌨ 鍵盤與操作",
+                StudioCategory::KeyboardCjkPhonetic => "├─ 🔊 常用注音與語種",
+                StudioCategory::KeyboardCjkShape => "├─ 🐉 龍龕與字形碼（倉頡/行列/四角）",
+                StudioCategory::KeyboardJkEurasian => "├─ 🌍 日韓與歐亞多語譜樹",
+                StudioCategory::KeyboardHotkeysPunct => "└─ ⚡ 切換鍵與標點空白",
+                StudioCategory::MixedEnglish => "├─ 🔤 歐亞混打細部仲裁",
+                StudioCategory::Grammar => "├─ 🧠 語意引擎與模型微調",
                 StudioCategory::UserDict => "🔖 自訂詞庫與縮略碼",
-                StudioCategory::AiAndPrivacy => "🛡 隱私安全與雲端回饋",
-                
-                StudioCategory::About => "ℹ 關於與全語言願景",
+                StudioCategory::AiAndPrivacy => "└─ 🛡 隱私、詞庫同步與雲端",
+                StudioCategory::About => "ℹ 關於如喜",
             },
         }
     }
@@ -483,6 +514,7 @@ pub struct RuhiStudioApp {
     pub current_category: StudioCategory,
     pub appearance_tree_expanded: bool,
     pub keyboard_tree_expanded: bool,
+    pub advanced_tree_expanded: bool,
     pub sync_client: TelemetrySyncClient,
     pub slider_text_buffers: std::collections::HashMap<String, String>,
     pub last_wakeup_check: std::time::Instant,
@@ -644,6 +676,7 @@ impl RuhiStudioApp {
             current_category: initial_category,
             appearance_tree_expanded: true,
             keyboard_tree_expanded: true,
+            advanced_tree_expanded: initial_category.is_advanced_group(),
             sync_client,
             slider_text_buffers: std::collections::HashMap::new(),
             last_wakeup_check: std::time::Instant::now(),
@@ -1026,6 +1059,9 @@ impl RuhiStudioApp {
             self.rescan_personal_memory();
         } else if cat == StudioCategory::AiAndPrivacy {
             self.refresh_tailcat_snapshots();
+        }
+        if cat.is_advanced_group() {
+            self.advanced_tree_expanded = true;
         }
         self.current_category = cat;
     }
@@ -1483,8 +1519,20 @@ impl RuhiStudioApp {
             StudioCategory::KeyboardLayout => StudioCategory::KeyboardCjkPhonetic,
             other => other,
         };
+        let in_adv_kb = matches!(
+            active_branch,
+            StudioCategory::KeyboardCjkShape | StudioCategory::KeyboardJkEurasian
+        );
         ui.horizontal_wrapped(|ui| {
-            for &branch in StudioCategory::KEYBOARD_BRANCHES {
+            let branches: &[StudioCategory] = if in_adv_kb {
+                &[
+                    StudioCategory::KeyboardCjkShape,
+                    StudioCategory::KeyboardJkEurasian,
+                ]
+            } else {
+                StudioCategory::KEYBOARD_BASIC_BRANCHES
+            };
+            for &branch in branches {
                 let is_sel = active_branch == branch;
                 let lbl = branch.branch_short_label_i18n(cur_lang);
                 if ui
@@ -1494,10 +1542,30 @@ impl RuhiStudioApp {
                     )
                     .clicked()
                 {
-                    self.keyboard_tree_expanded = true;
+                    if branch.is_advanced_group() {
+                        self.advanced_tree_expanded = true;
+                    } else {
+                        self.keyboard_tree_expanded = true;
+                    }
                     self.current_category = branch;
                 }
                 ui.add_space(4.0);
+            }
+            ui.add_space(6.0);
+            if in_adv_kb {
+                if ui
+                    .button(egui::RichText::new("◂ 返回常用鍵盤").size(12.2 * scale))
+                    .clicked()
+                {
+                    self.keyboard_tree_expanded = true;
+                    self.current_category = StudioCategory::KeyboardCjkPhonetic;
+                }
+            } else if ui
+                .button(egui::RichText::new("⚙ 進階字形／多語 ▸").size(12.2 * scale))
+                .clicked()
+            {
+                self.advanced_tree_expanded = true;
+                self.current_category = StudioCategory::KeyboardCjkShape;
             }
         });
         ui.add_space(6.0);
@@ -1811,7 +1879,30 @@ impl RuhiStudioApp {
 
         ui.group(|ui| {
             ui.set_min_width(ui.available_width());
-            ui.heading("🌏 東亞漢字文化圈 (CJK) ▸ 🇹🇼 漢語支 (C) ▸ 🔊 音韻拼讀系 (Phonetic & Bopomofo)");
+            ui.heading("🔊 常用中文注音與通用混打");
+            ui.add_space(6.0);
+
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .checkbox(
+                        &mut self.settings.keyboard.enable_mixed_english,
+                        egui::RichText::new("🔤 啟用中英混打（快速開關）")
+                            .size(13.5 * scale)
+                            .strong(),
+                    )
+                    .changed()
+                {
+                    self.auto_save_settings_quiet();
+                }
+                ui.add_space(8.0);
+                if ui
+                    .small_button("細部混打規則 ▸")
+                    .on_hover_text("開啟「進階與專家設定 ▸ 歐亞混打細部仲裁」調整連字門檻與仲裁策略")
+                    .clicked()
+                {
+                    self.select_category(StudioCategory::MixedEnglish);
+                }
+            });
             ui.add_space(6.0);
 
             self.render_spectrum_method_node(
@@ -1831,44 +1922,41 @@ impl RuhiStudioApp {
                 "依聲韻出現頻率與手指人體工學配置於 26 字母鍵，盲打節奏最流暢，支援 Caps Lock 單鍵英數對切與 Q 鍵候選快切。",
             );
 
-            // 許氏注音專屬子設定（直接巢狀掛載於許氏節點下方）
-            ui.horizontal(|ui| {
-                ui.add_space(18.0 * scale);
-                ui.vertical(|ui| {
-                    ui.add_space(6.0);
-                    ui.group(|ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.label(
-                            egui::RichText::new("↳ 許氏雙拼專屬進階調校（Q 鍵快速候選輪換）")
-                                .size(13.0 * scale)
-                                .strong(),
-                        );
-                        ui.add_space(4.0);
-                        if Self::render_slider_with_numeric_input(
-                            ui,
-                            "q_cycle_max",
-                            "Q 鍵快速候選輪換次數上限",
-                            &mut self.settings.keyboard.q_cycle_max,
-                            1..=8,
-                            "次",
-                            scale,
-                            &mut self.slider_text_buffers,
-                        ) {
-                            self.auto_save_settings_quiet();
-                        }
-                        ui.label(
-                            egui::RichText::new(
-                                "說明：在許氏鍵盤中，單擊 Q 鍵可在首選詞與次選詞間快速切換，連續按滿指定次數自動展開完整選字座。",
-                            )
-                            .size(11.8 * scale)
-                            .color(palette.fg_muted.to_egui()),
-                        );
-                    });
-                });
-            });
-
+            // 許氏與學習輔助進階微調（預設摺疊，維持日常介面清爽）
             ui.add_space(6.0);
-            self.render_universal_reverse_coach_panel(ui);
+            egui::CollapsingHeader::new(
+                egui::RichText::new("⚙ 許氏與學習輔助進階微調（Q 鍵輪換上限 / 反查教練）")
+                    .size(13.0 * scale)
+                    .strong(),
+            )
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.add_space(4.0);
+                ui.group(|ui| {
+                    ui.set_min_width(ui.available_width());
+                    if Self::render_slider_with_numeric_input(
+                        ui,
+                        "q_cycle_max",
+                        "Q 鍵快速候選輪換次數上限",
+                        &mut self.settings.keyboard.q_cycle_max,
+                        1..=8,
+                        "次",
+                        scale,
+                        &mut self.slider_text_buffers,
+                    ) {
+                        self.auto_save_settings_quiet();
+                    }
+                    ui.label(
+                        egui::RichText::new(
+                            "說明：在許氏鍵盤中，單擊 Q 鍵可在首選詞與次選詞間快速切換，連續按滿指定次數自動展開完整選字座。",
+                        )
+                        .size(11.8 * scale)
+                        .color(palette.fg_muted.to_egui()),
+                    );
+                });
+                ui.add_space(6.0);
+                self.render_universal_reverse_coach_panel(ui);
+            });
 
             ui.add_space(8.0);
             self.render_spectrum_method_node(
@@ -1912,7 +2000,7 @@ impl RuhiStudioApp {
                     .size(13.0 * scale)
                     .strong(),
             )
-            .default_open(true)
+            .default_open(false)
             .show(ui, |ui| {
                 ui.add_space(4.0);
                 self.render_spectrum_method_node(
@@ -2031,7 +2119,7 @@ impl RuhiStudioApp {
                     .size(13.0 * scale)
                     .strong(),
             )
-            .default_open(true)
+            .default_open(false)
             .show(ui, |ui| {
                 ui.add_space(4.0);
                 self.render_spectrum_method_node(
@@ -2191,7 +2279,7 @@ impl RuhiStudioApp {
                 .size(14.0 * scale)
                 .strong(),
             )
-            .default_open(true)
+            .default_open(false)
             .show(ui, |ui| {
                 ui.add_space(4.0);
                 // C 分支摘要與快速跳轉
@@ -2292,7 +2380,7 @@ impl RuhiStudioApp {
                 .size(14.0 * scale)
                 .strong(),
             )
-            .default_open(true)
+            .default_open(false)
             .show(ui, |ui| {
                 ui.add_space(4.0);
                 self.render_spectrum_method_node(
@@ -2322,7 +2410,7 @@ impl RuhiStudioApp {
                 .size(14.0 * scale)
                 .strong(),
             )
-            .default_open(true)
+            .default_open(false)
             .show(ui, |ui| {
                 ui.add_space(4.0);
                 self.render_spectrum_method_node(
@@ -2352,7 +2440,7 @@ impl RuhiStudioApp {
                 .size(14.0 * scale)
                 .strong(),
             )
-            .default_open(true)
+            .default_open(false)
             .show(ui, |ui| {
                 ui.add_space(4.0);
                 self.render_spectrum_method_node(
@@ -4869,7 +4957,7 @@ impl RuhiStudioApp {
             ui.label(
                 egui::RichText::new(format!(
                     "核心版本：RuhI v{} (Native Rust + GOLD — ruhi-core + ruhi-tsf + ruhi-settings + atg_lib)",
-                    "0.9.9.12.10"
+                    "0.9.26.12.13"
                 ))
                 .strong(),
             );
@@ -5076,10 +5164,19 @@ impl eframe::App for RuhiStudioApp {
             ),
         };
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(app_title.to_string()));
-        let nav_items: Vec<(usize, &str)> = StudioCategory::ALL
-            .iter()
-            .map(|c| (c.tree_depth(), c.sidebar_label_i18n(cur_ui_lang)))
-            .collect();
+        let nav_items: Vec<(usize, &str)> = if self.advanced_tree_expanded {
+            StudioCategory::ALL
+                .iter()
+                .map(|c| (c.tree_depth(), c.sidebar_label_i18n(cur_ui_lang)))
+                .collect()
+        } else {
+            StudioCategory::BASIC_ROOT_CATEGORIES
+                .iter()
+                .chain(StudioCategory::APPEARANCE_BRANCHES.iter())
+                .chain(StudioCategory::KEYBOARD_BASIC_BRANCHES.iter())
+                .map(|c| (c.tree_depth(), c.sidebar_label_i18n(cur_ui_lang)))
+                .collect()
+        };
         let min_sidebar_w = self.shell.ensure_sidebar_min_width(&nav_items);
 
         // 頂部品牌標頭列
@@ -5285,8 +5382,26 @@ impl eframe::App for RuhiStudioApp {
                 ui.add_space(4.0);
                 ui.separator();
                 ui.add_space(4.0);
-                for &cat in StudioCategory::ROOT_CATEGORIES {
+                let general_lbl = match cur_ui_lang {
+                    "en-US" => "General Settings",
+                    "ja-JP" => "基本設定",
+                    "ko-KR" => "일반 설정",
+                    _ => "常用設定",
+                };
+                let adv_lbl = match cur_ui_lang {
+                    "en-US" => "⚙ Advanced & Expert",
+                    "ja-JP" => "⚙ 詳細・エキスパート設定",
+                    "ko-KR" => "⚙ 고급 및 전문가 설정",
+                    _ => "⚙ 進階與專家設定",
+                };
+                ui.label(
+                    egui::RichText::new(general_lbl)
+                        .size(11.5 * scale)
+                        .color(self.shell.palette.fg_muted.to_egui()),
+                );
+                ui.add_space(3.0);
 
+                for &cat in StudioCategory::BASIC_ROOT_CATEGORIES {
                     if cat == StudioCategory::Appearance {
                         let arrow = if self.appearance_tree_expanded {
                             "▾ "
@@ -5362,7 +5477,7 @@ impl eframe::App for RuhiStudioApp {
                                 }
                                 other => other,
                             };
-                            for &branch in StudioCategory::KEYBOARD_BRANCHES {
+                            for &branch in StudioCategory::KEYBOARD_BASIC_BRANCHES {
                                 let branch_selected = active_branch == branch;
                                 ui.horizontal(|ui| {
                                     ui.add_space(14.0 * scale);
@@ -5390,6 +5505,44 @@ impl eframe::App for RuhiStudioApp {
                             self.select_category(cat);
                         }
                         ui.add_space(4.0);
+                    }
+                }
+
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add_space(4.0);
+
+                let adv_arrow = if self.advanced_tree_expanded {
+                    "▾ "
+                } else {
+                    "▸ "
+                };
+                let adv_selected = self.current_category.is_advanced_group();
+                let adv_resp = ui.selectable_label(
+                    adv_selected,
+                    egui::RichText::new(format!("{adv_arrow}{adv_lbl}"))
+                        .size(13.8 * scale)
+                        .strong(),
+                );
+                if adv_resp.clicked() {
+                    self.advanced_tree_expanded = !self.advanced_tree_expanded;
+                }
+                if self.advanced_tree_expanded {
+                    ui.add_space(3.0);
+                    for &adv_cat in StudioCategory::ADVANCED_CATEGORIES {
+                        let selected = self.current_category == adv_cat;
+                        ui.horizontal(|ui| {
+                            ui.add_space(14.0 * scale);
+                            let a_resp = ui.selectable_label(
+                                selected,
+                                egui::RichText::new(adv_cat.sidebar_label_i18n(cur_ui_lang))
+                                    .size(13.0 * scale),
+                            );
+                            if a_resp.clicked() {
+                                self.select_category(adv_cat);
+                            }
+                        });
+                        ui.add_space(2.0);
                     }
                 }
             });
@@ -5462,6 +5615,9 @@ impl eframe::App for RuhiStudioApp {
 
 /// 執行無頭自動化自我驗證 (`--test`)，驗證完成立即退出，絕不阻塞背景
 fn run_headless_self_test() -> i32 {
+    let test_root = std::env::temp_dir().join(format!("ruhi_self_test_root_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&test_root);
+    std::env::set_var("RUHI_ROOT_DIR", &test_root);
     let mut app = RuhiStudioApp::new(StudioCategory::Appearance);
 
     // 1. 驗證全分類與「外觀與候選座」及「鍵盤配置與歐亞全譜樹」樹狀子分枝切換
@@ -5470,15 +5626,22 @@ fn run_headless_self_test() -> i32 {
         assert!(b.is_appearance_group());
         assert_eq!(b.tree_depth(), 1);
     }
-    assert_eq!(StudioCategory::KEYBOARD_BRANCHES.len(), 4);
-    for &b in StudioCategory::KEYBOARD_BRANCHES {
+    assert_eq!(StudioCategory::KEYBOARD_BASIC_BRANCHES.len(), 2);
+    for &b in StudioCategory::KEYBOARD_BASIC_BRANCHES {
         assert!(b.is_keyboard_group());
+        assert_eq!(b.tree_depth(), 1);
+    }
+    assert_eq!(StudioCategory::ADVANCED_CATEGORIES.len(), 5);
+    assert!(!app.advanced_tree_expanded);
+    for &b in StudioCategory::ADVANCED_CATEGORIES {
+        assert!(b.is_advanced_group());
         assert_eq!(b.tree_depth(), 1);
     }
     for &cat in StudioCategory::ALL {
         app.select_category(cat);
         assert_eq!(app.current_category, cat);
     }
+    assert!(app.advanced_tree_expanded);
 
     // 2. 驗證側欄動態寬度精算 (calc_treeview_width 含樹狀階層縮排)
     let nav_items: Vec<(usize, &str)> = StudioCategory::ALL
@@ -5581,8 +5744,9 @@ fn run_headless_self_test() -> i32 {
     }
     let _ = std::fs::remove_dir_all(&sandbox_dir);
 
-    // 7. 驗證 app.save_all() 雙軌設定同步
+    // 7. 驗證 app.save_all() 雙軌設定同步（於隔離暫存根目錄）
     app.save_all();
+    let _ = std::fs::remove_dir_all(&test_root);
 
     println!("All headless self-tests passed for ruhi-settings!");
     0

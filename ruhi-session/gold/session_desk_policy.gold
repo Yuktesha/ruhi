@@ -1,0 +1,110 @@
+; SPDX-License-Identifier: Apache-2.0
+; RuhI (如喜) Pure-GOLD Session Input Desk Policy & Recomputation Rescue Core
+; Emitted via `goldc emit-pkg gold/ -o src/generated` into `ruhi-session`.
+
+(mod session_desk_policy
+
+  (struct RescueDecision
+    [(flipped bool)
+     (lock_len i64)
+     (rescued_text str)])
+
+  (struct CivilDate
+    [(year i64)
+     (month i64)
+     (day i64)])
+
+  ; 回傳：0 = AddCustomWord, 1 = DeleteCustomWord, 2 = SuppressBuiltinWord
+  (fn resolve-selection-enter-action [(is_custom bool) (is_shift bool)] -> i64
+    (if is_custom 1 (if is_shift 2 0)))
+
+  ; 依字數計算安全中立先驗權重（嚴禁單字權重打地鼠）
+  (fn calculate-safe-word-weight [(char_len i64)] -> i64
+    (if (== char_len 1) 600
+      (if (== char_len 2) 750
+        (if (== char_len 3) 820 880))))
+
+  ; 偵測組字引擎後綴輸入是否回溯翻轉前綴，若發生則縫合「原正確前綴 + 新後綴」並鎖定
+  (fn detect-recompute-retro-flip [(pre_chars (vec str)) (post_chars (vec str))] -> RescueDecision
+    (let m0 (vec-len pre_chars))
+    (let n0 (vec-len post_chars))
+    (when (and (> n0 m0) (>= m0 1))
+      (let-mut diff false)
+      (for-range i 0 m0
+        (when (not (str-eq (vec-get pre_chars i) (vec-get post_chars i)))
+          (set diff true)))
+      (when diff
+        (let-mut out "")
+        (for-range j 0 m0
+          (set out (str-concat out (vec-get pre_chars j))))
+        (for-range k m0 n0
+          (set out (str-concat out (vec-get post_chars k))))
+        (return (new RescueDecision [(flipped true) (lock_len m0) (rescued_text out)]))))
+    (when (and (== n0 m0) (>= m0 2))
+      (let m (- m0 1))
+      (let-mut diff2 false)
+      (for-range i 0 m
+        (when (not (str-eq (vec-get pre_chars i) (vec-get post_chars i)))
+          (set diff2 true)))
+      (when diff2
+        (let-mut out2 "")
+        (for-range j 0 m
+          (set out2 (str-concat out2 (vec-get pre_chars j))))
+        (for-range k m n0
+          (set out2 (str-concat out2 (vec-get post_chars k))))
+        (return (new RescueDecision [(flipped true) (lock_len m) (rescued_text out2)]))))
+    (new RescueDecision [(flipped false) (lock_len 0) (rescued_text "")]))
+
+  ; 統一狀態欄回饋訊息格式
+  ;   code: 1=加入自建詞, 2=刪除自建詞, 3=抑制遮蔽, 4=鎖定字詞, 5=外科救援, 6=一般復原
+  (fn format-desk-status-message [(code i64) (word str)] -> str
+    (when (== code 1) (return (str-concat "已加入自建詞「" (str-concat word "」"))))
+    (when (== code 2) (return (str-concat "已自自建詞庫刪除「" (str-concat word "」"))))
+    (when (== code 3) (return (str-concat "已抑制遮蔽「" (str-concat word "」"))))
+    (when (== code 4) (return "已鎖定輸入座字詞，後續插字不會重算改動"))
+    (when (== code 5) (return "已還原重算前字詞並鎖定（再按 Ctrl+Z 可復原前一步）"))
+    (when (== code 6) (return "已復原上一步（Ctrl+Z）"))
+    "")
+
+  ; Howard Hinnant Civil-from-Days（供台灣時間紀錄純邏輯轉換）
+  (fn taipei-civil-from-days [(days i64)] -> CivilDate
+    (let z (+ days 719468))
+    (let era (/ (if (>= z 0) z (- z 146096)) 146097))
+    (let doe (- z (* era 146097)))
+    (let yoe (/ (+ (- doe (/ doe 1460)) (- (/ doe 36524) (/ doe 146096))) 365))
+    (let y0 (+ yoe (* era 400)))
+    (let doy (- doe (- (+ (* 365 yoe) (/ yoe 4)) (/ yoe 100))))
+    (let mp (/ (+ (* 5 doy) 2) 153))
+    (let d (+ (- doy (/ (+ (* 153 mp) 2) 5)) 1))
+    (let m (if (< mp 10) (+ mp 3) (- mp 9)))
+    (let y (if (<= m 2) (+ y0 1) y0))
+    (new CivilDate [(year y) (month m) (day d)]))
+
+  (test test-session-desk-policy
+    (assert-eq (resolve-selection-enter-action true false) 1)
+    (assert-eq (resolve-selection-enter-action false true) 2)
+    (assert-eq (resolve-selection-enter-action false false) 0)
+    (assert-eq (calculate-safe-word-weight 1) 600)
+    (assert-eq (calculate-safe-word-weight 2) 750)
+    (assert-eq (calculate-safe-word-weight 3) 820)
+    (assert-eq (calculate-safe-word-weight 5) 880)
+
+    (let-mut pre (vec-new str))
+    (vec-push pre "如")
+    (vec-push pre "喜")
+    (let-mut post (vec-new str))
+    (vec-push post "如")
+    (vec-push post "洗")
+    (vec-push post "啊")
+    (let dec (detect-recompute-retro-flip pre post))
+    (assert-eq (field dec flipped) true)
+    (assert-eq (field dec lock_len) 2)
+    (assert-eq (field dec rescued_text) "如喜啊")
+
+    (assert-eq (format-desk-status-message 1 "如喜") "已加入自建詞「如喜」")
+    (assert-eq (format-desk-status-message 4 "") "已鎖定輸入座字詞，後續插字不會重算改動")
+    (let dt (taipei-civil-from-days 0))
+    (assert-eq (field dt year) 1970)
+    (assert-eq (field dt month) 1)
+    (assert-eq (field dt day) 1))
+)

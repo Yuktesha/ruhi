@@ -16,9 +16,11 @@ import ctypes
 import json
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -59,9 +61,11 @@ def _resolve_lib_path() -> str:
     candidates = [
         os.environ.get("RUHI_SESSION_LIB", ""),
         str(Path.home() / ".local" / "lib" / "libruhi_session.so"),
+        "/usr/lib/x86_64-linux-gnu/libruhi_session.so",
+        "/usr/lib/aarch64-linux-gnu/libruhi_session.so",
         "/usr/local/lib/libruhi_session.so",
         "/usr/lib/libruhi_session.so",
-        "/home/yuktesha/ATGprjs/ruhi/ruhi-session/target/release/libruhi_session.so",
+        str(Path(__file__).resolve().parents[2] / "ruhi-session" / "target" / "release" / "libruhi_session.so"),
     ]
     for p in candidates:
         if p and Path(p).is_file():
@@ -78,7 +82,7 @@ def _resolve_data_dir() -> str:
     candidates = [
         xdg_data / "ruhi" / "data",
         Path("/usr/share/ruhi/data"),
-        Path("/home/yuktesha/ATGprjs/ruhi/ruhi_lexicon/data"),
+        Path(__file__).resolve().parents[2] / "ruhi_lexicon" / "data",
     ]
     for d in candidates:
         if (d / "lexicon_core.tsv").is_file():
@@ -119,14 +123,26 @@ def _load_user_config_dict(data_dir: str, user_data_dir: str) -> dict[str, Any]:
     if "mount_extensions" not in cfg:
         cfg["mount_extensions"] = True
 
-    reranker_bin = Path.home() / ".local" / "bin" / "ruhi_reranker"
+    reranker_bin: Optional[Path] = None
+    for cand in (
+        Path.home() / ".local" / "bin" / "ruhi_reranker",
+        Path("/usr/local/bin/ruhi_reranker"),
+        Path("/usr/bin/ruhi_reranker"),
+    ):
+        if cand.is_file() and os.access(cand, os.X_OK):
+            reranker_bin = cand
+            break
+    if reranker_bin is None:
+        which_rr = shutil.which("ruhi_reranker")
+        if which_rr:
+            reranker_bin = Path(which_rr)
     model_bin = Path(data_dir) / "rlnm_zh_tw.bin"
-    if not cfg.get("neural_reranker_exe_path") and reranker_bin.is_file():
+    if not cfg.get("neural_reranker_exe_path") and reranker_bin is not None:
         cfg["neural_reranker_exe_path"] = str(reranker_bin)
     if not cfg.get("neural_reranker_model_path") and model_bin.is_file():
         cfg["neural_reranker_model_path"] = str(model_bin)
     if "enable_neural_reranker" not in cfg:
-        cfg["enable_neural_reranker"] = reranker_bin.is_file() and model_bin.is_file()
+        cfg["enable_neural_reranker"] = reranker_bin is not None and model_bin.is_file()
 
     return cfg
 
@@ -186,13 +202,35 @@ class RuhiSessionBridge:
         self.lib.ruhi_session_get_state.argtypes = [ctypes.c_void_p]
         self.lib.ruhi_session_get_state.restype = ctypes.c_void_p
 
+        self.lib.ruhi_session_apply_config.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        self.lib.ruhi_session_apply_config.restype = ctypes.c_void_p
+
+        self.lib.ruhi_session_set_keyboard_mode.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        self.lib.ruhi_session_set_keyboard_mode.restype = ctypes.c_void_p
+
+        self.lib.ruhi_session_paste_text.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        self.lib.ruhi_session_paste_text.restype = ctypes.c_void_p
+
         self.lib.ruhi_session_free_string.argtypes = [ctypes.c_void_p]
         self.lib.ruhi_session_free_string.restype = None
 
         self.data_dir = _resolve_data_dir()
         self.user_data_dir = _resolve_user_data_dir()
+        xdg_cfg = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+        self._cfg_path = xdg_cfg / "ruhi" / "config.json"
+        self._cfg_mtime: Optional[float] = None
+        if self._cfg_path.is_file():
+            try:
+                self._cfg_mtime = self._cfg_path.stat().st_mtime
+            except OSError:
+                pass
         self.config_dict = _load_user_config_dict(self.data_dir, self.user_data_dir)
         self.config_json = json.dumps(self.config_dict, ensure_ascii=False)
+        self._last_initial_kb = str(
+            self.config_dict.get("initial_keyboard_mode")
+            or self.config_dict.get("keyboard_mode")
+            or "auto"
+        ).strip()
 
         log.info(
             "Initializing RuhI session (data_dir=%s, user_data_dir=%s, display_mode=%s)",
@@ -225,6 +263,42 @@ class RuhiSessionBridge:
     def get_state(self) -> Optional[dict[str, Any]]:
         return self._take_json(self.lib.ruhi_session_get_state(self.handle))
 
+    def reload_config_if_changed(self) -> Optional[dict[str, Any]]:
+        if not self.handle or not self._cfg_path.is_file():
+            return None
+        try:
+            cur_mtime = self._cfg_path.stat().st_mtime
+        except OSError:
+            return None
+        if self._cfg_mtime is not None and cur_mtime == self._cfg_mtime:
+            return None
+        new_cfg = _load_user_config_dict(self.data_dir, self.user_data_dir)
+        new_json = json.dumps(new_cfg, ensure_ascii=False)
+        self._cfg_mtime = cur_mtime
+        if new_json == self.config_json:
+            return None
+        self.config_dict = new_cfg
+        self.config_json = new_json
+        new_initial_kb = str(
+            new_cfg.get("initial_keyboard_mode")
+            or new_cfg.get("keyboard_mode")
+            or "auto"
+        ).strip()
+        log.info("Reloading updated RuhI config from %s", self._cfg_path)
+        snap = self._take_json(
+            self.lib.ruhi_session_apply_config(self.handle, new_json.encode("utf-8"))
+        )
+        if new_initial_kb and new_initial_kb != self._last_initial_kb:
+            self._last_initial_kb = new_initial_kb
+            kb_snap = self._take_json(
+                self.lib.ruhi_session_set_keyboard_mode(
+                    self.handle, new_initial_kb.encode("utf-8")
+                )
+            )
+            if kb_snap:
+                snap = kb_snap
+        return snap
+
     def process_key(self, key_str: str) -> Optional[dict[str, Any]]:
         return self._take_json(
             self.lib.ruhi_session_process_key_str(self.handle, key_str.encode("utf-8"))
@@ -248,11 +322,126 @@ class RuhiSessionBridge:
     def reset(self) -> Optional[dict[str, Any]]:
         return self._take_json(self.lib.ruhi_session_reset(self.handle))
 
+    def paste_text(self, text: str) -> Optional[dict[str, Any]]:
+        return self._take_json(
+            self.lib.ruhi_session_paste_text(self.handle, text.encode("utf-8"))
+        )
+
     def close(self) -> None:
         if self.handle:
             log.info("Destroying RuhI session and flushing user caches")
             self.lib.ruhi_session_destroy(self.handle)
             self.handle = None
+
+
+def _is_word_run_char(ch: str) -> bool:
+    if len(ch) != 1:
+        return False
+    o = ord(ch)
+    if o < 128:
+        return ch.isalnum() or ch in ("'", "-", "_")
+    return 0x00C0 <= o <= 0x024F
+
+
+def _char_display_units(ch: str) -> float:
+    return 0.55 if ord(ch) < 128 else 1.0
+
+
+def format_comp_markup_and_caret(
+    text: str,
+    cursor_pos: int,
+    sel_start: int,
+    sel_end: int,
+    max_units: float,
+    escape_fn: Optional[Callable[[str], str]] = None,
+) -> tuple[str, Optional[int]]:
+    """Wrap composition text cleanly without breaking English/Latin words across lines."""
+    if escape_fn is None:
+        if GTK_AVAILABLE:
+            escape_fn = GLib.markup_escape_text
+        else:
+            import html as _html
+
+            escape_fn = _html.escape
+
+    n = len(text)
+    cpos = max(0, min(cursor_pos, n))
+    has_sel = sel_start >= 0 and sel_end > sel_start
+    s = max(0, min(sel_start, n)) if has_sel else -1
+    e = max(s, min(sel_end, n)) if has_sel else -1
+
+    parts: list[str] = []
+    plain_parts: list[str] = []
+    caret_byte_idx: Optional[int] = None
+    col_units = 0.0
+
+    idx = 0
+    while idx < n:
+        ch = text[idx]
+        if ch == "\n":
+            if idx == cpos and not has_sel:
+                caret_byte_idx = len("".join(plain_parts).encode("utf-8"))
+            parts.append("\n")
+            plain_parts.append("\n")
+            col_units = 0.0
+            idx += 1
+            continue
+
+        is_word_start = _is_word_run_char(ch) and (
+            idx == 0 or not _is_word_run_char(text[idx - 1])
+        )
+        if is_word_start:
+            end = idx + 1
+            run_w = _char_display_units(ch)
+            while end < n and _is_word_run_char(text[end]):
+                run_w += _char_display_units(text[end])
+                end += 1
+            if col_units > 0.0 and col_units + run_w > max_units and run_w <= max_units:
+                parts.append("\n")
+                plain_parts.append("\n")
+                col_units = 0.0
+            for k in range(idx, end):
+                wch = text[k]
+                wch_w = _char_display_units(wch)
+                if col_units > 0.0 and col_units + wch_w > max_units:
+                    parts.append("\n")
+                    plain_parts.append("\n")
+                    col_units = 0.0
+                if k == cpos and not has_sel:
+                    caret_byte_idx = len("".join(plain_parts).encode("utf-8"))
+                esc = escape_fn(wch)
+                if has_sel and s <= k < e:
+                    parts.append(
+                        f'<span background="#D2AE6D" foreground="#111111">{esc}</span>'
+                    )
+                else:
+                    parts.append(esc)
+                plain_parts.append(wch)
+                col_units += wch_w
+            idx = end
+            continue
+
+        ch_w = _char_display_units(ch)
+        if col_units > 0.0 and col_units + ch_w > max_units:
+            parts.append("\n")
+            plain_parts.append("\n")
+            col_units = 0.0
+        if idx == cpos and not has_sel:
+            caret_byte_idx = len("".join(plain_parts).encode("utf-8"))
+        esc = escape_fn(ch)
+        if has_sel and s <= idx < e:
+            parts.append(
+                f'<span background="#D2AE6D" foreground="#111111">{esc}</span>'
+            )
+        else:
+            parts.append(esc)
+        plain_parts.append(ch)
+        col_units += ch_w
+        idx += 1
+
+    if cpos == n and not has_sel:
+        caret_byte_idx = len("".join(plain_parts).encode("utf-8"))
+    return "".join(parts), caret_byte_idx
 
 
 class RuhiInputDeskWindow:
@@ -283,6 +472,7 @@ class RuhiInputDeskWindow:
         self._reposition_idle_id: Optional[int] = None
         self._caret_byte_idx: Optional[int] = None
         self._insert_mode: bool = True
+        self._css_provider: Optional[Any] = None
 
         self.win = Gtk.Window(type=Gtk.WindowType.POPUP)
         self.win.set_decorated(False)
@@ -369,6 +559,28 @@ class RuhiInputDeskWindow:
         self.ins_label.get_style_context().add_class("ruhi-ins")
         self.ins_label.set_halign(Gtk.Align.START)
 
+        self._on_action_cb: Optional[Callable[[str], None]] = None
+
+        self.lock_btn = Gtk.Button(label="鎖定")
+        self.lock_btn.set_can_focus(False)
+        self.lock_btn.set_focus_on_click(False)
+        self.lock_btn.set_relief(Gtk.ReliefStyle.NONE)
+        self.lock_btn.get_style_context().add_class("ruhi-action-btn")
+        self.lock_btn.set_tooltip_text(
+            "鎖定輸入座既有字詞，後續插字不會重算改動（快速鍵：Ctrl+L）"
+        )
+        self.lock_btn.connect("clicked", lambda _b: self._emit_action("Ctrl+L"))
+
+        self.rescue_btn = Gtk.Button(label="救援")
+        self.rescue_btn.set_can_focus(False)
+        self.rescue_btn.set_focus_on_click(False)
+        self.rescue_btn.set_relief(Gtk.ReliefStyle.NONE)
+        self.rescue_btn.get_style_context().add_class("ruhi-action-btn")
+        self.rescue_btn.set_tooltip_text(
+            "還原重算前字詞並鎖定；再按一次復原上一步（快速鍵：Ctrl+Z）"
+        )
+        self.rescue_btn.connect("clicked", lambda _b: self._emit_action("Ctrl+Z"))
+
         self.meta_label = Gtk.Label(label="")
         self.meta_label.get_style_context().add_class("ruhi-meta")
         self.meta_label.set_halign(Gtk.Align.END)
@@ -376,9 +588,29 @@ class RuhiInputDeskWindow:
 
         status_box.pack_start(self.badge_label, False, False, 0)
         status_box.pack_start(self.ins_label, False, False, 0)
+        status_box.pack_start(self.lock_btn, False, False, 0)
+        status_box.pack_start(self.rescue_btn, False, False, 0)
         status_box.pack_end(self.meta_label, True, True, 0)
         self.status_ev.add(status_box)
         self.card.pack_start(self.status_ev, False, False, 0)
+
+    def apply_config(self, cfg: dict[str, Any]) -> None:
+        self.cfg = cfg
+        self.display_mode = str(cfg.get("input_display_mode", "smart_auto")).strip().lower()
+        self.font_size = max(18, min(88, int(cfg.get("font_size", 50))))
+        self.cand_font_size = max(14, min(64, int(cfg.get("candidate_font_size", 30))))
+        self.desk_opacity = max(35, min(100, int(cfg.get("desk_opacity", 80))))
+        self.max_comp_chars = max(10, min(60, int(cfg.get("max_composition_chars", 25))))
+        self.orientation = str(cfg.get("orientation", "horizontal")).strip().lower()
+        self.is_dark = _detect_dark_theme(str(cfg.get("theme", "system")))
+        if hasattr(self, "cand_box"):
+            cand_orient = (
+                Gtk.Orientation.VERTICAL
+                if self.orientation == "vertical"
+                else Gtk.Orientation.HORIZONTAL
+            )
+            self.cand_box.set_orientation(cand_orient)
+        self._install_css()
 
     def _install_css(self) -> None:
         alpha = self.desk_opacity / 100.0
@@ -483,6 +715,24 @@ class RuhiInputDeskWindow:
             font-size: {meta_px}px;
             font-weight: 700;
         }}
+        .ruhi-action-btn {{
+            background-image: none;
+            background-color: rgba(210, 174, 109, 0.14);
+            color: {badge_fg};
+            border: 1px solid rgba(210, 174, 109, 0.42);
+            border-radius: 999px;
+            padding: 1px 9px;
+            min-height: 0px;
+            min-width: 0px;
+            font-family: "Noto Sans CJK TC", "Noto Sans CJK HK", sans-serif;
+            font-size: {meta_px}px;
+            font-weight: 600;
+        }}
+        .ruhi-action-btn:hover {{
+            background-color: {cand_active_bg};
+            color: {cand_active_fg};
+            border-color: {border};
+        }}
         .ruhi-meta {{
             color: {meta_fg};
             font-family: "Noto Sans CJK TC", "Noto Sans CJK HK", sans-serif;
@@ -493,9 +743,12 @@ class RuhiInputDeskWindow:
         provider.load_from_data(css.encode("utf-8"))
         screen = Gdk.Screen.get_default()
         if screen is not None:
+            if getattr(self, "_css_provider", None) is not None:
+                Gtk.StyleContext.remove_provider_for_screen(screen, self._css_provider)
             Gtk.StyleContext.add_provider_for_screen(
                 screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
             )
+            self._css_provider = provider
 
     def _on_status_press(self, _widget: Any, event: Any) -> bool:
         if event.button == 1:
@@ -596,45 +849,17 @@ class RuhiInputDeskWindow:
     def _format_comp_markup(
         self, text: str, cursor_pos: int, sel_start: int, sel_end: int
     ) -> str:
-        n = len(text)
-        cpos = max(0, min(cursor_pos, n))
-        has_sel = sel_start >= 0 and sel_end > sel_start
-        s = max(0, min(sel_start, n)) if has_sel else -1
-        e = max(s, min(sel_end, n)) if has_sel else -1
-
-        parts: list[str] = []
-        plain_parts: list[str] = []
-        caret_byte_idx: Optional[int] = None
-        col_units = 0.0
         max_units = float(self._effective_max_comp_chars())
-        for idx, ch in enumerate(text):
-            if ch == "\n":
-                if idx == cpos and not has_sel:
-                    caret_byte_idx = len("".join(plain_parts).encode("utf-8"))
-                parts.append("\n")
-                plain_parts.append("\n")
-                col_units = 0.0
-                continue
-            ch_w = 0.55 if ord(ch) < 128 else 1.0
-            if col_units > 0.0 and col_units + ch_w > max_units:
-                parts.append("\n")
-                plain_parts.append("\n")
-                col_units = 0.0
-            if idx == cpos and not has_sel:
-                caret_byte_idx = len("".join(plain_parts).encode("utf-8"))
-            esc = GLib.markup_escape_text(ch)
-            if has_sel and s <= idx < e:
-                parts.append(
-                    f'<span background="#D2AE6D" foreground="#111111">{esc}</span>'
-                )
-            else:
-                parts.append(esc)
-            plain_parts.append(ch)
-            col_units += ch_w
-        if cpos == n and not has_sel:
-            caret_byte_idx = len("".join(plain_parts).encode("utf-8"))
+        markup, caret_byte_idx = format_comp_markup_and_caret(
+            text,
+            cursor_pos,
+            sel_start,
+            sel_end,
+            max_units,
+            GLib.markup_escape_text,
+        )
         self._caret_byte_idx = caret_byte_idx
-        return "".join(parts)
+        return markup
 
     def _resize_and_reposition(self) -> bool:
         self._reposition_idle_id = None
@@ -700,8 +925,14 @@ class RuhiInputDeskWindow:
         self.card.show()
         self.status_ev.show_all()
         self.ins_label.hide()
+        self.lock_btn.hide()
+        self.rescue_btn.hide()
         self._schedule_layout()
         self._toast_timer_id = GLib.timeout_add(1200, self._on_toast_timeout)
+
+    def _emit_action(self, key_name: str) -> None:
+        if self._on_action_cb is not None:
+            self._on_action_cb(key_name)
 
     def _on_toast_timeout(self) -> bool:
         self._toast_timer_id = None
@@ -714,9 +945,11 @@ class RuhiInputDeskWindow:
         mode_badge: str,
         fullwidth_mode: bool,
         on_select: Callable[[int], None],
+        on_action: Optional[Callable[[str], None]] = None,
     ) -> None:
         self._cancel_toast_timer()
         self._on_select_cb = on_select
+        self._on_action_cb = on_action
         has_buffer = bool(snap.get("has_buffer", False))
         show_candidates = bool(snap.get("show_candidates", False))
         composed = snap.get("composed", "") or ""
@@ -788,7 +1021,15 @@ class RuhiInputDeskWindow:
             self.cand_sep.show()
             self.cand_box.show_all()
         else:
-            self.meta_label.set_text("↓ 選字 · ↑ 選詞 · Enter 送出 · 拖曳底部可移動")
+            status_msg = str(snap.get("status_message") or "").strip()
+            sel_s = int(snap.get("selection_start", -1)) if composed else -1
+            sel_e = int(snap.get("selection_end", -1)) if composed else -1
+            if status_msg:
+                self.meta_label.set_text(status_msg)
+            elif sel_s >= 0 and sel_e > sel_s:
+                self.meta_label.set_text("Enter 加／退詞 · Shift+Enter 抑制 · Esc 取消標記")
+            else:
+                self.meta_label.set_text("↓ 選字 · ↑ 選詞 · Enter 送出 · 拖曳底部可移動")
             self.cand_sep.hide()
             self.cand_box.hide()
 
@@ -806,6 +1047,12 @@ class RuhiInputDeskWindow:
             ctx_ins.add_class("ruhi-ovr")
         self.status_sep.show()
         self.status_ev.show_all()
+        if has_buffer:
+            self.lock_btn.show()
+            self.rescue_btn.show()
+        else:
+            self.lock_btn.hide()
+            self.rescue_btn.hide()
 
         self.card.show()
         self.win.show()
@@ -885,6 +1132,14 @@ _KP_DIGITS = {
     IBus.KEY_KP_9: "9",
 }
 
+_KP_OPS = {
+    IBus.KEY_KP_Add: "KP_Add",
+    IBus.KEY_KP_Subtract: "KP_Subtract",
+    IBus.KEY_KP_Multiply: "KP_Multiply",
+    IBus.KEY_KP_Divide: "KP_Divide",
+    IBus.KEY_KP_Equal: "KP_Equal",
+}
+
 _CTRL_PUNCT_CHARS = set(",.';:`~/?![]\\-=\"<>")
 
 
@@ -894,7 +1149,12 @@ def map_key_to_ruhi(
     has_shift: bool,
     has_buffer: bool,
     fullwidth_mode: bool,
+    keyboard_mode: str = "auto",
 ) -> str:
+    kb_low = (keyboard_mode or "").strip().lower()
+    is_en_mode = kb_low in ("english", "en", "latin", "western", "euro", "sanskrit")
+    is_four_corner = kb_low in ("four_corner", "4corner", "fc")
+
     if has_ctrl:
         if has_buffer:
             if keyval == IBus.KEY_BackSpace and not has_shift:
@@ -911,10 +1171,20 @@ def map_key_to_ruhi(
                 return "Ctrl+Shift+Left" if has_shift else "Ctrl+Left"
             if keyval in (IBus.KEY_Right, IBus.KEY_KP_Right):
                 return "Ctrl+Shift+Right" if has_shift else "Ctrl+Right"
+            if keyval in (IBus.KEY_Home, IBus.KEY_KP_Home):
+                return "Ctrl+Shift+Home" if has_shift else "Ctrl+Home"
+            if keyval in (IBus.KEY_End, IBus.KEY_KP_End):
+                return "Ctrl+Shift+End" if has_shift else "Ctrl+End"
             if keyval in (IBus.KEY_a, IBus.KEY_A) and not has_shift:
                 return "Ctrl+A"
-        # Forward Ctrl + punctuation (e.g., Ctrl+, / Ctrl+. / Ctrl+' / Ctrl+`) for Chinese symbols
-        if 0x21 <= keyval <= 0x7E:
+            if keyval in (IBus.KEY_l, IBus.KEY_L) and not has_shift:
+                return "Ctrl+L"
+            if keyval in (IBus.KEY_z, IBus.KEY_Z):
+                return "Ctrl+Shift+Z" if has_shift else "Ctrl+Z"
+            if keyval in (IBus.KEY_y, IBus.KEY_Y, IBus.KEY_r, IBus.KEY_R) and not has_shift:
+                return "Ctrl+Y"
+        # Forward Ctrl + punctuation only when desk has buffer and not in English mode
+        if has_buffer and not is_en_mode and 0x21 <= keyval <= 0x7E:
             ch = chr(keyval)
             if ch in _CTRL_PUNCT_CHARS:
                 return f"Ctrl+Shift+{ch}" if has_shift else f"Ctrl+{ch}"
@@ -947,7 +1217,7 @@ def map_key_to_ruhi(
     if keyval == IBus.KEY_ISO_Left_Tab:
         return "Shift+Tab" if has_buffer else ""
 
-    if keyval == IBus.KEY_space:
+    if keyval in (IBus.KEY_space, IBus.KEY_KP_Space):
         if not has_buffer and not fullwidth_mode:
             return ""
         return "Space"
@@ -986,8 +1256,18 @@ def map_key_to_ruhi(
     if keyval in (IBus.KEY_Page_Down, IBus.KEY_KP_Page_Down):
         return "PageDown" if has_buffer else ""
 
+    if keyval in (IBus.KEY_KP_Decimal, IBus.KEY_KP_Separator):
+        return "KP_Decimal" if (has_buffer or is_four_corner) else ""
+
     if keyval in _KP_DIGITS:
-        return _KP_DIGITS[keyval]
+        if has_buffer or fullwidth_mode or is_four_corner:
+            return _KP_DIGITS[keyval]
+        return ""
+
+    if keyval in _KP_OPS:
+        if has_buffer or is_four_corner:
+            return _KP_OPS[keyval]
+        return ""
 
     if 0x21 <= keyval <= 0x7E:
         return chr(keyval)
@@ -1009,6 +1289,8 @@ class RuhiIBusEngine(IBus.Engine):
         self._keyboard_mode: str = "auto"
         self._page_size: int = 9
         self._page_start: int = 0
+        self._last_snap: Optional[dict[str, Any]] = None
+        self._last_cfg_check_mono: float = 0.0
 
         self._prop_list = IBus.PropList()
         self._mode_prop = IBus.Property(
@@ -1064,6 +1346,21 @@ class RuhiIBusEngine(IBus.Engine):
         )
         self._prop_list.append(self._fullwidth_prop)
 
+        self._settings_prop = IBus.Property(
+            key="OpenSettings",
+            prop_type=IBus.PropType.NORMAL,
+            label=IBus.Text.new_from_string("⚙ 如喜偏好設定中心..."),
+            icon="",
+            tooltip=IBus.Text.new_from_string(
+                "開啟統一跨平台偏好設定中心（外觀、鍵盤、自訂詞庫與進階設定）"
+            ),
+            sensitive=True,
+            visible=True,
+            state=IBus.PropState.UNCHECKED,
+            sub_props=None,
+        )
+        self._prop_list.append(self._settings_prop)
+
     def _ensure_bridge(self) -> Optional[RuhiSessionBridge]:
         if self._bridge is None:
             try:
@@ -1083,6 +1380,28 @@ class RuhiIBusEngine(IBus.Engine):
                 log.exception("Failed to initialize RuhI session bridge: %s", exc)
                 return None
         return self._bridge
+
+    def _maybe_reload_config(self, force: bool = False) -> None:
+        bridge = self._bridge
+        if bridge is None:
+            return
+        now = time.monotonic()
+        if not force and (now - self._last_cfg_check_mono) < 1.0:
+            return
+        self._last_cfg_check_mono = now
+        snap = bridge.reload_config_if_changed()
+        if snap is None:
+            return
+        mode_cfg = str(
+            bridge.config_dict.get("input_display_mode", "smart_auto")
+        ).strip().lower()
+        self._use_floating_desk = GTK_AVAILABLE and (mode_cfg != "inline_underline")
+        if self._desk is not None:
+            self._desk.apply_config(bridge.config_dict)
+        elif self._use_floating_desk and GTK_AVAILABLE:
+            self._desk = get_shared_desk(bridge.config_dict)
+        self._sync_cached_state(snap)
+        self._refresh_status_props()
 
     def _sync_cached_state(self, snap: dict[str, Any]) -> None:
         self._has_buffer = bool(snap.get("has_buffer", False))
@@ -1122,12 +1441,18 @@ class RuhiIBusEngine(IBus.Engine):
         if bridge is not None:
             self._apply_snapshot(bridge.select_candidate(global_idx))
 
+    def _on_desk_action_clicked(self, key_name: str) -> None:
+        bridge = self._ensure_bridge()
+        if bridge is not None:
+            self._apply_snapshot(bridge.process_key(key_name))
+
     def _apply_snapshot(self, snap: Optional[dict[str, Any]], is_mode_toggle: bool = False) -> None:
         if not snap:
             return
 
         prev_badge = self._mode_badge
         prev_fw = self._fullwidth_mode
+        self._last_snap = snap
         self._sync_cached_state(snap)
 
         committed = snap.get("committed_chunk", "")
@@ -1150,6 +1475,7 @@ class RuhiIBusEngine(IBus.Engine):
                     self._mode_badge,
                     self._fullwidth_mode,
                     self._on_desk_candidate_clicked,
+                    self._on_desk_action_clicked,
                 )
         else:
             if self._desk is not None:
@@ -1189,8 +1515,14 @@ class RuhiIBusEngine(IBus.Engine):
         else:
             self.hide_preedit_text()
 
-        if has_buffer or show_candidates:
-            aux = f"[如喜 | {self._mode_badge}{'·全' if self._fullwidth_mode else ''}]"
+        status_msg = str(snap.get("status_message") or "").strip()
+        if has_buffer or show_candidates or status_msg:
+            if status_msg:
+                aux = f"[如喜 | {self._mode_badge}{'·全' if self._fullwidth_mode else ''}] {status_msg}"
+            elif composed and sel_start >= 0 and sel_end > sel_start:
+                aux = f"[如喜 | {self._mode_badge}{'·全' if self._fullwidth_mode else ''}] Enter 加／退詞 · Shift+Enter 抑制"
+            else:
+                aux = f"[如喜 | {self._mode_badge}{'·全' if self._fullwidth_mode else ''}]"
             self.update_auxiliary_text(IBus.Text.new_from_string(aux), True)
         else:
             self.hide_auxiliary_text()
@@ -1227,33 +1559,34 @@ class RuhiIBusEngine(IBus.Engine):
             self._desk.set_cursor_location(x, y, w, h)
 
     def do_enable(self) -> None:
-        self._ensure_bridge()
+        bridge = self._ensure_bridge()
         self.register_properties(self._prop_list)
+        if bridge:
+            snap = bridge.get_state()
+            if snap and snap.get("has_buffer"):
+                self._apply_snapshot(snap)
         self._refresh_status_props()
 
     def do_disable(self) -> None:
-        bridge = self._bridge
-        if bridge and self._has_buffer:
-            self._apply_snapshot(bridge.commit_all())
         self._clear_ui()
 
     def do_focus_in(self) -> None:
-        self._ensure_bridge()
+        bridge = self._ensure_bridge()
+        self._maybe_reload_config(force=True)
         self.register_properties(self._prop_list)
+        if bridge:
+            snap = bridge.get_state()
+            if snap and snap.get("has_buffer"):
+                self._apply_snapshot(snap)
         self._refresh_status_props()
 
     def do_focus_out(self) -> None:
-        bridge = self._bridge
-        if bridge and self._has_buffer:
-            self._apply_snapshot(bridge.commit_all())
         self._clear_ui()
 
     def do_reset(self) -> None:
-        bridge = self._bridge
-        if bridge and self._has_buffer:
-            self._apply_snapshot(bridge.reset())
-        else:
-            self._clear_ui()
+        # GNOME 螢幕擷取、切換輸入法或焦點短暫跳脫會觸發 IBus reset；
+        # 僅隱藏浮動視窗與預編 UI，絕不清空共享輸入座草稿（顯式清除請按 Escape）。
+        self._clear_ui()
 
     def do_property_activate(self, prop_name: str, state: int) -> None:
         bridge = self._ensure_bridge()
@@ -1272,6 +1605,28 @@ class RuhiIBusEngine(IBus.Engine):
             self._clear_ui()
             self._apply_snapshot(bridge.get_state())
             self._refresh_status_props()
+        elif prop_name == "OpenSettings":
+            exe = self._find_settings_executable()
+            if exe:
+                try:
+                    subprocess.Popen([exe], start_new_session=True)
+                except Exception as exc:
+                    log.warning("Failed to launch %s: %s", exe, exc)
+            else:
+                log.warning("ruhi-settings binary not found")
+
+    @staticmethod
+    def _find_settings_executable() -> Optional[str]:
+        candidates = [
+            Path.home() / ".local" / "bin" / "ruhi-settings",
+            Path("/usr/local/bin/ruhi-settings"),
+            Path("/usr/bin/ruhi-settings"),
+            Path(__file__).resolve().parents[2] / "ruhi-settings" / "target" / "release" / "ruhi-settings",
+        ]
+        for p in candidates:
+            if p.is_file() and os.access(p, os.X_OK):
+                return str(p)
+        return shutil.which("ruhi-settings")
 
     def do_candidate_clicked(self, index: int, button: int, state: int) -> None:
         bridge = self._ensure_bridge()
@@ -1313,9 +1668,17 @@ class RuhiIBusEngine(IBus.Engine):
         bridge = self._ensure_bridge()
         if not bridge:
             return False
+        self._maybe_reload_config(force=False)
 
         # CapsLock switches Chinese <-> English / cycles enabled modes
         if keyval == IBus.KEY_Caps_Lock:
+            capslock_cfg = (
+                str(bridge.config_dict.get("capslock_switch", "english_direct"))
+                .strip()
+                .lower()
+            )
+            if not has_ctrl and not has_shift and capslock_cfg == "none":
+                return False
             if has_ctrl and not has_shift:
                 snap = bridge.cycle_mode(True)
             elif has_shift and not has_ctrl:
@@ -1331,6 +1694,8 @@ class RuhiIBusEngine(IBus.Engine):
 
         # Shift + Space toggles fullwidth / halfwidth
         if keyval == IBus.KEY_space and has_shift and not has_ctrl:
+            if not bool(bridge.config_dict.get("shift_space_toggle_fullwidth", True)):
+                return False
             snap = bridge.toggle_fullwidth()
             if snap:
                 self._apply_snapshot(snap, is_mode_toggle=True)
@@ -1345,10 +1710,73 @@ class RuhiIBusEngine(IBus.Engine):
             elif 0x61 <= eff_keyval <= 0x7A and has_shift:
                 eff_keyval -= 32
 
+        # Clipboard parity inside Input Desk (Ctrl+C/X/V, Ctrl+Insert, Shift+Delete, Shift+Insert)
+        if self._has_buffer and GTK_AVAILABLE:
+            is_copy = (
+                has_ctrl
+                and not has_shift
+                and eff_keyval
+                in (IBus.KEY_c, IBus.KEY_C, IBus.KEY_Insert, IBus.KEY_KP_Insert)
+            )
+            is_cut_ctrl = (
+                has_ctrl and not has_shift and eff_keyval in (IBus.KEY_x, IBus.KEY_X)
+            )
+            is_cut_shift = (
+                not has_ctrl
+                and has_shift
+                and eff_keyval in (IBus.KEY_Delete, IBus.KEY_KP_Delete)
+            )
+            is_paste = (
+                has_ctrl and not has_shift and eff_keyval in (IBus.KEY_v, IBus.KEY_V)
+            ) or (
+                not has_ctrl
+                and has_shift
+                and eff_keyval in (IBus.KEY_Insert, IBus.KEY_KP_Insert)
+            )
+            if is_copy or is_cut_ctrl or is_cut_shift or is_paste:
+                snap_cur = self._last_snap or bridge.get_state() or {}
+                comp_cur = snap_cur.get("composed", "") or ""
+                sel_s = int(snap_cur.get("selection_start", -1))
+                sel_e = int(snap_cur.get("selection_end", -1))
+                show_cands = bool(snap_cur.get("show_candidates", False))
+                has_manual_sel = (
+                    not show_cands
+                    and sel_s >= 0
+                    and sel_e > sel_s
+                    and sel_e <= len(comp_cur)
+                )
+                cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+                if is_copy:
+                    if has_manual_sel:
+                        cb.set_text(comp_cur[sel_s:sel_e], -1)
+                        cb.store()
+                        return True
+                    self._apply_snapshot(bridge.reset())
+                    return True
+                if is_cut_ctrl or (is_cut_shift and has_manual_sel):
+                    if has_manual_sel:
+                        cb.set_text(comp_cur[sel_s:sel_e], -1)
+                        cb.store()
+                        self._apply_snapshot(bridge.process_key("Delete"))
+                    return True
+                if is_paste:
+                    pasted = cb.wait_for_text()
+                    if pasted:
+                        self._apply_snapshot(bridge.paste_text(pasted))
+                    return True
+
         ruhi_key = map_key_to_ruhi(
-            eff_keyval, has_ctrl, has_shift, self._has_buffer, self._fullwidth_mode
+            eff_keyval,
+            has_ctrl,
+            has_shift,
+            self._has_buffer,
+            self._fullwidth_mode,
+            self._keyboard_mode,
         )
         if not ruhi_key:
+            # Global Ctrl protection when Input Desk is active (matches Windows TSF)
+            if has_ctrl and self._has_buffer:
+                return True
             return False
 
         snap = bridge.process_key(ruhi_key)
@@ -1380,7 +1808,22 @@ class RuhiIBusEngine(IBus.Engine):
 
 
 class RuhiIBusApp:
+    @staticmethod
+    def _resolve_icon_path() -> str:
+        candidates = [
+            Path.home() / ".local" / "share" / "icons" / "hicolor" / "scalable" / "apps" / "ruhi.svg",
+            Path("/usr/share/icons/hicolor/scalable/apps/ruhi.svg"),
+            Path(__file__).resolve().parents[2] / "LOGO.svg",
+        ]
+        for p in candidates:
+            if p.is_file():
+                return str(p)
+        return "ruhi"
+
     def __init__(self, exec_by_ibus: bool) -> None:
+        self._bus_setup(exec_by_ibus)
+
+    def _bus_setup(self, exec_by_ibus: bool) -> None:
         IBus.init()
         self.use_gtk_loop = GTK_AVAILABLE
         self.mainloop = None if self.use_gtk_loop else GLib.MainLoop()
@@ -1395,7 +1838,7 @@ class RuhiIBusApp:
             comp = IBus.Component.new(
                 "org.freedesktop.IBus.RuhI",
                 "RuhI (如喜) Universal Chinese Input Method",
-                "0.9.9",
+                "0.9.26.12.13",
                 "Apache-2.0",
                 "RuhOS Community",
                 "https://github.com/Yuktesha/ruhi",
@@ -1409,7 +1852,7 @@ class RuhiIBusApp:
                 "zh_TW",
                 "Apache-2.0",
                 "RuhOS Community",
-                "/home/yuktesha/ATGprjs/ruhi/LOGO.svg",
+                self._resolve_icon_path(),
                 "us",
             )
             comp.add_engine(engine)

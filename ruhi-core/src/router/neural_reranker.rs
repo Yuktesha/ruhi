@@ -1738,9 +1738,22 @@ mod tests {
         assert!(decode_response(b"RNR1truncated").is_none());
     }
 
+    fn lock_reranker_test() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+        LOCK.get_or_init(|| std::sync::Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[cfg(unix)]
+    const NONEXISTENT_TEST_PIPE: &str = "/tmp/ruhi_nonexistent_test_pipe_99999.sock";
+    #[cfg(not(unix))]
+    const NONEXISTENT_TEST_PIPE: &str = r"\\.\pipe\RuhI_NonExistent_TestPipe_99999";
+
     #[test]
     fn test_missing_pipe_graceful_fallback_and_backoff() {
-        set_pipe_name_for_test(r"\\.\pipe\RuhI_NonExistent_TestPipe_99999");
+        let _guard = lock_reranker_test();
+        set_pipe_name_for_test(NONEXISTENT_TEST_PIPE);
         set_runtime_config(true, 0.5, 15);
 
         let mk = |w: &str| vec![LatticeNode::new(0, w.chars().count(), w, 500, "")];
@@ -1760,12 +1773,14 @@ mod tests {
         assert!(el2 < Duration::from_millis(5), "backoff should be immediate: {:?}", el2);
 
         // 還原預設關閉狀態
-        set_pipe_name_for_test(DEFAULT_PIPE_NAME);
         set_runtime_config(false, 0.5, 15);
+        set_pipe_name_for_test(DEFAULT_PIPE_NAME);
     }
 
     #[test]
     fn test_sidecar_paths_and_missing_binary_safe_noop() {
+        let _guard = lock_reranker_test();
+        set_pipe_name_for_test(NONEXISTENT_TEST_PIPE);
         set_runtime_config(true, 0.5, 25);
         set_sidecar_paths(
             Some(std::path::PathBuf::from(r"C:\__ruhi_nonexistent__\ruhi_reranker.exe")),
@@ -1774,6 +1789,7 @@ mod tests {
         assert!(!ensure_sidecar_running_async());
         set_sidecar_paths(None, None);
         set_runtime_config(false, 0.5, 25);
+        set_pipe_name_for_test(DEFAULT_PIPE_NAME);
     }
 
     #[test]

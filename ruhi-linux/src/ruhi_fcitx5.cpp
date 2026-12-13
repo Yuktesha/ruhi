@@ -313,6 +313,13 @@ std::string RuhiFcitx5Engine::mapKeyToRuhiString(const fcitx::Key &key,
         if ((sym == FcitxKey_a || sym == FcitxKey_A) && !hasShift) {
             return "Ctrl+A";
         }
+        if (sym == FcitxKey_z || sym == FcitxKey_Z) {
+            return hasShift ? "Ctrl+Shift+Z" : "Ctrl+Z";
+        }
+        if ((sym == FcitxKey_y || sym == FcitxKey_Y || sym == FcitxKey_r || sym == FcitxKey_R) &&
+            !hasShift) {
+            return "Ctrl+Y";
+        }
         return {};
     }
 
@@ -333,6 +340,9 @@ std::string RuhiFcitx5Engine::mapKeyToRuhiString(const fcitx::Key &key,
     case FcitxKey_Delete:
         return hasBuffer ? "Delete" : std::string();
 
+    case FcitxKey_Insert:
+        return (hasBuffer && !hasShift) ? "Insert" : std::string();
+
     case FcitxKey_Escape:
         return hasBuffer ? "Escape" : std::string();
 
@@ -346,6 +356,7 @@ std::string RuhiFcitx5Engine::mapKeyToRuhiString(const fcitx::Key &key,
         return hasBuffer ? "Shift+Tab" : std::string();
 
     case FcitxKey_space:
+    case FcitxKey_KP_Space:
         // Shift+Space 已於 keyEvent 前段處理全半形切換；未組字且半形時將空白鍵直接放行予應用程式
         if (!hasBuffer && !fullwidthMode) {
             return {};
@@ -391,6 +402,10 @@ std::string RuhiFcitx5Engine::mapKeyToRuhiString(const fcitx::Key &key,
     case FcitxKey_Page_Down:
         return hasBuffer ? "PageDown" : std::string();
 
+    case FcitxKey_KP_Decimal:
+    case FcitxKey_KP_Separator:
+        return hasBuffer ? "KP_Decimal" : std::string();
+
     case FcitxKey_KP_0:
     case FcitxKey_KP_1:
     case FcitxKey_KP_2:
@@ -401,9 +416,23 @@ std::string RuhiFcitx5Engine::mapKeyToRuhiString(const fcitx::Key &key,
     case FcitxKey_KP_7:
     case FcitxKey_KP_8:
     case FcitxKey_KP_9: {
+        if (!hasBuffer && !fullwidthMode) {
+            return {};
+        }
         const char digit = static_cast<char>('0' + (sym - FcitxKey_KP_0));
         return std::string(1, digit);
     }
+
+    case FcitxKey_KP_Add:
+        return hasBuffer ? "KP_Add" : std::string();
+    case FcitxKey_KP_Subtract:
+        return hasBuffer ? "KP_Subtract" : std::string();
+    case FcitxKey_KP_Multiply:
+        return hasBuffer ? "KP_Multiply" : std::string();
+    case FcitxKey_KP_Divide:
+        return hasBuffer ? "KP_Divide" : std::string();
+    case FcitxKey_KP_Equal:
+        return hasBuffer ? "KP_Equal" : std::string();
 
     default:
         break;
@@ -572,13 +601,6 @@ void RuhiFcitx5Engine::deactivate(const fcitx::InputMethodEntry &entry,
     FCITX_UNUSED(entry);
     auto *ic = event.inputContext();
     if (!ic) {
-        return;
-    }
-    auto *state = ic->propertyFor(&factory_);
-    if (state && state->session() && state->hasBuffer()) {
-        const std::string snap =
-            takeRuhiString(ruhi_session_commit_all(state->session()));
-        applySnapshot(ic, state, snap);
         return;
     }
     clearInputPanel(ic);

@@ -11,8 +11,8 @@ android {
     applicationId = "org.ruhos.ruhi.ime"
     minSdk = 29
     targetSdk = 36
-    versionCode = 14
-    versionName = "0.9.9.12.6"
+    versionCode = 15
+    versionName = "0.9.26.12.13"
 
     val abisProp = providers.gradleProperty("ruhiAbis").orNull
     val abis =

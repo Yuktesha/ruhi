@@ -1718,6 +1718,66 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
         self.user_word_indices.dedup();
     }
 
+    /// 自記憶體索引即時移除指定自建詞條（與 Windows TSF 退詞同步）
+    pub fn remove_user_word_in_memory(&mut self, word: &str) -> bool {
+        let Some(candidates) = self.word_index.get(word) else {
+            return false;
+        };
+        let targets: Vec<usize> = candidates
+            .iter()
+            .copied()
+            .filter(|&idx| {
+                self.entries
+                    .get(idx)
+                    .map(|e| e.category == "user" || e.is_user_word)
+                    .unwrap_or(false)
+            })
+            .collect();
+        if targets.is_empty() {
+            return false;
+        }
+        let target_set: std::collections::HashSet<usize> = targets.iter().copied().collect();
+        for &idx in &targets {
+            if let Some(e) = self.entries.get_mut(idx) {
+                e.is_user_word = false;
+                e.weight = 0;
+                e.category = "deleted_user".to_string();
+                e.custom_abbrevs.clear();
+            }
+        }
+        self.user_word_indices.retain(|idx| !target_set.contains(idx));
+        for list in self.user_abbrev_index.values_mut() {
+            list.retain(|idx| !target_set.contains(idx));
+        }
+        self.user_abbrev_index.retain(|_, v| !v.is_empty());
+        for list in self.word_index.values_mut() {
+            list.retain(|idx| !target_set.contains(idx));
+        }
+        self.word_index.retain(|_, v| !v.is_empty());
+        for list in self.bopomofo_index.values_mut() {
+            list.retain(|idx| !target_set.contains(idx));
+        }
+        self.bopomofo_index.retain(|_, v| !v.is_empty());
+        for list in self.notone_index.values_mut() {
+            list.retain(|idx| !target_set.contains(idx));
+        }
+        self.notone_index.retain(|_, v| !v.is_empty());
+        for list in self.headcode_index.values_mut() {
+            list.retain(|idx| !target_set.contains(idx));
+        }
+        self.headcode_index.retain(|_, v| !v.is_empty());
+
+        crate::router::onomastics::clear_user_onomastic_registry();
+        let remaining_user_indices = self.user_word_indices.clone();
+        for idx in remaining_user_indices {
+            if let Some(entry) = self.entries.get(idx).cloned() {
+                self.sync_user_onomastic_entry(&entry);
+            }
+        }
+        bump_lexicon_mutation_epoch();
+        true
+    }
+
     /// 將記憶體中已去重、清洗並完成語體分級之核心詞庫，無損匯出為單一統整詞庫 `lexicon_core.tsv`
     pub fn export_unified_core_tsv<P: AsRef<Path>>(&self, path: P) -> Result<usize, std::io::Error> {
         use std::io::{BufWriter, Write};

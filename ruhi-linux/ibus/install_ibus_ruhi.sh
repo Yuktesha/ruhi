@@ -4,7 +4,14 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 echo "[1/4] 註冊如喜 IBus 元件到系統目錄（需要輸入一次 Linux 密碼）..."
-sudo cp "${SCRIPT_DIR}/ruhi.xml" /usr/share/ibus/component/ruhi.xml
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+TMP_XML="$(mktemp)"
+trap 'rm -f "${TMP_XML}"' EXIT
+sed \
+  -e "s|/usr/libexec/ibus-engine-ruhi|${HOME}/.local/libexec/ibus-engine-ruhi|g" \
+  -e "s|/usr/share/icons/hicolor/scalable/apps/ruhi.svg|${REPO_ROOT}/LOGO.svg|g" \
+  "${SCRIPT_DIR}/ruhi.xml" > "${TMP_XML}"
+sudo cp "${TMP_XML}" /usr/share/ibus/component/ruhi.xml
 sudo chmod 644 /usr/share/ibus/component/ruhi.xml
 
 echo "[2/4] 更新 IBus 引擎快取..."

@@ -113,4 +113,5 @@ jobs:
           path: |
             dist/RuhI_v*_Linux_x86_64.tar.gz*
             dist/fcitx5-ruhi_*_amd64.deb*
+            dist/ibus-ruhi_*_amd64.deb*
           if-no-files-found: error

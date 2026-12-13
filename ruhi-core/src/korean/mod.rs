@@ -44,6 +44,18 @@ impl Default for KoreanEngine {
     }
 }
 
+impl Drop for KoreanEngine {
+    fn drop(&mut self) {
+        let eng_id = self as *const Self as usize;
+        if let Ok(mut g) = korean_dubeolsik_mode_store().lock() {
+            g.remove(&eng_id);
+        }
+        if let Ok(mut g) = korean_session_prefs_store().lock() {
+            g.remove(&eng_id);
+        }
+    }
+}
+
 impl KoreanEngine {
     pub fn new() -> Self {
         Self {

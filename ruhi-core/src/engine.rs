@@ -397,6 +397,13 @@ impl Default for RuhiEngine {
     }
 }
 
+impl Drop for RuhiEngine {
+    fn drop(&mut self) {
+        let eng_id = self as *const Self as usize;
+        crate::router::neural_reranker::clear_committed_context(eng_id);
+    }
+}
+
 impl RuhiEngine {
     pub fn set_classical_mode(&mut self, mode: crate::router::ClassicalRegisterMode) {
         self.router.classical_mode = mode;

@@ -37,8 +37,17 @@ pub fn default_header_comments() -> Vec<String> {
     ]
 }
 
-/// 解析 `user_dict.tsv` 路徑（位於安裝根目錄或專案根目錄）
+/// 解析 `user_dict.tsv` 路徑（Windows 位於根目錄；Linux / macOS 優先使用 `$XDG_DATA_HOME/ruhi/user_dict.tsv` 與輸入法即時同步）
 pub fn resolve_user_dict_path(root: &Path) -> PathBuf {
+    #[cfg(not(target_os = "windows"))]
+    {
+        if !root.starts_with(std::env::temp_dir()) {
+            let xdg_data_ruhi = crate::config_sync::linux_xdg_data_dir();
+            if xdg_data_ruhi.is_dir() {
+                return xdg_data_ruhi.join("user_dict.tsv");
+            }
+        }
+    }
     root.join("user_dict.tsv")
 }
 

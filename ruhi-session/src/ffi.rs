@@ -171,6 +171,17 @@ pub extern "C" fn ruhi_session_set_cursor_pos(handle: *mut c_void, pos: i32) -> 
 }
 
 #[no_mangle]
+pub extern "C" fn ruhi_session_paste_text(
+    handle: *mut c_void,
+    text_str: *const c_char,
+) -> *mut c_char {
+    let Some(text) = c_str_to_rust(text_str) else {
+        return std::ptr::null_mut();
+    };
+    with_session(handle, |sess| sess.paste_text(text))
+}
+
+#[no_mangle]
 pub extern "C" fn ruhi_session_free_string(ptr: *mut c_char) {
     if ptr.is_null() {
         return;

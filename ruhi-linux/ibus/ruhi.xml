@@ -3,11 +3,11 @@
 <component>
     <name>org.freedesktop.IBus.RuhI</name>
     <description>RuhI (如喜) Universal Chinese Input Method</description>
-    <version>0.9.9</version>
+    <version>0.9.26.12.13</version>
     <license>Apache-2.0</license>
     <author>RuhOS Community</author>
     <homepage>https://github.com/Yuktesha/ruhi</homepage>
-    <exec>/home/yuktesha/.local/libexec/ibus-engine-ruhi --ibus</exec>
+    <exec>/usr/libexec/ibus-engine-ruhi --ibus</exec>
     <textdomain>ibus-ruhi</textdomain>
     <engines>
         <engine>
@@ -17,9 +17,9 @@
             <language>zh_TW</language>
             <license>Apache-2.0</license>
             <author>RuhOS Community</author>
-            <icon>/home/yuktesha/ATGprjs/ruhi/LOGO.svg</icon>
+            <icon>/usr/share/icons/hicolor/scalable/apps/ruhi.svg</icon>
             <layout>us</layout>
-            <version>0.9.9</version>
+            <version>0.9.26.12.13</version>
             <rank>99</rank>
             <icon_prop_key>InputMode</icon_prop_key>
             <symbol>&#x559C;</symbol>

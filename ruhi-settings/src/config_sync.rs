@@ -547,8 +547,56 @@ pub struct RuhiSettings {
     pub ai_and_privacy: AiPrivacySettings,
 }
 
-/// 自動解析如喜專案根目錄 (`C:\ATGprjs\ruhi`)
+#[cfg(not(target_os = "windows"))]
+pub fn linux_xdg_config_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+        .or_else(|| dirs::config_dir())
+        .unwrap_or_else(|| {
+            dirs::home_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join(".config")
+        });
+    base.join("ruhi")
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn linux_xdg_data_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+        .or_else(|| dirs::data_local_dir())
+        .unwrap_or_else(|| {
+            dirs::home_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join(".local")
+                .join("share")
+        });
+    base.join("ruhi")
+}
+
+/// 自動解析如喜設定／專案根目錄 (`RUHI_ROOT_DIR`、Linux XDG `~/.config/ruhi`、Windows `C:\ATGprjs\ruhi`)
 pub fn resolve_ruhi_root() -> PathBuf {
+    if let Ok(env_root) = std::env::var("RUHI_ROOT_DIR") {
+        let trimmed = env_root.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let cfg_dir = linux_xdg_config_dir();
+        if cfg_dir.join("config.json").is_file() || cfg_dir.join("settings_config.json").is_file() {
+            return cfg_dir;
+        }
+        let _ = fs::create_dir_all(&cfg_dir);
+        if cfg_dir.is_dir() {
+            return cfg_dir;
+        }
+    }
+
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
@@ -585,19 +633,37 @@ pub fn resolve_ruhi_root() -> PathBuf {
     PathBuf::from(r"C:\ATGprjs\ruhi")
 }
 
-/// 解析詞庫資料夾 (`ruhi_lexicon/data` 或 `data`)
+/// 解析詞庫資料夾 (`ruhi_lexicon/data`、`data`，Linux 找不到時再回退 `~/.local/share/ruhi/data` 或 `/usr/share/ruhi/data`)
 pub fn resolve_data_dir(root: &Path) -> PathBuf {
-    let cands = [
+    let local_cands = [
         root.join("ruhi_lexicon").join("data"),
         root.join("data"),
         root.join("dist").join("data"),
     ];
-    for c in &cands {
+    for c in &local_cands {
         if c.is_dir() {
             return c.clone();
         }
     }
-    cands[0].clone()
+    #[cfg(not(target_os = "windows"))]
+    if !root.starts_with(std::env::temp_dir()) {
+        let mut sys_cands = vec![
+            linux_xdg_data_dir().join("data"),
+            PathBuf::from("/usr/share/ruhi/data"),
+        ];
+        if let Ok(exe) = std::env::current_exe() {
+            for anc in exe.ancestors().skip(1).take(5) {
+                sys_cands.push(anc.join("ruhi_lexicon").join("data"));
+                sys_cands.push(anc.join("data"));
+            }
+        }
+        for c in &sys_cands {
+            if c.is_dir() {
+                return c.clone();
+            }
+        }
+    }
+    local_cands[0].clone()
 }
 
 /// 若根目錄缺少執行期設定檔，自 `*.example.json` 範本複製一份（設定檔不入庫，首次啟動時建立）
@@ -910,6 +976,9 @@ fn sync_from_flat_map(settings: &mut RuhiSettings, map: &Map<String, Value>) {
     if let Some(v) = map.get("input_display_mode").and_then(Value::as_str) {
         settings.appearance.input_display_mode = v.to_string();
     }
+    if let Some(v) = map.get("orientation").and_then(Value::as_str) {
+        settings.appearance.orientation = v.to_string();
+    }
     if let Some(v) = map.get("theme").and_then(Value::as_str) {
         settings.appearance.theme = v.to_string();
     }
@@ -930,7 +999,11 @@ fn sync_from_flat_map(settings: &mut RuhiSettings, map: &Map<String, Value>) {
     if let Some(v) = map.get("max_composition_chars").and_then(Value::as_i64) {
         settings.appearance.max_composition_chars = (v as i32).clamp(8, 80);
     }
-    if let Some(v) = map.get("keyboard_mode").and_then(Value::as_str) {
+    if let Some(v) = map
+        .get("keyboard_mode")
+        .or_else(|| map.get("initial_keyboard_mode"))
+        .and_then(Value::as_str)
+    {
         settings.keyboard.layout = v.to_string();
     }
     if let Some(arr) = map.get("enabled_keyboard_modes").and_then(Value::as_array) {
@@ -959,6 +1032,12 @@ fn sync_from_flat_map(settings: &mut RuhiSettings, map: &Map<String, Value>) {
     if let Some(v) = map.get("shift_down_mode").and_then(Value::as_str) {
         if !v.trim().is_empty() {
             settings.keyboard.shift_down_mode = v.trim().to_string();
+        }
+    }
+    if let Some(v) = map.get("space_behavior").and_then(Value::as_str) {
+        let trimmed = v.trim();
+        if matches!(trimmed, "commit_first" | "space_only") {
+            settings.keyboard.space_behavior = trimmed.to_string();
         }
     }
     if let Some(v) = map.get("capslock_switch").and_then(Value::as_str) {
@@ -1235,6 +1314,10 @@ pub fn save_settings(root: &Path, settings: &mut RuhiSettings) -> Result<(), Str
         );
         map.insert(
             "keyboard_mode".to_string(),
+            json!(settings.keyboard.layout),
+        );
+        map.insert(
+            "initial_keyboard_mode".to_string(),
             json!(settings.keyboard.layout),
         );
         if !map.contains_key("last_keyboard_mode")

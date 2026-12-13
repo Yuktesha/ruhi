@@ -3944,12 +3944,46 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                 return Ok(BOOL::from(true));
             }
 
-            // 3.6 九宮格小數點 (0x6E / VK_DECIMAL) 永遠保持半形「.」（惟智慧四角號碼模式下 `.` 為萬用字元／選字鍵，交由四角引擎處理）
-            if vk == 0x6E && has_buffer && !is_four_corner_mode {
-                self.consolidate_engine_to_pending();
-                self.insert_pending_char('.', None);
-                self.sync_input_display(ctx)?;
-                return Ok(BOOL::from(true));
+            // 3.6 九宮格小數點 (0x6E / VK_DECIMAL) 與四則運算鍵 (0x6A * / 0x6B + / 0x6D - / 0x6F /)
+            //     輸入座有文字時一律保持半形並留在輸入座（標準大千不誤觸 ㄦ/ㄥ，全形不轉全形）；
+            //     惟智慧四角號碼（含內嵌四角）、符號樹、數字快打模式交由底層引擎處理。
+            let kp_halfwidth_char = match vk {
+                0x6E => Some('.'),
+                0x6A => Some('*'),
+                0x6B => Some('+'),
+                0x6D => Some('-'),
+                0x6F => Some('/'),
+                _ => None,
+            };
+            if let Some(kp_ch) = kp_halfwidth_char {
+                let is_special_kp_mode = is_four_corner_mode
+                    || self
+                        .engine
+                        .lock()
+                        .map(|e| {
+                            matches!(
+                                e.mode,
+                                ruhi::engine::EngineMode::SymbolTree
+                                    | ruhi::engine::EngineMode::QuickNum
+                            ) || (e.inline_longkan_active
+                                && matches!(
+                                    e.inline_target_mode.as_str(),
+                                    "four_corner" | "4corner" | "fc"
+                                ))
+                        })
+                        .unwrap_or(false);
+                if has_buffer
+                    && !is_special_kp_mode
+                    && !is_shift
+                    && !is_ctrl
+                    && !is_alt
+                    && !is_win
+                {
+                    self.consolidate_engine_to_pending();
+                    self.insert_pending_char(kp_ch, None);
+                    self.sync_input_display(ctx)?;
+                    return Ok(BOOL::from(true));
+                }
             }
 
             // 3.7 Tab 鍵：

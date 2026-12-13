@@ -82,8 +82,16 @@ def main():
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parent.parent
-    cargo_txt = (root / "ruhi-core" / "Cargo.toml").read_text(encoding="utf-8")
-    default_version = re.search(r'(?m)^version\s*=\s*"([^"]+)"', cargo_txt).group(1)
+    iss_path = root / "installer" / "ruhi_setup.iss"
+    iss_match = None
+    if iss_path.is_file():
+        iss_txt = iss_path.read_text(encoding="utf-8-sig")
+        iss_match = re.search(r'(?m)^#define\s+MyAppVersion\s+"([^"]+)"', iss_txt)
+    if iss_match:
+        default_version = iss_match.group(1)
+    else:
+        cargo_txt = (root / "ruhi-core" / "Cargo.toml").read_text(encoding="utf-8")
+        default_version = re.search(r'(?m)^version\s*=\s*"([^"]+)"', cargo_txt).group(1)
     version = args.version.strip() if args.version else default_version
     pkg_name = f"RuhI_v{version}_Windows_x64"
     dist_dir = root / "dist"

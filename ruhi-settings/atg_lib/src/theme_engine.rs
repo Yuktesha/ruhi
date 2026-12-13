@@ -667,6 +667,9 @@ pub fn configure_cjk_fonts(ctx: &egui::Context) {
         "C:\\Windows\\Fonts\\mingliu.ttc",
         "/System/Library/Fonts/PingFang.ttc",
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
     ];
 
     for path in candidate_cjk_paths {

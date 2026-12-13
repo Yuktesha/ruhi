@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# RuhI (如喜) 通用智慧型輸入法 - Linux 發布包封裝腳本 (.tar.gz 與 .deb)
+# RuhI (如喜) 通用智慧型輸入法 - Linux 雙前端 (IBus + Fcitx5) 發布包封裝腳本 (.tar.gz 與 .deb)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -8,12 +8,14 @@ ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 VERSION=""
 SKIP_BUILD=0
+IBUS_ONLY=0
 
 usage() {
     cat <<'EOF'
 用法: scripts/package_linux.sh [選項]
-  --version <ver>   指定發布版本號（預設自 ruhi-core/Cargo.toml 讀取）
+  --version <ver>   指定發布版本號（預設自 PKGBUILD / ruhi-core/Cargo.toml 讀取）
   --skip-build      略過 Cargo / CMake 編譯步驟，直接封裝既有產物
+  --ibus-only       僅封裝 IBus 前端，略過 Fcitx5 C++ 外掛編譯
   -h, --help        顯示此說明
 EOF
 }
@@ -32,6 +34,10 @@ while [ "$#" -gt 0 ]; do
             SKIP_BUILD=1
             shift
             ;;
+        --ibus-only)
+            IBUS_ONLY=1
+            shift
+            ;;
         -h|--help)
             usage
             exit 0
@@ -44,11 +50,14 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
+if [ -z "$VERSION" ] && [ -f "$ROOT/ruhi-linux/packaging/PKGBUILD" ]; then
+    VERSION="$(sed -nE 's/^pkgver=([^\r\n]+).*/\1/p' "$ROOT/ruhi-linux/packaging/PKGBUILD" | head -n1)"
+fi
 if [ -z "$VERSION" ]; then
     VERSION="$(sed -nE 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$ROOT/ruhi-core/Cargo.toml" | head -n1)"
 fi
 if [ -z "$VERSION" ]; then
-    echo "[錯誤] 無法自 $ROOT/ruhi-core/Cargo.toml 解析版本號" >&2
+    echo "[錯誤] 無法解析版本號" >&2
     exit 1
 fi
 
@@ -59,8 +68,10 @@ PKG_NAME="RuhI_v${VERSION}_Linux_x86_64"
 DIST_DIR="$ROOT/dist"
 STAGE_DIR="$DIST_DIR/$PKG_NAME"
 TAR_OUT="$DIST_DIR/${PKG_NAME}.tar.gz"
-DEB_NAME="fcitx5-ruhi_${VERSION}_amd64.deb"
-DEB_OUT="$DIST_DIR/$DEB_NAME"
+IBUS_DEB_NAME="ibus-ruhi_${VERSION}_amd64.deb"
+IBUS_DEB_OUT="$DIST_DIR/$IBUS_DEB_NAME"
+FCITX_DEB_NAME="fcitx5-ruhi_${VERSION}_amd64.deb"
+FCITX_DEB_OUT="$DIST_DIR/$FCITX_DEB_NAME"
 DEB_STAGE="/tmp/ruhi_deb_stage_$$"
 
 cleanup() {
@@ -74,13 +85,13 @@ echo "  CARGO_TARGET_DIR = $CARGO_TARGET_DIR"
 echo "  BUILD_DIR        = $BUILD_DIR"
 echo "========================================================"
 
+HAS_FCITX5=0
+
 if [ "$SKIP_BUILD" -eq 0 ]; then
-    for cmd in cargo cmake ctest; do
-        if ! command -v "$cmd" >/dev/null 2>&1; then
-            echo "[錯誤] 找不到必要建置工具: $cmd" >&2
-            exit 1
-        fi
-    done
+    if ! command -v cargo >/dev/null 2>&1; then
+        echo "[錯誤] 找不到必要建置工具: cargo" >&2
+        exit 1
+    fi
 
     echo "[*] 1/4 編譯 ruhi-session (libruhi_session.so)..."
     cargo build --release --manifest-path "$ROOT/ruhi-session/Cargo.toml"
@@ -88,8 +99,8 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
     echo "[*] 2/4 編譯 ruhi-core 神經重排守護進程 (ruhi_reranker)..."
     cargo build --release --manifest-path "$ROOT/ruhi-core/Cargo.toml" --bin ruhi_reranker
 
-    if [ -f "$ROOT/ruhi_lexicon/data/longkan.tsv" ] && [ ! -f "$ROOT/ruhi_lexicon/data/longkan.bin" ]; then
-        echo "[*] 偵測到缺少 longkan.bin，由 longkan.tsv 即時重建..."
+    if [ -f "$ROOT/ruhi_lexicon/data/longkan.tsv" ] && { [ ! -f "$ROOT/ruhi_lexicon/data/longkan.bin" ] || [ "$ROOT/ruhi_lexicon/data/longkan.tsv" -nt "$ROOT/ruhi_lexicon/data/longkan.bin" ]; }; then
+        echo "[*] 正在由 longkan.tsv 即時編譯 longkan.bin..."
         cargo run --release --manifest-path "$ROOT/ruhi-core/Cargo.toml" --bin ruhi_lkbin -- \
             "$ROOT/ruhi_lexicon/data/longkan.tsv" "$ROOT/ruhi_lexicon/data/longkan.bin"
     fi
@@ -102,50 +113,78 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
     if [ -f "$ROOT/ruhi-settings/Cargo.toml" ]; then
         echo "[*] 3/4 嘗試編譯選配偏好設定中心 (ruhi-settings)..."
         if ! cargo build --release --manifest-path "$ROOT/ruhi-settings/Cargo.toml"; then
-            echo "[提示] ruhi-settings 建置略過（可選桌面介面組件），繼續封裝核心與 Fcitx5 外掛。"
+            echo "[提示] ruhi-settings 建置略過（可選桌面介面組件），繼續封裝核心與輸入法前端。"
         fi
     fi
 
-    echo "[*] 4/4 設定與編譯 Fcitx5 C++ 模組 (ruhi-linux)..."
-    cmake -B "$BUILD_DIR" -S "$ROOT/ruhi-linux" \
-        -DCMAKE_BUILD_TYPE=Release \
-        -DRUHI_SESSION_LIB_DIR="$CARGO_TARGET_DIR/release"
-    cmake --build "$BUILD_DIR" --parallel
+    if [ "$IBUS_ONLY" -eq 0 ] \
+        && command -v cmake >/dev/null 2>&1 \
+        && command -v ctest >/dev/null 2>&1 \
+        && command -v pkg-config >/dev/null 2>&1 \
+        && pkg-config --exists Fcitx5Core 2>/dev/null; then
+        echo "[*] 4/4 設定與編譯 Fcitx5 C++ 模組 (ruhi-linux)..."
+        cmake -B "$BUILD_DIR" -S "$ROOT/ruhi-linux" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DRUHI_SESSION_LIB_DIR="$CARGO_TARGET_DIR/release"
+        cmake --build "$BUILD_DIR" --parallel
 
-    echo "[*] 執行 CTest C-ABI 整合測試..."
-    RUHI_TEST_DATA_DIR="$ROOT/ruhi_lexicon/data" \
-        ctest --test-dir "$BUILD_DIR" --output-on-failure
+        echo "[*] 執行 CTest C-ABI 整合測試..."
+        RUHI_TEST_DATA_DIR="$ROOT/ruhi_lexicon/data" \
+            ctest --test-dir "$BUILD_DIR" --output-on-failure
+        HAS_FCITX5=1
+    else
+        echo "[提示] 本機未偵測到完整 Fcitx5 開發套件或已指定 --ibus-only，本次將封裝 IBus 雙軌通用包並略過 Fcitx5 外掛編譯。"
+    fi
 fi
 
 SESSION_SO="$CARGO_TARGET_DIR/release/libruhi_session.so"
 RERANKER_BIN="$CARGO_TARGET_DIR/release/ruhi_reranker"
 SETTINGS_BIN="$CARGO_TARGET_DIR/release/ruhi-settings"
 FCITX_SO="$BUILD_DIR/ruhi.so"
+IBUS_PY="$ROOT/ruhi-linux/ibus/ibus_engine_ruhi.py"
+IBUS_XML="$ROOT/ruhi-linux/ibus/ruhi.xml"
 
-for req in "$SESSION_SO" "$RERANKER_BIN" "$FCITX_SO"; do
+for req in "$SESSION_SO" "$RERANKER_BIN" "$IBUS_PY" "$IBUS_XML"; do
     if [ ! -f "$req" ]; then
         echo "[錯誤] 找不到必要產物: $req" >&2
         exit 1
     fi
 done
 
-echo "[*] 準備發布暫存目錄: $STAGE_DIR"
+if [ "$SKIP_BUILD" -eq 1 ] && [ "$IBUS_ONLY" -eq 0 ] && [ -f "$FCITX_SO" ]; then
+    HAS_FCITX5=1
+fi
+
+echo "[*] 準備發布暫存目錄: $STAGE_DIR (IBus=1, Fcitx5=$HAS_FCITX5)"
 rm -rf "$STAGE_DIR"
 mkdir -p \
     "$STAGE_DIR/lib" \
-    "$STAGE_DIR/fcitx5/addon" \
-    "$STAGE_DIR/fcitx5/inputmethod" \
+    "$STAGE_DIR/ibus" \
     "$STAGE_DIR/bin" \
     "$STAGE_DIR/icons" \
     "$STAGE_DIR/data" \
     "$STAGE_DIR/docs"
 
 install -Dm755 "$SESSION_SO" "$STAGE_DIR/lib/libruhi_session.so"
-install -Dm755 "$FCITX_SO" "$STAGE_DIR/fcitx5/ruhi.so"
 install -Dm755 "$RERANKER_BIN" "$STAGE_DIR/bin/ruhi_reranker"
+install -Dm755 "$IBUS_PY" "$STAGE_DIR/ibus/ibus-engine-ruhi"
+install -Dm644 "$IBUS_XML" "$STAGE_DIR/ibus/ruhi.xml"
 
-if command -v patchelf >/dev/null 2>&1; then
-    patchelf --set-rpath '$ORIGIN/..' "$STAGE_DIR/fcitx5/ruhi.so" || true
+ICON_SRC="$ROOT/LOGO.svg"
+if [ ! -f "$ICON_SRC" ]; then
+    ICON_SRC="$ROOT/assets/ICON.svg"
+fi
+install -Dm644 "$ICON_SRC" "$STAGE_DIR/icons/ruhi.svg"
+
+if [ "$HAS_FCITX5" -eq 1 ]; then
+    mkdir -p "$STAGE_DIR/fcitx5/addon" "$STAGE_DIR/fcitx5/inputmethod"
+    install -Dm755 "$FCITX_SO" "$STAGE_DIR/fcitx5/ruhi.so"
+    if command -v patchelf >/dev/null 2>&1; then
+        patchelf --set-rpath '$ORIGIN/..' "$STAGE_DIR/fcitx5/ruhi.so" || true
+    fi
+    install -Dm644 "$ROOT/ruhi-linux/data/ruhi.conf" "$STAGE_DIR/fcitx5/addon/ruhi.conf"
+    install -Dm644 "$ROOT/ruhi-linux/data/ruhi-im.conf" "$STAGE_DIR/fcitx5/inputmethod/ruhi.conf"
+    install -Dm644 "$ROOT/assets/ICON.svg" "$STAGE_DIR/icons/fcitx-ruhi.svg"
 fi
 
 HAS_SETTINGS=0
@@ -154,10 +193,6 @@ if [ -x "$SETTINGS_BIN" ]; then
     HAS_SETTINGS=1
     echo "[OK] 已納入選配偏好設定中心: ruhi-settings"
 fi
-
-install -Dm644 "$ROOT/ruhi-linux/data/ruhi.conf" "$STAGE_DIR/fcitx5/addon/ruhi.conf"
-install -Dm644 "$ROOT/ruhi-linux/data/ruhi-im.conf" "$STAGE_DIR/fcitx5/inputmethod/ruhi.conf"
-install -Dm644 "$ROOT/assets/ICON.svg" "$STAGE_DIR/icons/fcitx-ruhi.svg"
 
 echo "[*] 同步乾淨官方詞庫資料 (Git 追蹤檔案 + 已驗證 .bin 模型)..."
 if command -v git >/dev/null 2>&1 && git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -191,6 +226,7 @@ done
 printf '# RuhI (如喜) 使用者自建詞庫 (word\tbopomofo\tweight\tcontext)\n' > "$STAGE_DIR/user_dict.tsv"
 printf '# ruhi user_cache_lm v1\n# kind\tleft\tword\tright\tstrength\tlast_ts\thits\n' > "$STAGE_DIR/user_cache_lm.tsv"
 printf '{"enabled": true, "preset": "general", "pairs": {}, "surname_or_name_overrides": {}}\n' > "$STAGE_DIR/variant_prefs.json"
+printf '{"version": 1, "entries": {}}\n' > "$STAGE_DIR/user_western_prefs.json"
 
 for doc in LICENSE THIRD_PARTY_LICENSES.md README.md CHANGELOG.md; do
     if [ -f "$ROOT/$doc" ]; then
@@ -206,28 +242,62 @@ done
 cat <<'EOF' > "$STAGE_DIR/install.sh"
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# RuhI (如喜) Linux 發行壓縮包安裝腳本（支援使用者目錄與系統全域安裝）
+# RuhI (如喜) Linux 發行壓縮包安裝腳本（支援 IBus 與 Fcitx5 雙前端、使用者目錄與系統全域安裝）
 set -euo pipefail
 
 PKG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODE="user"
+FRONTEND="auto"
 
-case "${1:-}" in
-    --system)
-        MODE="system"
-        ;;
-    --user|"")
-        MODE="user"
-        ;;
-    -h|--help)
-        echo "用法: ./install.sh [--user | --system]"
-        exit 0
+usage() {
+    echo "用法: ./install.sh [--user | --system] [--frontend auto|ibus|fcitx5|all]"
+}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --system) MODE="system"; shift ;;
+        --user) MODE="user"; shift ;;
+        --frontend)
+            if [ "$#" -lt 2 ]; then
+                echo "[錯誤] --frontend 缺少參數" >&2
+                exit 1
+            fi
+            FRONTEND="$2"
+            shift 2
+            ;;
+        -h|--help) usage; exit 0 ;;
+        *)
+            echo "[錯誤] 未知選項: $1" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+INSTALL_IBUS=0
+INSTALL_FCITX5=0
+case "$FRONTEND" in
+    ibus) INSTALL_IBUS=1 ;;
+    fcitx5) INSTALL_FCITX5=1 ;;
+    all) INSTALL_IBUS=1; INSTALL_FCITX5=1 ;;
+    auto)
+        [ -f "$PKG_DIR/ibus/ibus-engine-ruhi" ] && INSTALL_IBUS=1
+        [ -f "$PKG_DIR/fcitx5/ruhi.so" ] && INSTALL_FCITX5=1
         ;;
     *)
-        echo "[錯誤] 未知選項: $1" >&2
+        echo "[錯誤] 不支援的 --frontend: $FRONTEND" >&2
         exit 1
         ;;
 esac
+
+if [ "$INSTALL_IBUS" -eq 1 ] && [ ! -f "$PKG_DIR/ibus/ibus-engine-ruhi" ]; then
+    echo "[錯誤] 此發布包未包含 IBus 前端。" >&2
+    exit 1
+fi
+if [ "$INSTALL_FCITX5" -eq 1 ] && [ ! -f "$PKG_DIR/fcitx5/ruhi.so" ]; then
+    echo "[錯誤] 此發布包未包含 Fcitx5 前端（僅包含 IBus 前端）。" >&2
+    exit 1
+fi
 
 if [ "$MODE" = "system" ]; then
     SUDO=""
@@ -236,40 +306,75 @@ if [ "$MODE" = "system" ]; then
     fi
     echo "[*] 正在執行系統層級安裝至 /usr/..."
     $SUDO install -Dm755 "$PKG_DIR/lib/libruhi_session.so" "/usr/lib/x86_64-linux-gnu/libruhi_session.so"
-    $SUDO install -Dm755 "$PKG_DIR/fcitx5/ruhi.so" "/usr/lib/x86_64-linux-gnu/fcitx5/ruhi.so"
     $SUDO install -Dm755 "$PKG_DIR/bin/ruhi_reranker" "/usr/local/bin/ruhi_reranker"
     if [ -x "$PKG_DIR/bin/ruhi-settings" ]; then
         $SUDO install -Dm755 "$PKG_DIR/bin/ruhi-settings" "/usr/local/bin/ruhi-settings"
     fi
-    $SUDO install -Dm644 "$PKG_DIR/fcitx5/addon/ruhi.conf" "/usr/share/fcitx5/addon/ruhi.conf"
-    $SUDO install -Dm644 "$PKG_DIR/fcitx5/inputmethod/ruhi.conf" "/usr/share/fcitx5/inputmethod/ruhi.conf"
-    $SUDO install -Dm644 "$PKG_DIR/icons/fcitx-ruhi.svg" "/usr/share/icons/hicolor/scalable/apps/fcitx-ruhi.svg"
+    $SUDO install -Dm644 "$PKG_DIR/icons/ruhi.svg" "/usr/share/icons/hicolor/scalable/apps/ruhi.svg"
     $SUDO mkdir -p "/usr/share/ruhi/data"
     $SUDO cp -a "$PKG_DIR/data/." "/usr/share/ruhi/data/"
+
+    if [ "$INSTALL_IBUS" -eq 1 ]; then
+        $SUDO install -Dm755 "$PKG_DIR/ibus/ibus-engine-ruhi" "/usr/libexec/ibus-engine-ruhi"
+        $SUDO install -Dm644 "$PKG_DIR/ibus/ruhi.xml" "/usr/share/ibus/component/ruhi.xml"
+        if command -v ibus >/dev/null 2>&1; then
+            $SUDO ibus write-cache --system >/dev/null 2>&1 || true
+        fi
+    fi
+    if [ "$INSTALL_FCITX5" -eq 1 ]; then
+        $SUDO install -Dm755 "$PKG_DIR/fcitx5/ruhi.so" "/usr/lib/x86_64-linux-gnu/fcitx5/ruhi.so"
+        $SUDO install -Dm644 "$PKG_DIR/fcitx5/addon/ruhi.conf" "/usr/share/fcitx5/addon/ruhi.conf"
+        $SUDO install -Dm644 "$PKG_DIR/fcitx5/inputmethod/ruhi.conf" "/usr/share/fcitx5/inputmethod/ruhi.conf"
+        $SUDO install -Dm644 "$PKG_DIR/icons/fcitx-ruhi.svg" "/usr/share/icons/hicolor/scalable/apps/fcitx-ruhi.svg"
+    fi
     $SUDO ldconfig
-    echo "[OK] 系統層級安裝完成！請重新啟動 fcitx5 (fcitx5 -r) 並於設定中加入「如喜（RuhI）」。"
+    echo "[OK] 系統層級安裝完成！請依使用的桌面重啟 IBus (`ibus restart`) 或 Fcitx5 (`fcitx5 -r`)。"
 else
     echo "[*] 正在執行使用者層級安裝至 $HOME/.local/..."
     install -Dm755 "$PKG_DIR/lib/libruhi_session.so" "$HOME/.local/lib/libruhi_session.so"
-    install -Dm755 "$PKG_DIR/fcitx5/ruhi.so" "$HOME/.local/lib/fcitx5/ruhi.so"
     install -Dm755 "$PKG_DIR/bin/ruhi_reranker" "$HOME/.local/bin/ruhi_reranker"
     if [ -x "$PKG_DIR/bin/ruhi-settings" ]; then
         install -Dm755 "$PKG_DIR/bin/ruhi-settings" "$HOME/.local/bin/ruhi-settings"
     fi
-    install -Dm644 "$PKG_DIR/fcitx5/addon/ruhi.conf" "$HOME/.local/share/fcitx5/addon/ruhi.conf"
-    install -Dm644 "$PKG_DIR/fcitx5/inputmethod/ruhi.conf" "$HOME/.local/share/fcitx5/inputmethod/ruhi.conf"
-    install -Dm644 "$PKG_DIR/icons/fcitx-ruhi.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/fcitx-ruhi.svg"
+    install -Dm644 "$PKG_DIR/icons/ruhi.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/ruhi.svg"
     mkdir -p "$HOME/.local/share/ruhi/data"
     cp -a "$PKG_DIR/data/." "$HOME/.local/share/ruhi/data/"
 
-    for tpl in user_dict.tsv user_cache_lm.tsv variant_prefs.json; do
+    for tpl in user_dict.tsv user_cache_lm.tsv variant_prefs.json user_western_prefs.json; do
         if [ -f "$PKG_DIR/$tpl" ] && [ ! -f "$HOME/.local/share/ruhi/$tpl" ]; then
             cp -p "$PKG_DIR/$tpl" "$HOME/.local/share/ruhi/$tpl"
         fi
     done
 
+    if [ "$INSTALL_IBUS" -eq 1 ]; then
+        install -Dm755 "$PKG_DIR/ibus/ibus-engine-ruhi" "$HOME/.local/libexec/ibus-engine-ruhi"
+        SUDO=""
+        if [ "$(id -u)" -ne 0 ]; then
+            SUDO="sudo"
+        fi
+        TMP_XML="$(mktemp)"
+        trap 'rm -f "$TMP_XML"' EXIT
+        sed \
+            -e "s|/usr/libexec/ibus-engine-ruhi|$HOME/.local/libexec/ibus-engine-ruhi|g" \
+            -e "s|/usr/share/icons/hicolor/scalable/apps/ruhi.svg|$HOME/.local/share/icons/hicolor/scalable/apps/ruhi.svg|g" \
+            "$PKG_DIR/ibus/ruhi.xml" > "$TMP_XML"
+        echo "[*] 註冊 IBus 元件檔至 /usr/share/ibus/component/ruhi.xml..."
+        $SUDO install -Dm644 "$TMP_XML" "/usr/share/ibus/component/ruhi.xml"
+        if command -v ibus >/dev/null 2>&1; then
+            $SUDO ibus write-cache --system >/dev/null 2>&1 || true
+            ibus write-cache >/dev/null 2>&1 || true
+        fi
+    fi
+
+    if [ "$INSTALL_FCITX5" -eq 1 ]; then
+        install -Dm755 "$PKG_DIR/fcitx5/ruhi.so" "$HOME/.local/lib/fcitx5/ruhi.so"
+        install -Dm644 "$PKG_DIR/fcitx5/addon/ruhi.conf" "$HOME/.local/share/fcitx5/addon/ruhi.conf"
+        install -Dm644 "$PKG_DIR/fcitx5/inputmethod/ruhi.conf" "$HOME/.local/share/fcitx5/inputmethod/ruhi.conf"
+        install -Dm644 "$PKG_DIR/icons/fcitx-ruhi.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/fcitx-ruhi.svg"
+    fi
+
     echo "[OK] 使用者層級安裝完成！"
-    echo "     請確認 ~/.local/bin 已納入 PATH，並執行 fcitx5 -r 重新載入輸入法。"
+    echo "     請確認 ~/.local/bin 已納入 PATH，並重啟 IBus (`ibus restart`) 或 Fcitx5 (`fcitx5 -r`)。"
 fi
 EOF
 chmod 0755 "$STAGE_DIR/install.sh"
@@ -307,10 +412,13 @@ if [ "$MODE" = "system" ]; then
     $SUDO rm -f \
         "/usr/lib/x86_64-linux-gnu/libruhi_session.so" \
         "/usr/lib/x86_64-linux-gnu/fcitx5/ruhi.so" \
+        "/usr/libexec/ibus-engine-ruhi" \
+        "/usr/share/ibus/component/ruhi.xml" \
         "/usr/local/bin/ruhi_reranker" \
         "/usr/local/bin/ruhi-settings" \
         "/usr/share/fcitx5/addon/ruhi.conf" \
         "/usr/share/fcitx5/inputmethod/ruhi.conf" \
+        "/usr/share/icons/hicolor/scalable/apps/ruhi.svg" \
         "/usr/share/icons/hicolor/scalable/apps/fcitx-ruhi.svg"
     $SUDO rm -rf "/usr/share/ruhi"
     $SUDO ldconfig
@@ -319,11 +427,18 @@ else
     rm -f \
         "$HOME/.local/lib/libruhi_session.so" \
         "$HOME/.local/lib/fcitx5/ruhi.so" \
+        "$HOME/.local/libexec/ibus-engine-ruhi" \
         "$HOME/.local/bin/ruhi_reranker" \
         "$HOME/.local/bin/ruhi-settings" \
         "$HOME/.local/share/fcitx5/addon/ruhi.conf" \
         "$HOME/.local/share/fcitx5/inputmethod/ruhi.conf" \
+        "$HOME/.local/share/icons/hicolor/scalable/apps/ruhi.svg" \
         "$HOME/.local/share/icons/hicolor/scalable/apps/fcitx-ruhi.svg"
+    if [ -f "/usr/share/ibus/component/ruhi.xml" ] && grep -q "$HOME/.local/libexec/ibus-engine-ruhi" "/usr/share/ibus/component/ruhi.xml" 2>/dev/null; then
+        SUDO=""
+        [ "$(id -u)" -ne 0 ] && SUDO="sudo"
+        $SUDO rm -f "/usr/share/ibus/component/ruhi.xml" || true
+    fi
     if [ "$PURGE" -eq 1 ]; then
         rm -rf "$HOME/.local/share/ruhi"
         echo "[OK] 已完整移除使用者層級 RuhI 檔案與個人詞庫資料。"
@@ -342,38 +457,59 @@ tar -C "$DIST_DIR" -czf "$TAR_OUT" "$PKG_NAME"
 echo "[OK] 已產出: $TAR_OUT"
 echo "[OK] SHA256: $(cat "${TAR_OUT}.sha256")"
 
+copy_deb_docs() {
+    local doc_dir="$1"
+    mkdir -p "$doc_dir"
+    if [ -f "$ROOT/README.md" ]; then
+        install -Dm644 "$ROOT/README.md" "$doc_dir/README.md"
+    fi
+    if [ -f "$ROOT/docs/USER_MANUAL.md" ]; then
+        install -Dm644 "$ROOT/docs/USER_MANUAL.md" "$doc_dir/USER_MANUAL.md"
+    fi
+    if [ -f "$ROOT/LICENSE" ]; then
+        install -Dm644 "$ROOT/LICENSE" "$doc_dir/copyright"
+    elif [ -f "$ROOT/THIRD_PARTY_LICENSES.md" ]; then
+        install -Dm644 "$ROOT/THIRD_PARTY_LICENSES.md" "$doc_dir/copyright"
+    fi
+}
+
 if command -v dpkg-deb >/dev/null 2>&1; then
-    echo "[*] 偵測到 dpkg-deb，正在建立 Debian 套件: $DEB_OUT"
+    echo "[*] 偵測到 dpkg-deb，正在建立 IBus Debian 套件: $IBUS_DEB_OUT"
     rm -rf "$DEB_STAGE"
     mkdir -p \
         "$DEB_STAGE/DEBIAN" \
-        "$DEB_STAGE/usr/lib/x86_64-linux-gnu/fcitx5" \
+        "$DEB_STAGE/usr/lib/x86_64-linux-gnu" \
+        "$DEB_STAGE/usr/libexec" \
         "$DEB_STAGE/usr/bin" \
-        "$DEB_STAGE/usr/share/fcitx5/addon" \
-        "$DEB_STAGE/usr/share/fcitx5/inputmethod" \
+        "$DEB_STAGE/usr/share/ibus/component" \
         "$DEB_STAGE/usr/share/icons/hicolor/scalable/apps" \
-        "$DEB_STAGE/usr/share/ruhi/data" \
-        "$DEB_STAGE/usr/share/doc/fcitx5-ruhi"
+        "$DEB_STAGE/usr/share/ruhi/data"
 
     cat <<EOF > "$DEB_STAGE/DEBIAN/control"
-Package: fcitx5-ruhi
+Package: ibus-ruhi
 Version: ${VERSION}
 Section: utils
 Priority: optional
 Architecture: amd64
 Maintainer: RuhOS Community <dev@ruhos.org>
-Depends: fcitx5 (>= 5.1), libc6, libstdc++6
+Depends: ibus, python3, python3-gi, gir1.2-ibus-1.0, gir1.2-gtk-3.0, libc6
+Conflicts: fcitx5-ruhi
 Recommends: fonts-noto-cjk
-Description: RuhI Universal Smart IME for Fcitx5 (Pure Rust + Neural Reranker)
- RuhI (如喜) integrates Hsu/Standard/ET26 Bopomofo, Longkan shape-phonetic,
+Description: RuhI Universal Smart IME for IBus (GNOME / GTK Floating Input Desk)
+ RuhI (如喜) integrates Hsu/Standard/ET26/Pinyin Bopomofo, Longkan shape-phonetic,
  Four-Corner, Cangjie, Array30, Japanese, Korean, and neural reranking.
 EOF
 
     cat <<'EOF' > "$DEB_STAGE/DEBIAN/postinst"
 #!/bin/sh
 set -e
-if [ "$1" = "configure" ] && [ -f /usr/lib/x86_64-linux-gnu/libruhi_session.so ]; then
-    ldconfig
+if [ "$1" = "configure" ]; then
+    if [ -f /usr/lib/x86_64-linux-gnu/libruhi_session.so ]; then
+        ldconfig
+    fi
+    if command -v ibus >/dev/null 2>&1; then
+        ibus write-cache --system >/dev/null 2>&1 || true
+    fi
 fi
 EOF
     chmod 0755 "$DEB_STAGE/DEBIAN/postinst"
@@ -383,40 +519,93 @@ EOF
 set -e
 if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
     ldconfig
+    if command -v ibus >/dev/null 2>&1; then
+        ibus write-cache --system >/dev/null 2>&1 || true
+    fi
 fi
 EOF
     chmod 0755 "$DEB_STAGE/DEBIAN/postrm"
 
     install -Dm755 "$SESSION_SO" "$DEB_STAGE/usr/lib/x86_64-linux-gnu/libruhi_session.so"
-    install -Dm755 "$FCITX_SO" "$DEB_STAGE/usr/lib/x86_64-linux-gnu/fcitx5/ruhi.so"
+    install -Dm755 "$IBUS_PY" "$DEB_STAGE/usr/libexec/ibus-engine-ruhi"
+    install -Dm644 "$IBUS_XML" "$DEB_STAGE/usr/share/ibus/component/ruhi.xml"
     install -Dm755 "$RERANKER_BIN" "$DEB_STAGE/usr/bin/ruhi_reranker"
     if [ "$HAS_SETTINGS" -eq 1 ]; then
         install -Dm755 "$SETTINGS_BIN" "$DEB_STAGE/usr/bin/ruhi-settings"
     fi
-
-    install -Dm644 "$ROOT/ruhi-linux/data/ruhi.conf" "$DEB_STAGE/usr/share/fcitx5/addon/ruhi.conf"
-    install -Dm644 "$ROOT/ruhi-linux/data/ruhi-im.conf" "$DEB_STAGE/usr/share/fcitx5/inputmethod/ruhi.conf"
-    install -Dm644 "$ROOT/assets/ICON.svg" "$DEB_STAGE/usr/share/icons/hicolor/scalable/apps/fcitx-ruhi.svg"
-
+    install -Dm644 "$ICON_SRC" "$DEB_STAGE/usr/share/icons/hicolor/scalable/apps/ruhi.svg"
     cp -a "$STAGE_DIR/data/." "$DEB_STAGE/usr/share/ruhi/data/"
+    copy_deb_docs "$DEB_STAGE/usr/share/doc/ibus-ruhi"
 
-    if [ -f "$ROOT/README.md" ]; then
-        install -Dm644 "$ROOT/README.md" "$DEB_STAGE/usr/share/doc/fcitx5-ruhi/README.md"
-    fi
-    if [ -f "$ROOT/docs/USER_MANUAL.md" ]; then
-        install -Dm644 "$ROOT/docs/USER_MANUAL.md" "$DEB_STAGE/usr/share/doc/fcitx5-ruhi/USER_MANUAL.md"
-    fi
-    if [ -f "$ROOT/LICENSE" ]; then
-        install -Dm644 "$ROOT/LICENSE" "$DEB_STAGE/usr/share/doc/fcitx5-ruhi/copyright"
-    elif [ -f "$ROOT/THIRD_PARTY_LICENSES.md" ]; then
-        install -Dm644 "$ROOT/THIRD_PARTY_LICENSES.md" "$DEB_STAGE/usr/share/doc/fcitx5-ruhi/copyright"
-    fi
+    rm -f "$IBUS_DEB_OUT" "${IBUS_DEB_OUT}.sha256"
+    dpkg-deb -Zgzip --root-owner-group --build "$DEB_STAGE" "$IBUS_DEB_OUT"
+    (cd "$DIST_DIR" && sha256sum "$IBUS_DEB_NAME" > "${IBUS_DEB_NAME}.sha256")
+    echo "[OK] 已產出 IBus Debian 套件: $IBUS_DEB_OUT"
+    echo "[OK] SHA256: $(cat "${IBUS_DEB_OUT}.sha256")"
 
-    rm -f "$DEB_OUT" "${DEB_OUT}.sha256"
-    dpkg-deb -Zgzip --root-owner-group --build "$DEB_STAGE" "$DEB_OUT"
-    (cd "$DIST_DIR" && sha256sum "$DEB_NAME" > "${DEB_NAME}.sha256")
-    echo "[OK] 已產出 Debian 套件: $DEB_OUT"
-    echo "[OK] SHA256: $(cat "${DEB_OUT}.sha256")"
+    if [ "$HAS_FCITX5" -eq 1 ]; then
+        echo "[*] 正在建立 Fcitx5 Debian 套件: $FCITX_DEB_OUT"
+        rm -rf "$DEB_STAGE"
+        mkdir -p \
+            "$DEB_STAGE/DEBIAN" \
+            "$DEB_STAGE/usr/lib/x86_64-linux-gnu/fcitx5" \
+            "$DEB_STAGE/usr/bin" \
+            "$DEB_STAGE/usr/share/fcitx5/addon" \
+            "$DEB_STAGE/usr/share/fcitx5/inputmethod" \
+            "$DEB_STAGE/usr/share/icons/hicolor/scalable/apps" \
+            "$DEB_STAGE/usr/share/ruhi/data"
+
+        cat <<EOF > "$DEB_STAGE/DEBIAN/control"
+Package: fcitx5-ruhi
+Version: ${VERSION}
+Section: utils
+Priority: optional
+Architecture: amd64
+Maintainer: RuhOS Community <dev@ruhos.org>
+Depends: fcitx5 (>= 5.1), libc6, libstdc++6
+Conflicts: ibus-ruhi
+Recommends: fonts-noto-cjk
+Description: RuhI Universal Smart IME for Fcitx5 (Pure Rust + Neural Reranker)
+ RuhI (如喜) integrates Hsu/Standard/ET26/Pinyin Bopomofo, Longkan shape-phonetic,
+ Four-Corner, Cangjie, Array30, Japanese, Korean, and neural reranking.
+EOF
+
+        cat <<'EOF' > "$DEB_STAGE/DEBIAN/postinst"
+#!/bin/sh
+set -e
+if [ "$1" = "configure" ] && [ -f /usr/lib/x86_64-linux-gnu/libruhi_session.so ]; then
+    ldconfig
+fi
+EOF
+        chmod 0755 "$DEB_STAGE/DEBIAN/postinst"
+
+        cat <<'EOF' > "$DEB_STAGE/DEBIAN/postrm"
+#!/bin/sh
+set -e
+if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+    ldconfig
+fi
+EOF
+        chmod 0755 "$DEB_STAGE/DEBIAN/postrm"
+
+        install -Dm755 "$SESSION_SO" "$DEB_STAGE/usr/lib/x86_64-linux-gnu/libruhi_session.so"
+        install -Dm755 "$FCITX_SO" "$DEB_STAGE/usr/lib/x86_64-linux-gnu/fcitx5/ruhi.so"
+        install -Dm755 "$RERANKER_BIN" "$DEB_STAGE/usr/bin/ruhi_reranker"
+        if [ "$HAS_SETTINGS" -eq 1 ]; then
+            install -Dm755 "$SETTINGS_BIN" "$DEB_STAGE/usr/bin/ruhi-settings"
+        fi
+        install -Dm644 "$ROOT/ruhi-linux/data/ruhi.conf" "$DEB_STAGE/usr/share/fcitx5/addon/ruhi.conf"
+        install -Dm644 "$ROOT/ruhi-linux/data/ruhi-im.conf" "$DEB_STAGE/usr/share/fcitx5/inputmethod/ruhi.conf"
+        install -Dm644 "$ROOT/assets/ICON.svg" "$DEB_STAGE/usr/share/icons/hicolor/scalable/apps/fcitx-ruhi.svg"
+        cp -a "$STAGE_DIR/data/." "$DEB_STAGE/usr/share/ruhi/data/"
+        copy_deb_docs "$DEB_STAGE/usr/share/doc/fcitx5-ruhi"
+
+        rm -f "$FCITX_DEB_OUT" "${FCITX_DEB_OUT}.sha256"
+        dpkg-deb -Zgzip --root-owner-group --build "$DEB_STAGE" "$FCITX_DEB_OUT"
+        (cd "$DIST_DIR" && sha256sum "$FCITX_DEB_NAME" > "${FCITX_DEB_NAME}.sha256")
+        echo "[OK] 已產出 Fcitx5 Debian 套件: $FCITX_DEB_OUT"
+        echo "[OK] SHA256: $(cat "${FCITX_DEB_OUT}.sha256")"
+    fi
 else
     echo "[提示] 未偵測到 dpkg-deb，略過 .deb 套件封裝（已完成 .tar.gz 產出）。"
 fi

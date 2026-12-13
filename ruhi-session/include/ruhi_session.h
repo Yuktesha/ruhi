@@ -99,6 +99,13 @@ char *ruhi_session_insert_direct_text(RuhiSessionHandle *handle, const char *tex
 char *ruhi_session_set_cursor_pos(RuhiSessionHandle *handle, int32_t pos);
 
 /**
+ * Paste UTF-8 text into the composition desk at the current cursor / selection
+ * without auto-committing.
+ * Returned JSON string MUST be freed with ruhi_session_free_string().
+ */
+char *ruhi_session_paste_text(RuhiSessionHandle *handle, const char *text_str);
+
+/**
  * Free a UTF-8 JSON string returned by any ruhi_session_* function.
  * Safe to call with NULL.
  */

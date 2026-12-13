@@ -416,9 +416,11 @@ impl Default for TransitionEngine {
 
 impl Drop for TransitionEngine {
     fn drop(&mut self) {
-        super::cache_lm::remove_key(self.cache_lm_key());
-        super::topic_cache::remove_key(self.cache_lm_key());
-        super::gold_lm::remove_key(self.cache_lm_key());
+        let key = self.cache_lm_key();
+        super::cache_lm::remove_key(key);
+        super::topic_cache::remove_key(key);
+        super::gold_lm::remove_key(key);
+        super::variant_prefs::remove_key(key);
     }
 }
 

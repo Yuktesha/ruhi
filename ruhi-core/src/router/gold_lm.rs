@@ -3822,9 +3822,9 @@ B\t量子\t晶騙\t-8.0
         set_runtime_config(false, true, 0.55);
         assert!(!is_active_for_key(key));
 
-        // 恢復全域設定並清理臨時目錄
+        // 恢復全域設定並清理臨時目錄（直接以原始位址移除旁表，避免 drop(trans) 傳值搬移位址造成殘留）
         set_runtime_config(prev_rt.enabled, prev_rt.auto_route_domain, prev_rt.lambda_lm);
-        drop(trans);
+        remove_key(key);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
