@@ -195,7 +195,9 @@ jobs:
 
       - name: Run Core Tests
         working-directory: ruhi-core
-        run: cargo test --release --lib
+        run: |
+          cargo test --release --lib -- --skip engine::tests::test_task4_and_task5_integration_benchmarks_261114
+          cargo test --release --lib engine::tests::test_task4_and_task5_integration_benchmarks_261114 -- --exact --test-threads=1 --nocapture
 
       - name: Run TSF Tests
         working-directory: ruhi-tsf
@@ -224,6 +226,7 @@ jobs:
         run: |
           if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress }
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=${{ steps.resolve_tag.outputs.version }} installer\ruhi_setup.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -c "import hashlib, pathlib; [pathlib.Path(str(p)+'.sha256').write_text(hashlib.sha256(p.read_bytes()).hexdigest() + ' *' + p.name + '\n') for p in pathlib.Path('dist').glob('RuhI_Setup_v*.exe')]"
 
       - name: Upload Windows Release Artifacts
