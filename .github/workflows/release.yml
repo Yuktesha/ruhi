@@ -181,6 +181,18 @@ jobs:
           cargo run --release --bin ruhi_lkbin -- ..\ruhi_lexicon\data\longkan.tsv ..\ruhi_lexicon\data\longkan.bin
           cargo run --release --bin ruhi_lexbin -- ..\ruhi_lexicon\data\lexicon_core.tsv ..\ruhi_lexicon\data\lexicon_core.bin
 
+      - name: Mirror canonical ruhi_lexicon/data to data/
+        shell: python
+        run: |
+          import shutil
+          from pathlib import Path
+          src = Path("ruhi_lexicon/data")
+          dst = Path("data")
+          shutil.copytree(src, dst, dirs_exist_ok=True, ignore=shutil.ignore_patterns("tailcat_snapshots"))
+          for req in ["lexicon_core.bin", "lexicon_core.tsv", "longkan.bin", "ngram_zh_tw.bin", "rlnm_zh_tw.bin", "rlnm_zh_tw_r2l.bin"]:
+              assert (dst / req).is_file(), f"Missing mirrored data/{req}"
+          print("[ok] Mirrored ruhi_lexicon/data -> data/")
+
       - name: Run Core Tests
         working-directory: ruhi-core
         run: cargo test --release --lib
@@ -210,7 +222,7 @@ jobs:
 
       - name: Build Windows Standard Installer (Inno Setup)
         run: |
-          choco install innosetup --no-progress
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress }
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=${{ steps.resolve_tag.outputs.version }} installer\ruhi_setup.iss
           python -c "import hashlib, pathlib; [pathlib.Path(str(p)+'.sha256').write_text(hashlib.sha256(p.read_bytes()).hexdigest() + ' *' + p.name + '\n') for p in pathlib.Path('dist').glob('RuhI_Setup_v*.exe')]"
 
@@ -392,6 +404,18 @@ jobs:
             ruhi_lexicon/data/longkan.tsv ruhi_lexicon/data/longkan.bin
           cargo run --release --manifest-path ruhi-core/Cargo.toml --bin ruhi_lexbin -- \
             ruhi_lexicon/data/lexicon_core.tsv ruhi_lexicon/data/lexicon_core.bin
+
+      - name: Mirror canonical ruhi_lexicon/data to data/
+        shell: python
+        run: |
+          import shutil
+          from pathlib import Path
+          src = Path("ruhi_lexicon/data")
+          dst = Path("data")
+          shutil.copytree(src, dst, dirs_exist_ok=True, ignore=shutil.ignore_patterns("tailcat_snapshots"))
+          for req in ["lexicon_core.bin", "lexicon_core.tsv", "longkan.bin", "ngram_zh_tw.bin", "rlnm_zh_tw.bin", "rlnm_zh_tw_r2l.bin"]:
+              assert (dst / req).is_file(), f"Missing mirrored data/{req}"
+          print("[ok] Mirrored ruhi_lexicon/data -> data/")
 
       - name: Build optional ruhi-settings Release
         run: |
