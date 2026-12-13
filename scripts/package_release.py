@@ -151,6 +151,8 @@ def main():
         ["git", "ls-files", "ruhi_lexicon/data"], cwd=root, text=True, encoding="utf-8"
     ).splitlines()
     for rel in tracked:
+        if rel.startswith("ruhi_lexicon/data/tailcat_snapshots/"):
+            continue
         src_item = root / rel
         if src_item.is_file():
             dst_item = release_data / Path(rel).relative_to("ruhi_lexicon/data")

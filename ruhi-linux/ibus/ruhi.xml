@@ -3,7 +3,7 @@
 <component>
     <name>org.freedesktop.IBus.RuhI</name>
     <description>RuhI (如喜) Universal Chinese Input Method</description>
-    <version>0.9.26.12.13</version>
+    <version>0.9.26.12.14</version>
     <license>Apache-2.0</license>
     <author>RuhOS Community</author>
     <homepage>https://github.com/Yuktesha/ruhi</homepage>
@@ -19,7 +19,7 @@
             <author>RuhOS Community</author>
             <icon>/usr/share/icons/hicolor/scalable/apps/ruhi.svg</icon>
             <layout>us</layout>
-            <version>0.9.26.12.13</version>
+            <version>0.9.26.12.14</version>
             <rank>99</rank>
             <icon_prop_key>InputMode</icon_prop_key>
             <symbol>&#x559C;</symbol>

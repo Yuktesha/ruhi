@@ -197,6 +197,9 @@ fi
 echo "[*] 同步乾淨官方詞庫資料 (Git 追蹤檔案 + 已驗證 .bin 模型)..."
 if command -v git >/dev/null 2>&1 && git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     while IFS= read -r -d '' rel; do
+        case "$rel" in
+            ruhi_lexicon/data/tailcat_snapshots/*) continue ;;
+        esac
         src="$ROOT/$rel"
         if [ -f "$src" ]; then
             sub="${rel#ruhi_lexicon/data/}"
@@ -208,6 +211,7 @@ if command -v git >/dev/null 2>&1 && git -C "$ROOT" rev-parse --is-inside-work-t
 else
     echo "[警告] 非 Git 工作樹，改以目錄過濾模式複製 ruhi_lexicon/data..."
     cp -a "$ROOT/ruhi_lexicon/data/." "$STAGE_DIR/data/"
+    rm -rf "$STAGE_DIR/data/tailcat_snapshots"
     find "$STAGE_DIR/data" -maxdepth 1 -type f \( -name "*.json" -o -name "*.txt" \) \
         ! -name "morpheme_ontology.json" ! -name "tailcat_official_feed.json" -delete
 fi

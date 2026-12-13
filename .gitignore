@@ -110,6 +110,7 @@ ruhi_lexicon/data/community_sync_state.json
 ruhi_lexicon/data/federation_sync_state.json
 ruhi_lexicon/data/user_semantic_rules.json
 ruhi_lexicon/data/user_word_events.jsonl
+ruhi_lexicon/data/tailcat_snapshots/
 
 # 執行期設定檔（含個人偏好與雲端 Webhook 網址，不入庫；入庫者為 installer/*.example.json 範本）
 /config.json

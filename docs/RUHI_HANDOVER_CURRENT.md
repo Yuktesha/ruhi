@@ -1,4 +1,4 @@
-# RuhI 現況交接書（v0.9.9.12.6｜2026-12-06 新增第 11 種「漢語／通用拼音」免切換雙軌混打模式）
+# RuhI 現況交接書（v0.9.26.12.14｜2026-12-14 Windows + Linux + Android 三平台同步發布）
 
 > 本文件為每次新對話啟動時應優先閱讀的單一權威實況摘要，取代過時之過渡期筆記。  
 > 更早期歷程仍留存於 [`CHANGELOG.md`](../CHANGELOG.md) 與 [`RUHI_V1_BENCHMARK_REPORT.md`](RUHI_V1_BENCHMARK_REPORT.md)，使用者操作手冊請見 [`USER_MANUAL.md`](USER_MANUAL.md)。
@@ -7,7 +7,7 @@
 
 ## 一、目前穩定基準點（Milestone Snapshot）
 
-- **目前釋出版本**：**`RuhI v0.9.9.12.6`**（統一版號：`ruhi-*` Crates / CMake `0.9.9`，Windows Setup / `about_dialog` / `ruhi-settings` / macOS `Info.plist` / Linux `PKGBUILD` / Android `versionName` 皆為 **`0.9.9.12.6`**，Android `versionCode = 14`；新增第 11 種正式輸入模式 `[拼] 漢語／通用拼音`）
+- **目前釋出版本**：**`RuhI v0.9.26.12.14`**（統一版號：`ruhi-*` Crates / CMake `0.9.9`，Windows Setup / `about_dialog` / `ruhi-settings` / macOS `Info.plist` / Linux `PKGBUILD` + `ruhi.xml` + IBus / Android `versionName` 皆為 **`0.9.26.12.14`**，Android `versionCode = 16`；涵蓋 Windows + Linux IBus/Fcitx5 雙前端 + Android ARM64 三平台正式發布與 GitHub Actions 雙平台雲端自動化發布）
 - **活躍雙向神經模型組合（定案保留 `C6`）**：
   - **正向 (L2R)**：[`rlnm_zh_tw.bin`](../ruhi_lexicon/data/rlnm_zh_tw.bin)（`C6-L2R-32k`，`22,847,208` 位元組、`payload_fnv64 = 0x6901f0ff1187b536`、SHA-256 `e95b54d166e89e5853eea3949ebc0f3b4966416579a3c79f59bf8b7eef250eb6`）
   - **逆向 (R2L)**：[`rlnm_zh_tw_r2l.bin`](../ruhi_lexicon/data/rlnm_zh_tw_r2l.bin)（`C6-R2L-32k`，`22,847,208` 位元組、`payload_fnv64 = 0xae811525a1c68037`、SHA-256 `a53fb9ecff2258b4e06e939b0fe7e3f59ca078c0a1c21d8459e2c0eff3c6b6da`）
@@ -35,7 +35,7 @@
 | **`typing_tw.tsv`**（4,256 句／48,911 字） | **雙向神經 (`λ=4.5`，`v0.9.7.11.29` 凍結基準)** | **`6.10%`** | **`2,982`** | **`58.06%` (`2,471 / 4,256`)** | 相對離線 `-32.32%`（`-1,424` 字錯）（`2026-11-30` 本次未觸碰盲測集，待 `v1.0.0` 凍結終檢）；分項：`wikilivres 6.81% (768)` / `wikipedia 4.28% (1,029)` / `wikisource 8.74% (1,185)` |
 
 - **雙向側車延遲基準（`ruhi_reranker --bench --threads 8`）**：`mode = bidirectional`、`max_trie_nodes = 200`、`workers = 8`、`n = 14` 測得 **`p50 = 12.55 ms`｜`p95 = 31.27 ms`｜`max = 31.27 ms`**；`#8 prefix-kv-cache`（`prefix_chars = 27`）實測 `cold_miss = 14.09 ms` ➔ `warm_hit = 11.20 ms`（`speedup = 1.26x`、`max_drift = 0.00e0`、`它(-25.596) vs 他(-27.329)`）。
-- **自動化測試與規範檢核（`2026-12-06` `v0.9.9.12.6` 實測，合計 `435 passed; 0 failed`）**：`lint_scoring_rules.py --full` **`0` 違規**（`70,494` 行）、`ruhi-core --release --lib` **`342 passed; 0 failed; 9 ignored`**＋整合測試 **`4 passed; 0 failed; 1 ignored`**（含 `test_array_collision_audit_and_auto_handover_delivery_261019`、拼音雙軌測試與雙鍵盤實戰迴歸測試）、`ruhi-tsf --lib` **`42 passed; 0 failed`**（含 COM ABI 佈局不變性、BOM 解析、韓文兩式 Shift 與右鍵選單主題調色盤檢查）、`ruhi-session` **`25 passed; 0 failed`**、`ruhi-settings` **`22 passed; 0 failed`**（`18 lib + 2 main + 2 ruhi_backup`）、`ruhi-android-jni` `cargo check` **`0` 錯誤**，`ruhi-tsf --release` 編譯 **`0` 警告**，`ruhi_eval --set dev --gate` **`PASS`**（`3.09%` CER / `1,387` 字錯 / `76.46%` 整句命中）。
+- **自動化測試與規範檢核（`2026-12-14` `v0.9.26.12.14` Linux 本機實測，合計 `458 passed; 0 failed`）**：`lint_scoring_rules.py` **`0` 違規**、`cmp -s` 雙份 `lexicon_core.tsv` 一致、`ruhi-core --release --lib` **`394 passed; 0 failed; 9 ignored`**（含 `test_array_collision_audit_and_auto_handover_delivery_261019`、GOLD 情節記憶、雙鍵盤實戰迴歸與九宮格符號測試）、`ruhi-session --release` **`41 passed; 0 failed`**、`ruhi-settings` **`23 passed; 0 failed`**（`19 lib + 2 main + 2 ruhi_backup`）、`ruhi_eval --set dev --gate` **`PASS`**（`3.09%` CER / `1,387` 字錯 / `76.46%` 整句命中）。（Windows `ruhi-tsf` 與 Linux Fcitx5 CTest 交由 GitHub Actions `release.yml` 於雲端雙機驗證。）
 
 ---
 

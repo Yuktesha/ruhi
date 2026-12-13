@@ -1,5 +1,25 @@
 # 如喜（RuhI）通用智慧型輸入法 — 改版說明 (Changelog)
 
+## v0.9.26.12.14 (2026-12-14) — Windows + Linux (IBus/Fcitx5) + Android 三平台同步發布、Linux 浮動三層輸入座、九宮格運算子對齊暨 GOLD 持續學習整合
+
+### 🖥️ Linux 三層浮動輸入座（IBus ＋ Fcitx5 雙前端）與 Ubuntu 獨立建置封裝
+- **Linux IBus 三層浮動輸入座與黑金主題一致化（[`ibus_engine_ruhi.py`](ruhi-linux/ibus/ibus_engine_ruhi.py)、[`ruhi-session`](ruhi-session/src/session.rs)）**：補齊預編輯輸入座視窗（目前模式徽章、已確認前文、未決碼、候選詞與反查提示），套用與 Windows / Android 一致之黑曜石—琥珀金主題。
+- **跨平台編輯與輸入座救援一致化（[`ruhi-session`](ruhi-session/src/session.rs)、[`ruhi_fcitx5.cpp`](ruhi-linux/src/ruhi_fcitx5.cpp)、[`service.rs`](ruhi-tsf/src/service.rs)）**：統一逐詞／逐字游標移動與刪除、中英標點與句中編輯體驗；支援輸入座異常鎖定救援（`Ctrl+L` / `Ctrl+Z`）與選字操作一致化（`Enter` 加詞、`Shift+Enter` 抑制內建詞、`Shift+Tab` 斷詞）。
+- **Linux 雙前端發布封裝升級（[`scripts/package_linux.sh`](scripts/package_linux.sh)、[`.github/workflows/linux-build.yml`](.github/workflows/linux-build.yml)）**：正式支援單一套件同時提供 IBus 與 Fcitx5 雙前端封裝，產出 `.tar.gz`、`.deb` 與自動驗證產物，並徹底隔離本機個人詞庫與執行期紀錄。
+- **Ubuntu 原生 Android 編譯腳本（[`scripts/build_android.sh`](scripts/build_android.sh)）**：在 Linux 上可直接從 `lexicon_core.tsv` 生成 `lexicon_core.bin`、同步 12 份資產並透過 `cargo-ndk` + Gradle 產出 16 KB 分頁對齊之 ARM64 APK（本版 `versionCode = 16`, `versionName = "0.9.26.12.14"`）。
+
+### 🧠 核心精進：GOLD 情節記憶、`user_lora.gllr` 自動持久化、龍龕新族與九宮格符號一致化
+- **GOLD 持續學習管線接通（[`gold_lm.rs`](ruhi-core/src/router/gold_lm.rs)）**：將 L1 即時情節聯想記憶與 `user_lora.gllr` 自動持久化正式接入 `record_correction`；同步修復 `ruhi-core` 測試旁表於物件釋放（`Drop`）時之清理。
+- **龍龕部件融合擴充（[`ruhi-session`](ruhi-session/src/session.rs)、[`longkan.tsv`](ruhi_lexicon/data/longkan.tsv)）**：新增「林 ＋ 風 ➔ 飆／檒」等家族構件融合規則，強化 `Shift + 方向鍵 + Tab` 事後部件融合體驗。
+- **九宮格運算子 `+-*/.` 跨平台半形一致化（[`ruhi-session`](ruhi-session/src/session.rs)、[`ibus_engine_ruhi.py`](ruhi-linux/ibus/ibus_engine_ruhi.py)、[`ruhi_fcitx5.cpp`](ruhi-linux/src/ruhi_fcitx5.cpp)、[`service.rs`](ruhi-tsf/src/service.rs)）**：修復輸入座含未送出文字時九宮格 `+` `-` `*` `/` `.` 漏字問題，確保一律留駐輸入座並以半形輸入，不干擾標準大千與四角號碼快捷。
+
+### ☁️ 跨平台版號統一與 GitHub Actions 多平台自動發布
+- **全平台顯示版號統一為 `0.9.26.12.14`**：對齊 Windows Setup（[`ruhi_setup.iss`](installer/ruhi_setup.iss)）、`about_dialog`、`ruhi-settings`、macOS `Info.plist`（`CFBundleVersion = 16`）、Linux `PKGBUILD`／`ruhi.xml`／IBus 及 Android（`versionCode = 16`, `versionName = "0.9.26.12.14"`）。
+- **GitHub Actions 雲端雙平台發布流水線（[`.github/workflows/release.yml`](.github/workflows/release.yml)）**：整合 Windows（Inno Setup `.exe` ＋ `.zip`）與 Linux（IBus/Fcitx5 `.tar.gz` ＋ `.deb`）雙工作流程，並於雲端自動下載與 SHA-256 校驗 `ngram_zh_tw.bin` 暨雙向 `rlnm_zh_tw*.bin` 模型，一鍵匯總發布至 GitHub Releases。
+- **Linux 本機驗證通過（合計 `458 passed; 0 failed`）**：`lint_scoring_rules.py` **`0` 違規**、雙份 `lexicon_core.tsv` 位元組完全一致、`ruhi-core --release --lib` **`394 passed; 0 failed; 9 ignored`**、`ruhi-session --release` **`41 passed; 0 failed`**、`ruhi-settings` **`23 passed; 0 failed`**、`ruhi_eval --set dev --gate` **`PASS`**（離線 CER **`3.09%`** / `1,387` 字錯 / 整句 **`76.46%`**，`2,783 / 3,640`）。
+
+---
+
 ## v0.9.9.12.10 (2026-12-10) — 緊急修復標準大千注音聲調鍵誤觸數字結算（「我」變「窩3」）、通用自動辨識模式暨 GOLD v2.4.0 持續學習核心整合
 
 ### 🛠️ 緊急修正：標準大千注音（`standard`）三聲／聲調數字鍵誤拆為字面數字
