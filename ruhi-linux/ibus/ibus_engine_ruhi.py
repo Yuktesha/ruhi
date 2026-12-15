@@ -610,6 +610,16 @@ class RuhiInputDeskWindow:
         self.ins_label.get_style_context().add_class("ruhi-ins")
         self.ins_label.set_halign(Gtk.Align.START)
 
+        self.lock_btn = Gtk.Button(label="鎖定")
+        self.lock_btn.set_can_focus(False)
+        self.lock_btn.set_focus_on_click(False)
+        self.lock_btn.set_relief(Gtk.ReliefStyle.NONE)
+        self.lock_btn.get_style_context().add_class("ruhi-action-btn")
+        self.lock_btn.set_tooltip_text(
+            "鎖定輸入座既有字詞，後續插字不會重算改動（快速鍵：Ctrl+L）"
+        )
+        self.lock_btn.connect("clicked", lambda _b: self._emit_action("Ctrl+L"))
+
         self.rescue_btn = Gtk.Button(label="救援")
         self.rescue_btn.set_can_focus(False)
         self.rescue_btn.set_focus_on_click(False)
