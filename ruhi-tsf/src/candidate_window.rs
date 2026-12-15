@@ -960,6 +960,7 @@ impl CandidateWindow {
             })
             .unwrap_or(95);
             apply_window_opacity(hwnd, init_opacity);
+            crate::about_dialog::apply_dwm_window_theme(hwnd, is_dark_theme);
             TLS_BOUND_HWND.with(|c| c.set(hwnd.0 as isize));
 
             // 徹底移除舊版隱藏於「^」溢位匣之 Shell_NotifyIconW 圖示，將功能 100% 整合至右下角工作列 TSF 圖示本身
@@ -1038,6 +1039,7 @@ impl CandidateWindow {
             })
             .unwrap_or(95);
             apply_window_opacity(self.hwnd, opacity);
+            crate::about_dialog::apply_dwm_window_theme(self.hwnd, is_dark);
             TLS_BOUND_HWND.with(|c| c.set(hwnd_val));
             logger::log(&format!(
                 "CandidateWindow rebound WndProc & TLS to current module: hwnd={:?}, dpi={}",
@@ -1076,6 +1078,7 @@ impl CandidateWindow {
         .unwrap_or(95);
         unsafe {
             apply_window_opacity(self.hwnd, opacity);
+            crate::about_dialog::apply_dwm_window_theme(self.hwnd, is_dark);
         }
     }
 
@@ -1432,18 +1435,11 @@ impl CandidateWindow {
         let (screen_l, screen_t, screen_r, screen_b) = Self::get_monitor_work_area(ref_x, ref_y);
         let screen_avail_w = ((screen_r - screen_l) - 16).max(320) as f32;
 
-        // 精確跨平台定位規格：
-        // 1. 跟隨游標時，依游標至螢幕右緣之實際剩餘寬度自動縮短每行字數，避免右緣溢出或整座左推
-        let min_desk_w = (260.0 * dpi_scale).round() as i32;
-        let anchor_x = resolved_cx.clamp(screen_l + 8, (screen_r - min_desk_w - 8).max(screen_l + 8));
-        let right_avail_w = if state.input_display_mode == "floating_fixed" {
-            screen_avail_w
-        } else {
-            ((screen_r - 8 - anchor_x).max(min_desk_w) as f32).min(screen_avail_w)
-        };
-
+        // 精確跨平台定位規格（對齊 Linux Input Desk）：
+        // 1. 單行字數上限僅依使用者設定與完整工作區可用寬度計算，避免游標靠近螢幕右側時提早折行；
+        //    實際視窗 X 座標於下方夾制步驟平滑向左推移，確保右側不溢出。
         let configured_max_chars = state.max_composition_chars.clamp(4, 80);
-        let comp_avail_px = (right_avail_w - 48.0 * dpi_scale).max(160.0 * dpi_scale) as i32;
+        let comp_avail_px = (screen_avail_w - 48.0 * dpi_scale).max(160.0 * dpi_scale) as i32;
         let fit_chars = ((comp_avail_px as f32) / (font_h * 1.02).max(1.0)).floor().max(4.0) as usize;
         let max_line_chars = configured_max_chars.min(fit_chars);
         let comp_chars: Vec<char> = state.composition_text.chars().collect();
@@ -1479,7 +1475,7 @@ impl CandidateWindow {
             0.0
         };
 
-        let min_width_px = (320.0 * dpi_scale).min(right_avail_w);
+        let min_width_px = (320.0 * dpi_scale).min(screen_avail_w);
         let max_w_limit = ((max_line_px as f32) + 48.0 * dpi_scale)
             .max(cand_w)
             .max(coach_w)
@@ -2808,6 +2804,37 @@ unsafe fn draw_quick_edit_pill(
     (btn_rect, text_rect)
 }
 
+unsafe fn fill_round_rect(
+    hdc: HDC,
+    r: &RECT,
+    radius: i32,
+    fill_color: COLORREF,
+    border_color: COLORREF,
+) {
+    let brush = cached_gdi_brush(fill_color);
+    let pen = CreatePen(PS_SOLID, 1, border_color);
+    let old_b = SelectObject(hdc, brush);
+    let old_p = SelectObject(hdc, pen);
+    let diam = (radius * 2).max(2);
+    let _ = RoundRect(hdc, r.left, r.top, r.right, r.bottom, diam, diam);
+    SelectObject(hdc, old_p);
+    SelectObject(hdc, old_b);
+    let _ = DeleteObject(pen);
+}
+
+unsafe fn draw_hsep_line(hdc: HDC, left: i32, right: i32, y: i32, color: COLORREF) {
+    if right > left {
+        let sep_r = RECT {
+            left,
+            top: y,
+            right,
+            bottom: y + 1,
+        };
+        let sep_brush = cached_gdi_brush(color);
+        FillRect(hdc, &sep_r, sep_brush);
+    }
+}
+
 unsafe fn paint_candidate_window(hwnd: HWND, hdc: HDC) {
     let Ok(state) = read_candidate_state(|s| s.clone()) else {
         return;
@@ -2861,6 +2888,11 @@ unsafe fn paint_candidate_window(hwnd: HWND, hdc: HDC) {
             COLORREF(0x00266B94), // #946B26 沉穩金序號與游標
             COLORREF(0x003E86B0), // #B0863E 暖金邊框
         )
+    };
+    let (sep_color, badge_bg) = if state.is_dark_theme {
+        (COLORREF(0x00374A55), COLORREF(0x002C363C))
+    } else {
+        (COLORREF(0x00B4D0E0), COLORREF(0x00CDE3EF))
     };
 
     // 1. 填滿整體底色 (bg_main) 與外圍細緻邊框
@@ -3161,10 +3193,9 @@ unsafe fn paint_candidate_window(hwnd: HWND, hdc: HDC) {
             bottom: cur_y + comp_card_h,
         };
 
-        // 1. 組字卡片 (Composition Zone) — 底色 bg_comp，超過單行最大字數時自動換行擴展
-        let comp_brush = cached_gdi_brush(bg_comp);
+        // 1. 組字卡片 (Composition Zone) — 融入統一主底色（移除雙層方框，對齊 Linux .ruhi-desk 呼吸感）
+        let comp_brush = cached_gdi_brush(bg_main);
         FillRect(mem_dc, &comp_rect, comp_brush);
-        FrameRect(mem_dc, &comp_rect, border_brush);
 
         // 組字字體：字級宏大、典雅翠玉綠 (accent_commit #34D399)
         let comp_font_h = -(font_h).round() as i32;
@@ -3172,7 +3203,6 @@ unsafe fn paint_candidate_window(hwnd: HWND, hdc: HDC) {
         let old_f = SelectObject(mem_dc, comp_font);
 
         let cur = state.cursor_pos.min(comp_chars.len());
-        let sel_bg_brush = cached_gdi_brush(accent_blue);
         let cursor_brush = cached_gdi_brush(accent_num);
 
         let base_left_x = comp_rect.left + (12.0 * state.dpi_scale) as i32;
@@ -3249,7 +3279,8 @@ unsafe fn paint_candidate_window(hwnd: HWND, hdc: HDC) {
                     right: pen_x + sz_ch.cx + 2,
                     bottom: line_bottom - (1.0 * state.dpi_scale) as i32,
                 };
-                FillRect(mem_dc, &hl_r, sel_bg_brush);
+                let hl_rad = (4.0 * state.dpi_scale).round() as i32;
+                fill_round_rect(mem_dc, &hl_r, hl_rad, accent_blue, accent_blue);
                 SetTextColor(mem_dc, COLORREF(0x00FFFFFF));
             } else {
                 SetTextColor(mem_dc, accent_commit);
@@ -3302,11 +3333,20 @@ unsafe fn paint_candidate_window(hwnd: HWND, hdc: HDC) {
 
         cur_y = comp_rect.bottom + (4.0 * state.dpi_scale) as i32;
 
-        // 2. 候選欄 (Candidate Panel) — 底色 bg_cand，候選字體大小獨立受 candidate_font_size 控制
+        // 2. 候選欄 (Candidate Panel) — 無縫分隔線＋圓角選中高亮（對齊 Linux .ruhi-cand-bar）
         let show_cand_panel = (state.is_cand_selecting || state.is_array30_live_preview) && !state.candidates.is_empty();
         let page_sz = state.effective_page_size();
+        let sep_left = pad_x + (4.0 * state.dpi_scale) as i32;
+        let sep_right = width - pad_x - (4.0 * state.dpi_scale) as i32;
 
         if show_cand_panel {
+            draw_hsep_line(
+                mem_dc,
+                sep_left,
+                sep_right,
+                cur_y - (2.0 * state.dpi_scale) as i32,
+                sep_color,
+            );
             let cand_font_px = (state.candidate_font_size * 0.9 * state.dpi_scale).clamp(13.0 * state.dpi_scale, 68.0 * state.dpi_scale);
             let (cand_items, _single_row_px) = CandidateWindow::measure_page_candidates_px(&state, cand_font_px, page_sz);
             let quick_bar_reserve = if state.is_shift_down_popup {
@@ -3324,10 +3364,6 @@ unsafe fn paint_candidate_window(hwnd: HWND, hdc: HDC) {
                 right: width - pad_x,
                 bottom: cur_y + cand_card_h,
             };
-
-            let cand_brush = cached_gdi_brush(bg_cand);
-            FillRect(mem_dc, &cand_rect, cand_brush);
-            FrameRect(mem_dc, &cand_rect, border_brush);
 
             let cand_font_h = -(cand_font_px).round() as i32;
             let cand_font = cached_gdi_font(cand_font_h, false);
@@ -3353,8 +3389,8 @@ unsafe fn paint_candidate_window(hwnd: HWND, hdc: HDC) {
                     bottom: row_bottom,
                 };
                 if is_sel {
-                    let sel_b = cached_gdi_brush(accent_blue);
-                    FillRect(mem_dc, &item_bg, sel_b);
+                    let cand_rad = (6.0 * state.dpi_scale).round() as i32;
+                    fill_round_rect(mem_dc, &item_bg, cand_rad, accent_blue, border_color);
                     SetTextColor(mem_dc, COLORREF(0x00FFFFFF));
                 } else {
                     SetTextColor(mem_dc, ink_primary);
@@ -3571,7 +3607,14 @@ unsafe fn paint_candidate_window(hwnd: HWND, hdc: HDC) {
             cur_y = tuner_rect.bottom + (4.0 * state.dpi_scale) as i32;
         }
 
-        // 3. 狀態列 (Status Bar) — 底色 bg_main，純文字極簡排版 (左：狀態，右：半 許/行 · 調校 ▾ · ⚙)
+        // 3. 狀態列 (Status Bar) — 分隔線 ＋ 圓角香檳金膠囊 (對齊 Linux .ruhi-desk)
+        draw_hsep_line(
+            mem_dc,
+            sep_left,
+            sep_right,
+            cur_y - (1.0 * state.dpi_scale) as i32,
+            sep_color,
+        );
         let status_h = (24.0 * state.dpi_scale) as i32;
         let status_rect = RECT {
             left: pad_x + (4.0 * state.dpi_scale) as i32,
@@ -3726,14 +3769,17 @@ unsafe fn paint_candidate_window(hwnd: HWND, hdc: HDC) {
             st.ui_tune_buttons = recorded_tune_buttons;
         });
 
-        let mut mode_text: Vec<u16> = mode_label.encode_utf16().chain(Some(0)).collect();
-        let mut mode_rect = RECT {
-            left: status_rect.left,
-            top: status_rect.top,
+        let mut mode_pill_rect = RECT {
+            left: mode_hit_left,
+            top: status_rect.top + (2.0 * state.dpi_scale) as i32,
             right: mode_right,
-            bottom: status_rect.bottom,
+            bottom: status_rect.bottom - (2.0 * state.dpi_scale) as i32,
         };
-        DrawTextW(mem_dc, &mut mode_text, &mut mode_rect, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        let mode_pill_r = ((mode_pill_rect.bottom - mode_pill_rect.top) / 2).max(4);
+        fill_round_rect(mem_dc, &mode_pill_rect, mode_pill_r, badge_bg, sep_color);
+
+        let mut mode_text: Vec<u16> = mode_label.encode_utf16().chain(Some(0)).collect();
+        DrawTextW(mem_dc, &mut mode_text, &mut mode_pill_rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
         // 插入／覆蓋狀態膠囊標籤（位於模式標記左側，與 Linux 版同步）
         let ins_pill_label = match eff_ui_lang {
@@ -3767,10 +3813,8 @@ unsafe fn paint_candidate_window(hwnd: HWND, hdc: HDC) {
             } else {
                 (COLORREF(0x00C8DDF7), COLORREF(0x002060C8), COLORREF(0x0000338A))
             };
-            let pill_bg_brush = cached_gdi_brush(pill_bg);
-            let pill_border_brush = cached_gdi_brush(pill_border);
-            FillRect(mem_dc, &ins_rect, pill_bg_brush);
-            FrameRect(mem_dc, &ins_rect, pill_border_brush);
+            let ins_rad = ((ins_rect.bottom - ins_rect.top) / 2).max(4);
+            fill_round_rect(mem_dc, &ins_rect, ins_rad, pill_bg, pill_border);
             SetTextColor(mem_dc, pill_fg);
             let mut ins_text: Vec<u16> = ins_pill_label.encode_utf16().chain(Some(0)).collect();
             let mut ins_r = ins_rect;
@@ -5409,6 +5453,19 @@ mod tests {
         no_tuner.show_ui_tuner_bar = false;
         let (_, _, _, h_no_tuner) = CandidateWindow::compute_desk_geometry(&no_tuner, 350, 550);
         assert!(h > h_no_tuner);
+
+        let mut long_comp = state;
+        long_comp.show_ui_tuner_bar = false;
+        long_comp.composition_text = "今天天氣真好我們一起去散步吧".to_string();
+        long_comp.max_composition_chars = 30;
+        let (scr_l, scr_t, scr_r, _scr_b) = CandidateWindow::get_monitor_work_area(0, 0);
+        let (_lx, _ly, w_left, h_left) =
+            CandidateWindow::compute_desk_geometry(&long_comp, scr_l + 60, scr_t + 120);
+        let (rx, _ry, w_right, h_right) =
+            CandidateWindow::compute_desk_geometry(&long_comp, scr_r - 120, scr_t + 120);
+        assert_eq!(w_left, w_right);
+        assert_eq!(h_left, h_right);
+        assert!(rx + w_right <= scr_r - 8);
     }
 
     #[test]

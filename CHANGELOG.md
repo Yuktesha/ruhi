@@ -1,5 +1,20 @@
 # 如喜（RuhI）通用智慧型輸入法 — 改版說明 (Changelog)
 
+## v0.9.26.12.16 (2026-12-16) — Linux UX 深化、Windows 輸入座視覺與螢幕邊緣對齊暨 Android 可旋轉鍵盤完善
+
+### 🐧 Linux IBus / Wayland 與偏好設定中心精進
+- **中英／模式切換觸發鍵與倒退鍵三段設定（[`ruhi-core`](ruhi-core/src/engine.rs)、[`ruhi-session`](ruhi-session/src/session.rs)、[`ibus_engine_ruhi.py`](ruhi-linux/ibus/ibus_engine_ruhi.py)、[`ruhi-settings`](ruhi-settings/src/main.rs)）**：新增 `mode_switch_key`（預設 `capslock_and_long_shift` 支援 350ms Shift 長按克服遠端／VNC 無法擷取 CapsLock、或切回純 `capslock`／單按 `shift` 放行原生大小寫），與 `backspace_mode`（`three_tier` 預設三段式／`char` 新酷音刪字／`phonetic` GBoard 純刪注音碼），透過 `OnceLock` 旁表維持零 COM ABI 變動。
+- **跨發行版字型探勘與設定中心 Wayland 單一實體接力（[`theme_engine.rs`](ruhi-settings/atg_lib/src/theme_engine.rs)、[`ruhi-settings/src/main.rs`](ruhi-settings/src/main.rs)）**：於 `configure_cjk_fonts` 加入 `RUHI_CJK_FONT` 環境變數、`fc-match`／`fc-list`（含 `.ttc` face index）與 cross-distro 字型目錄掃描，徹底根除 Fedora／舊版 Linux 方塊字；修正 UI 縮放即時同步寫回 `settings_config.json`（解決重開卡住 200% 問題），新增 Wayland 最小化／遮擋接力置頂協議、`.with_app_id("ruhi-settings")` 與 RI＋齒輪專屬 Dock 圖示。
+- **懸浮輸入座邊界與資源守護**：修正輸入座依全螢幕可用寬度計算折行並於右側邊緣平滑左移、首次啟動依螢幕解析度智慧推算預設字級、補齊 `⚙` 設定按鈕與 128×128 / 48×48 PNG 圖示、加入 IBus `PR_SET_PDEATHSIG` 孤立守護與 `ruhi_reranker` Unix `--idle-timeout` 閒置自動退場。
+
+### 🪟 Windows TSF 輸入座視覺與邊緣行為對齊（待 Windows 端實機編譯收斂）
+- **螢幕右緣不提早折行與圓角質感對齊（[`candidate_window.rs`](ruhi-tsf/src/candidate_window.rs)）**：移除游標靠右時過度收窄每行字數上限之計算，改依完整工作區可用寬度計算並由邊緣夾制平滑左推；啟用 Win11 DWM 圓角（`DWMWCP_ROUND`），移除雙層巢狀內框改採優雅 1px 香檳金分隔線、圓角候選高亮與圓角狀態膠囊（`插入/覆蓋`、`半/全＋模式`）。
+
+### 📱 Android 可旋轉鍵盤、防誤觸與轉向保留組字精進
+- **螢幕旋轉保留組字與防誤觸校正（[`ForcedRotationHelper.kt`](ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/ui/ForcedRotationHelper.kt)、[`TouchErrorCorrector.kt`](ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/ui/TouchErrorCorrector.kt)、[`RuhiInputMethodService.kt`](ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/service/RuhiInputMethodService.kt)）**：修復直橫向旋轉時 IME 生命週期重置導致未決組字清空的問題，補強懸浮輸入座邊界計算與虛擬鍵盤滑動／觸控防誤觸校正（`versionCode = 17`、`versionName = "0.9.26.12.16"`）。
+
+---
+
 ## v0.9.26.12.14 (2026-12-14) — Windows + Linux (IBus/Fcitx5) + Android 三平台同步發布、Linux 浮動三層輸入座、九宮格運算子對齊暨 GOLD 持續學習整合
 
 ### 🖥️ Linux 三層浮動輸入座（IBus ＋ Fcitx5 雙前端）與 Ubuntu 獨立建置封裝

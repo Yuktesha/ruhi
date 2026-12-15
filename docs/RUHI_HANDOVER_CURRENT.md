@@ -1,4 +1,4 @@
-# RuhI 現況交接書（v0.9.26.12.14｜2026-12-14 Windows + Linux + Android 三平台同步發布）
+# RuhI 現況交接書（v0.9.26.12.16｜2026-12-16 Windows + Linux + Android 三平台聯合發布籌備）
 
 > 本文件為每次新對話啟動時應優先閱讀的單一權威實況摘要，取代過時之過渡期筆記。  
 > 更早期歷程仍留存於 [`CHANGELOG.md`](../CHANGELOG.md) 與 [`RUHI_V1_BENCHMARK_REPORT.md`](RUHI_V1_BENCHMARK_REPORT.md)，使用者操作手冊請見 [`USER_MANUAL.md`](USER_MANUAL.md)。
@@ -7,7 +7,7 @@
 
 ## 一、目前穩定基準點（Milestone Snapshot）
 
-- **目前釋出版本**：**`RuhI v0.9.26.12.14`**（統一版號：`ruhi-*` Crates / CMake `0.9.9`，Windows Setup / `about_dialog` / `ruhi-settings` / macOS `Info.plist` / Linux `PKGBUILD` + `ruhi.xml` + IBus / Android `versionName` 皆為 **`0.9.26.12.14`**，Android `versionCode = 16`；涵蓋 Windows + Linux IBus/Fcitx5 雙前端 + Android ARM64 三平台正式發布與 GitHub Actions 雙平台雲端自動化發布）
+- **目前釋出目標版本**：**`RuhI v0.9.26.12.16`**（統一版號：`ruhi-*` Crates / CMake `0.9.9`，Windows Setup / `about_dialog` / `ruhi-settings` / macOS `Info.plist` / Linux `PKGBUILD` + `ruhi.xml` + IBus / Android `versionName` 皆已同步升版至 **`0.9.26.12.16`**，Android `versionCode = 17`、macOS `CFBundleVersion = 17`；Ubuntu 端已完成 Linux 與 Android 封裝並暫存至共用發佈槽 `RUHOS_SSD/releases/ruhi/v0.9.26.12.16/`，待切換至 Windows 完成 `ruhi-tsf` / `ruhi-settings.exe` / `ruhi_reranker.exe` / 安裝包編譯後統一三端發佈）
 - **活躍雙向神經模型組合（定案保留 `C6`）**：
   - **正向 (L2R)**：[`rlnm_zh_tw.bin`](../ruhi_lexicon/data/rlnm_zh_tw.bin)（`C6-L2R-32k`，`22,847,208` 位元組、`payload_fnv64 = 0x6901f0ff1187b536`、SHA-256 `e95b54d166e89e5853eea3949ebc0f3b4966416579a3c79f59bf8b7eef250eb6`）
   - **逆向 (R2L)**：[`rlnm_zh_tw_r2l.bin`](../ruhi_lexicon/data/rlnm_zh_tw_r2l.bin)（`C6-R2L-32k`，`22,847,208` 位元組、`payload_fnv64 = 0xae811525a1c68037`、SHA-256 `a53fb9ecff2258b4e06e939b0fe7e3f59ca078c0a1c21d8459e2c0eff3c6b6da`）
@@ -99,5 +99,5 @@
 ## 五、後續演進方向（`v0.9.9.12.6` 跨平台對齊暨 `v0.9.9.13.N` 演進規劃）
 
 1. **Windows `v0.9.9.12.6` 暨跨平台後續釋出**：`v0.9.9.12.6` 已整合第 11 種輸入模式 `[拼] 漢語／通用拼音`，Android（[`ruhi-android/`](../ruhi-android/) ＋ [`ruhi-android-jni/`](../ruhi-android-jni/)）、Linux（[`ruhi-linux/`](../ruhi-linux/)）、macOS（[`ruhi-macos/`](../ruhi-macos/)）與 [`ruhi-session/`](../ruhi-session/) 同步對齊版號；後續規劃於 `0.9.9.13.N` 系列持續推進各平台實機打包與語音／擴充生態。
-2. **Linux IBus 實測改善與 Windows 介面／設定對齊交接（`2026-12-16`）**：Linux 端已實作 `mode_switch_key`（CapsLock ＋ 長按 Shift／純 CapsLock／單按 Shift）、`backspace_mode`（三段式／酷音刪字／GBoard 逐注音）、螢幕尺寸自動預設字級、輸入座 `⚙` 按鈕、128×128／48×48 PNG 圖示、IBus 防孤立與 `ruhi_reranker` Unix 閒置退場；Windows TSF 端接手對齊清單詳見 [`RUHI_WINDOWS_PARITY_HANDOVER_20261216.md`](RUHI_WINDOWS_PARITY_HANDOVER_20261216.md)。
+2. **Linux IBus / Settings UX 深化與 Windows 介面／功能對齊交接（`2026-12-16`）**：Linux 端已實作 `mode_switch_key`、`backspace_mode`、螢幕尺寸自動預設字級、輸入座 `⚙` 按鈕與右緣平滑左移不提早折行、128×128／48×48 PNG 圖示、跨發行版字型探勘、Wayland 最小化接力置頂、UI 縮放即時存檔、IBus 防孤立與 `ruhi_reranker` Unix 閒置退場；[`candidate_window.rs`](../ruhi-tsf/src/candidate_window.rs) 已於原始碼層級對齊輸入座圓角／分隔線視覺與右緣不提早折行，Windows 端其餘實作與編譯驗證清單詳見 [`RUHI_WINDOWS_PARITY_HANDOVER_20261216.md`](RUHI_WINDOWS_PARITY_HANDOVER_20261216.md)。
 3. **社群擴充套件生態系（P2-4）與下一代模型（`C8+`）**：基於 [`extensions.rs`](../ruhi-core/src/extensions.rs) 持續擴展台語白話字／客語羅馬字等擴充套件；在維持 `35 ms` 側車延遲上限與不退步閘門之前提下，評估更長跨句脈絡與高技術文件比例語料。

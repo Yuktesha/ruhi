@@ -20,8 +20,13 @@
 3. **偏好設定同步與原生設定介面（[`ruhi-settings/src/config_sync.rs`](../ruhi-settings/src/config_sync.rs)、[`ruhi-settings/src/main.rs`](../ruhi-settings/src/main.rs)）**：
    - `KeyboardSettings` 已新增 `mode_switch_key` 並正規化 `backspace_mode`，同步讀寫 `settings_config.json` 與扁平化 `config.json`。
    - 鍵盤設定頁已加入兩組 `two_tier_radio` 選項：「中英／模式切換觸發鍵」與「倒退鍵（BackSpace）刪除模式」。
-4. **Linux IBus 前端與圖資（已完工）**：
-   - [`ibus_engine_ruhi.py`](../ruhi-linux/ibus/ibus_engine_ruhi.py)、[`ruhi.xml`](../ruhi-linux/ibus/ruhi.xml)、[`install_ibus_ruhi.sh`](../ruhi-linux/ibus/install_ibus_ruhi.sh)、[`package_linux.sh`](../scripts/package_linux.sh)、[`assets/ruhi.png`](../assets/ruhi.png)（128×128）、[`assets/ruhi_48.png`](../assets/ruhi_48.png)（48×48）。
+4. **Linux IBus / Settings 前端與圖資（已完工）**：
+   - [`ibus_engine_ruhi.py`](../ruhi-linux/ibus/ibus_engine_ruhi.py)、[`ruhi.xml`](../ruhi-linux/ibus/ruhi.xml)、[`install_ibus_ruhi.sh`](../ruhi-linux/ibus/install_ibus_ruhi.sh)、[`package_linux.sh`](../scripts/package_linux.sh)、[`assets/ruhi.png`](../assets/ruhi.png)（128×128）、[`assets/ruhi_48.png`](../assets/ruhi_48.png)（48×48）、[`assets/ruhi-settings.png`](../assets/ruhi-settings.png)、[`ruhi-settings/src/main.rs`](../ruhi-settings/src/main.rs)（Wayland 接力置頂／`.with_app_id("ruhi-settings")`／UI 縮放即時持久化）與 [`theme_engine.rs`](../ruhi-settings/atg_lib/src/theme_engine.rs)（跨發行版字型探勘）。
+5. **Windows 輸入座視覺與螢幕邊緣對齊（[`ruhi-tsf/src/candidate_window.rs`](../ruhi-tsf/src/candidate_window.rs) — 已由 Ubuntu 端完成原始碼更新，待 Windows 端 `cargo test` 編譯驗證）**：
+   - 取消 `compute_desk_geometry` 在游標靠近右側時過度限縮單行字數上限（`right_avail_w` ➔ 改以完整 `screen_avail_w` 計算單行字數，搭配 `fx.clamp(min_x, max_x)` 與底部上移自動對齊游標），確保右緣不提早折行。
+   - 啟用 Windows 11 DWM 原生圓角（`apply_dwm_window_theme`）與統一無巢狀雙框平面風格：加入 `fill_round_rect`、`draw_hsep_line` 分隔線、圓角候選字高亮、`插入/覆蓋` 及 `半/全 · 模式` 香檳金圓角狀態膠囊。
+   - 新增單元測試 `test_compute_desk_geometry_right_edge_shifts_without_early_wrap`。
+6. **跨平台版號統一對齊（`0.9.26.12.16`）**：已同步更新 `about_dialog.rs`、`ruhi-settings/src/main.rs`、`ruhi_setup.iss`、`build.gradle.kts`（`versionCode = 17`）、`Info.plist`（`CFBundleVersion = 17`）、Linux XML/PKGBUILD/IBus、`README.md` 與 `CHANGELOG.md`。
 
 ---
 
@@ -81,9 +86,10 @@
 - Linux Unix Socket 服務（[`ruhi-core/src/bin/ruhi_reranker.rs`](../ruhi-core/src/bin/ruhi_reranker.rs#L650-L760)）已加入 `--idle-timeout <secs>`（預設 `1800` 秒 = 30 分鐘；`0` 停用），閒置逾時後自動結束並清理 Socket 檔。
 - **Windows 端待補齊**：[`win_server::serve_pipe`](../ruhi-core/src/bin/ruhi_reranker.rs#L584-L620) 目前 `ConnectNamedPipe` 為同步阻塞等待，尚未使用 `idle_timeout_secs`。建議於 Windows 端補齊相同 `--idle-timeout` 行為（例如以 watchdog 執行緒偵測逾時後設置停止旗標並透過 Dummy Client Connect 喚醒 `ConnectNamedPipe` 或改用 Overlapped I/O `WaitForSingleObject`），讓雙平台行為完全一致。
 
-### 任務 6：重新編譯並打包 Windows 版 `ruhi-settings.exe` 與 `ruhi_tsf.dll`
+### 任務 6：驗證輸入座對齊、重新編譯 Windows 全套產物並填入共用發佈槽
 
-- `ruhi-settings` 跨平台程式碼已完成（於 Linux 通過 24 項單元測試），切換回 Windows 拉取後重新編譯 `ruhi-settings.exe` 即可直接呈現新增設定選項。
+- Ubuntu 端已將 Linux 與 Android 的 **`v0.9.26.12.16`** 產物預先存入共用發佈暫存槽 `E:\releases\ruhi\v0.9.26.12.16\`（`RuhI_v0.9.26.12.16_Linux_x86_64.tar.gz`、`ibus-ruhi_0.9.26.12.16_amd64.deb`、`RuhI_Android_v0.9.26.12.16_arm64.apk` 及其 `.sha256`）。
+- 切換至 Windows 並完成上述任務 1–5 與 `candidate_window.rs` 新單元測試編譯驗證後，執行打包產出 `RuhI_Setup_v0.9.26.12.16.exe` 與 `RuhI_v0.9.26.12.16_Windows_x64.zip` 存入 `E:\releases\ruhi\v0.9.26.12.16\`，產生統一 `SHA256SUMS.txt`，確認後再統一建立標籤 `v0.9.26.12.16` 並發佈三平台 GitHub Release。
 
 ---
 
