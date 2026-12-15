@@ -180,4 +180,89 @@ class DeskPositionCalculatorTest {
     assertEquals((0.25f * 1080 - 150f).toInt(), floatingPos.x)
     assertEquals((0.5f * 2400 - 50f).toInt(), floatingPos.y)
   }
+
+  @Test
+  fun landscapeSplitDeskGrowsBelowCursorThenFlipsAboveAndEnablesScrollAtBoundary() {
+    val areaLeft = 90
+    val areaTop = 20
+    val areaRight = 1200
+    val areaBottom = 1000
+    val cardW = areaRight - areaLeft
+    val gap = 12
+    val minUsable = 120
+
+    // 1. Cursor near top with plenty of room below: grows downward right below cursor, no scroll
+    val topCursor = CursorAnchor(valid = true, x = 220f, top = 80f, bottom = 120f)
+    val below =
+      LandscapeSplitDeskPositioner.compute(
+        areaLeft = areaLeft,
+        areaTop = areaTop,
+        areaRight = areaRight,
+        areaBottom = areaBottom,
+        cardWidthPx = cardW,
+        desiredCardHeightPx = 180,
+        cursor = topCursor,
+        cursorGapPx = gap,
+        minUsableHeightPx = minUsable,
+      )
+    assertTrue(below.placedBelowCursor)
+    assertFalse(below.needsScroll)
+    assertEquals(120 + gap, below.y)
+
+    // 2. Cursor near bottom (e.g., LINE input bar): below space too small, flips ABOVE cursor without scroll
+    val bottomCursor = CursorAnchor(valid = true, x = 220f, top = 860f, bottom = 920f)
+    val aboveNoScroll =
+      LandscapeSplitDeskPositioner.compute(
+        areaLeft = areaLeft,
+        areaTop = areaTop,
+        areaRight = areaRight,
+        areaBottom = areaBottom,
+        cardWidthPx = cardW,
+        desiredCardHeightPx = 220,
+        cursor = bottomCursor,
+        cursorGapPx = gap,
+        minUsableHeightPx = minUsable,
+      )
+    assertFalse(aboveNoScroll.placedBelowCursor)
+    assertFalse(aboveNoScroll.needsScroll)
+    assertEquals(860 - gap - 220, aboveNoScroll.y)
+
+    // 3. Long composition grows above cursor up to areaTop and turns on scroll
+    val spaceAbove = (860 - gap) - areaTop
+    val aboveScroll =
+      LandscapeSplitDeskPositioner.compute(
+        areaLeft = areaLeft,
+        areaTop = areaTop,
+        areaRight = areaRight,
+        areaBottom = areaBottom,
+        cardWidthPx = cardW,
+        desiredCardHeightPx = 1200,
+        cursor = bottomCursor,
+        cursorGapPx = gap,
+        minUsableHeightPx = minUsable,
+      )
+    assertFalse(aboveScroll.placedBelowCursor)
+    assertTrue(aboveScroll.needsScroll)
+    assertEquals(areaTop, aboveScroll.y)
+    assertEquals(spaceAbove, aboveScroll.maxCardHeight)
+
+    // 4. Null cursor fallback: bottom-aligned in desk area, scrollable once exceeding areaH
+    val areaH = areaBottom - areaTop
+    val noCursor =
+      LandscapeSplitDeskPositioner.compute(
+        areaLeft = areaLeft,
+        areaTop = areaTop,
+        areaRight = areaRight,
+        areaBottom = areaBottom,
+        cardWidthPx = cardW,
+        desiredCardHeightPx = areaH + 160,
+        cursor = null,
+        cursorGapPx = gap,
+        minUsableHeightPx = minUsable,
+      )
+    assertFalse(noCursor.placedBelowCursor)
+    assertTrue(noCursor.needsScroll)
+    assertEquals(areaTop, noCursor.y)
+    assertEquals(areaH, noCursor.maxCardHeight)
+  }
 }

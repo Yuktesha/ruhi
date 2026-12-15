@@ -341,6 +341,98 @@ private fun RuhiSettingsScreen() {
             }
         }
 
+        Text("鍵盤誤觸容錯模式", style = MaterialTheme.typography.labelLarge)
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          listOf(
+              RuhiImeSettings.SOFT_KB_ERROR_CORRECTION_OFF to "關閉",
+              RuhiImeSettings.SOFT_KB_ERROR_CORRECTION_STANDARD to "標準容錯（預設）",
+              RuhiImeSettings.SOFT_KB_ERROR_CORRECTION_STRONG to "強力容錯",
+            )
+            .forEach { (id, label) ->
+              FilterChip(
+                selected = settings.softKeyboardErrorCorrectionMode == id,
+                onClick = { updateSettings { it.copy(softKeyboardErrorCorrectionMode = id) } },
+                label = { Text(label) },
+              )
+            }
+        }
+        Text(
+          text =
+            "依目前注音／拼音／英文拼寫狀態動態擴大合法後續按鍵感應熱區，並啟用雙拇指滾鍵、Enter 組字防誤送與退格鍵兩段防暴衝保護。",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("APP 鎖直向時鍵盤區就地橫轉 90°", style = MaterialTheme.typography.bodyMedium)
+            Text(
+              "手機橫拿但前景 APP 未跟隨旋轉時，原本的直式鍵盤區就地擴展並將鍵盤與如喜輸入座橫轉 90°",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Switch(
+            checked = settings.softKeyboardForceRotateLandscape,
+            onCheckedChange = { checked ->
+              updateSettings { it.copy(softKeyboardForceRotateLandscape = checked) }
+            },
+          )
+        }
+
+        Text("橫屏鍵盤版型", style = MaterialTheme.typography.labelLarge)
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          listOf(
+              RuhiImeSettings.SOFT_KB_LANDSCAPE_SPLIT_RIGHT to "左輸入座＋右鍵盤（預設）",
+              RuhiImeSettings.SOFT_KB_LANDSCAPE_SPLIT_LEFT to "左鍵盤＋右輸入座",
+              RuhiImeSettings.SOFT_KB_LANDSCAPE_SPLIT_FULL to "傳統全寬",
+            )
+            .forEach { (id, label) ->
+              FilterChip(
+                selected = settings.softKeyboardLandscapeSplitMode == id,
+                onClick = { updateSettings { it.copy(softKeyboardLandscapeSplitMode = id) } },
+                label = { Text(label) },
+              )
+            }
+        }
+        Text(
+          text =
+            "APP 自行轉為橫向時，將半透明鍵盤停靠單側、半透明輸入座置於對側（依目標游標位置向下展開或向上貼邊長出並於滿高時出現捲軸），其餘透明區域維持背景 APP 可閱讀與滑動觸控。",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("螢幕鍵盤自動顯示頭碼聯想詞", style = MaterialTheme.typography.bodyMedium)
+            Text(
+              "於螢幕鍵盤連續輸入 2 碼以上聲母／韻母（如許氏 in → 愛你、大千 ㄞㄋ → 愛你）時，自動在候選列顯示頭碼聯想詞，點一下即可直出，不按也能照常拼完注音。",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Switch(
+            checked = settings.softKeyboardAutoHeadcodeCandidates,
+            onCheckedChange = { checked ->
+              updateSettings { it.copy(softKeyboardAutoHeadcodeCandidates = checked) }
+            },
+          )
+        }
+
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
@@ -454,7 +546,7 @@ private fun RuhiSettingsScreen() {
 
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
           Text(
-            text = "輸入座背景不透明度：${settings.deskOpacityPercent}%",
+            text = "輸入座／橫屏鍵盤背景不透明度：${settings.deskOpacityPercent}%",
             style = MaterialTheme.typography.labelLarge,
           )
           Slider(
@@ -475,8 +567,8 @@ private fun RuhiSettingsScreen() {
         Surface(
           modifier = Modifier.fillMaxWidth(),
           shape = RoundedCornerShape(14.dp),
-          color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = previewAlpha),
-          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+          color = Color(0xFF12141A).copy(alpha = previewAlpha),
+          border = BorderStroke(1.5.dp, Color(0xFFD2AE6D)),
           tonalElevation = 4.dp,
         ) {
           Column(
@@ -487,97 +579,109 @@ private fun RuhiSettingsScreen() {
               text = "正在使用如喜輸入座，多行組字清晰好讀。",
               fontSize = settings.deskFontSizeSp.sp,
               lineHeight = (settings.deskFontSizeSp * 1.25f).roundToInt().sp,
-              color = MaterialTheme.colorScheme.onSurface,
+              color = Color(0xFFF6F3EC),
             )
-            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            HorizontalDivider(thickness = 1.dp, color = Color(0x8CD2AE6D))
             FlowRow(
               horizontalArrangement = Arrangement.spacedBy(6.dp),
               verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
               Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.primary,
+                color = Color(0x59D2AE6D),
+                border = BorderStroke(1.dp, Color(0xFFD2AE6D)),
               ) {
                 Text(
                   text = "1 許氏",
                   modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                   fontSize = settings.candidateFontSizeSp.sp,
                   fontWeight = FontWeight.Bold,
-                  color = MaterialTheme.colorScheme.onPrimary,
+                  color = Color.White,
                 )
               }
               Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer,
+                color = Color(0xFF242730),
               ) {
                 Text(
                   text = "2 序事",
                   modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                   fontSize = settings.candidateFontSizeSp.sp,
-                  color = MaterialTheme.colorScheme.onSecondaryContainer,
+                  color = Color(0xFFF6F3EC),
                 )
               }
             }
-            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-            Row(
+            HorizontalDivider(thickness = 1.dp, color = Color(0x47D2AE6D))
+            Surface(
               modifier = Modifier.fillMaxWidth(),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(5.dp),
+              shape = RoundedCornerShape(8.dp),
+              color = Color(0x2BD2AE6D),
+              border = BorderStroke(1.dp, Color(0x78D2AE6D)),
             ) {
-              if (settings.isFloatingDesk) {
-                Text(
-                  text = "⋮⋮",
-                  fontSize = previewBadgeSp.sp,
-                  fontWeight = FontWeight.Bold,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              }
-              Surface(
-                shape = RoundedCornerShape(5.dp),
-                color = MaterialTheme.colorScheme.primary,
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
               ) {
-                Text(
-                  text = "許",
-                  modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                  fontSize = previewBadgeSp.sp,
-                  fontWeight = FontWeight.Bold,
-                  color = MaterialTheme.colorScheme.onPrimary,
-                )
-              }
-              Surface(
-                shape = RoundedCornerShape(5.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer,
-              ) {
-                Text(
-                  text = "半",
-                  modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                  fontSize = previewBadgeSp.sp,
-                  color = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
-              }
-              Spacer(modifier = Modifier.weight(1f))
-              Surface(
-                shape = RoundedCornerShape(5.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer,
-              ) {
-                Text(
-                  text = "送",
-                  modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                  fontSize = previewBadgeSp.sp,
-                  fontWeight = FontWeight.Bold,
-                  color = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
-              }
-              Surface(
-                shape = RoundedCornerShape(5.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer,
-              ) {
-                Text(
-                  text = "✕",
-                  modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                  fontSize = previewBadgeSp.sp,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (settings.isFloatingDesk) {
+                  Text(
+                    text = "⋮⋮",
+                    fontSize = previewBadgeSp.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFD2AE6D),
+                  )
+                }
+                Surface(
+                  shape = RoundedCornerShape(5.dp),
+                  color = Color(0x4FD2AE6D),
+                  border = BorderStroke(1.dp, Color(0xFFD2AE6D)),
+                ) {
+                  Text(
+                    text = "許",
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    fontSize = previewBadgeSp.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFF3DCAB),
+                  )
+                }
+                Surface(
+                  shape = RoundedCornerShape(5.dp),
+                  color = Color(0x26D2AE6D),
+                  border = BorderStroke(1.dp, Color(0x6BD2AE6D)),
+                ) {
+                  Text(
+                    text = "半",
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    fontSize = previewBadgeSp.sp,
+                    color = Color(0xFFE6C98F),
+                  )
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                Surface(
+                  shape = RoundedCornerShape(5.dp),
+                  color = Color(0x4FD2AE6D),
+                  border = BorderStroke(1.dp, Color(0xFFD2AE6D)),
+                ) {
+                  Text(
+                    text = "送",
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    fontSize = previewBadgeSp.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFF3DCAB),
+                  )
+                }
+                Surface(
+                  shape = RoundedCornerShape(5.dp),
+                  color = Color(0x26D2AE6D),
+                  border = BorderStroke(1.dp, Color(0x6BD2AE6D)),
+                ) {
+                  Text(
+                    text = "✕",
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    fontSize = previewBadgeSp.sp,
+                    color = Color(0xFFE6C98F),
+                  )
+                }
               }
             }
           }
@@ -735,6 +839,34 @@ private fun RuhiSettingsScreen() {
             )
           }
         }
+
+        HorizontalDivider()
+
+        Text("外接鍵盤送出訊息快捷鍵", style = MaterialTheme.typography.labelLarge)
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          listOf(
+              RuhiImeSettings.HARDWARE_SEND_CTRL_ENTER to "Ctrl + Enter（預設）",
+              RuhiImeSettings.HARDWARE_SEND_ALT_ENTER to "Alt + Enter",
+              RuhiImeSettings.HARDWARE_SEND_SHIFT_ENTER to "Shift + Enter",
+              RuhiImeSettings.HARDWARE_SEND_OFF to "關閉",
+            )
+            .forEach { (id, label) ->
+              FilterChip(
+                selected = settings.hardwareSendShortcut == id,
+                onClick = { updateSettings { it.copy(hardwareSendShortcut = id) } },
+                label = { Text(label) },
+              )
+            }
+        }
+        Text(
+          text =
+            "使用外接實體鍵盤時，直接按此組合鍵即可先送上組字內容並觸發 APP 的送出／搜尋動作（如 LINE、Threads 送出訊息），無須伸手點螢幕。",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
 
         HorizontalDivider()
 

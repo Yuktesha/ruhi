@@ -85,3 +85,101 @@ object DeskPositionCalculator {
     return ComputedDeskPos(x = targetX, y = targetY, usedCursor = false)
   }
 }
+
+data class LandscapeSplitDeskPlacement(
+  val x: Int,
+  val y: Int,
+  val width: Int,
+  val maxCardHeight: Int,
+  val placedBelowCursor: Boolean,
+  val needsScroll: Boolean,
+)
+
+object LandscapeSplitDeskPositioner {
+  fun compute(
+    areaLeft: Int,
+    areaTop: Int,
+    areaRight: Int,
+    areaBottom: Int,
+    cardWidthPx: Int,
+    desiredCardHeightPx: Int,
+    cursor: CursorAnchor?,
+    cursorGapPx: Int,
+    minUsableHeightPx: Int,
+  ): LandscapeSplitDeskPlacement {
+    val areaW = (areaRight - areaLeft).coerceAtLeast(1)
+    val areaH = (areaBottom - areaTop).coerceAtLeast(1)
+    val safeW = cardWidthPx.coerceIn(1, areaW)
+    val safeDesiredH = desiredCardHeightPx.coerceAtLeast(1)
+    val safeGap = cursorGapPx.coerceAtLeast(0)
+    val minUsable = minUsableHeightPx.coerceIn(1, areaH)
+
+    val targetX =
+      if (safeW < areaW && cursor != null && cursor.valid && cursor.x.isFinite()) {
+        (cursor.x - safeW * 0.25f).roundToInt().coerceIn(areaLeft, areaRight - safeW)
+      } else {
+        areaLeft
+      }
+
+    if (
+      cursor != null &&
+        cursor.valid &&
+        cursor.top.isFinite() &&
+        cursor.bottom.isFinite()
+    ) {
+      val cTop = cursor.top.roundToInt().coerceIn(areaTop, areaBottom)
+      val cBottom = cursor.bottom.roundToInt().coerceIn(cTop, areaBottom)
+      val spaceBelow = (areaBottom - (cBottom + safeGap)).coerceAtLeast(0)
+      val spaceAbove = ((cTop - safeGap) - areaTop).coerceAtLeast(0)
+
+      if (safeDesiredH <= spaceBelow) {
+        return LandscapeSplitDeskPlacement(
+          x = targetX,
+          y = (cBottom + safeGap).coerceIn(areaTop, (areaBottom - safeDesiredH).coerceAtLeast(areaTop)),
+          width = safeW,
+          maxCardHeight = spaceBelow.coerceAtLeast(1),
+          placedBelowCursor = true,
+          needsScroll = false,
+        )
+      }
+
+      if (spaceAbove >= minUsable || spaceAbove >= spaceBelow) {
+        val maxH = spaceAbove.coerceAtLeast(minUsable).coerceAtMost(areaH)
+        val actualH = safeDesiredH.coerceAtMost(maxH)
+        val y = (cTop - safeGap - actualH).coerceIn(areaTop, (areaBottom - actualH).coerceAtLeast(areaTop))
+        return LandscapeSplitDeskPlacement(
+          x = targetX,
+          y = y,
+          width = safeW,
+          maxCardHeight = maxH,
+          placedBelowCursor = false,
+          needsScroll = safeDesiredH > maxH,
+        )
+      }
+
+      val maxH = spaceBelow.coerceAtLeast(minUsable).coerceAtMost(areaH)
+      val actualH = safeDesiredH.coerceAtMost(maxH)
+      val y = (cBottom + safeGap).coerceIn(areaTop, (areaBottom - actualH).coerceAtLeast(areaTop))
+      return LandscapeSplitDeskPlacement(
+        x = targetX,
+        y = y,
+        width = safeW,
+        maxCardHeight = maxH,
+        placedBelowCursor = true,
+        needsScroll = safeDesiredH > maxH,
+      )
+    }
+
+    val maxH = areaH
+    val actualH = safeDesiredH.coerceAtMost(maxH)
+    val y = (areaBottom - actualH).coerceAtLeast(areaTop)
+    return LandscapeSplitDeskPlacement(
+      x = targetX,
+      y = y,
+      width = safeW,
+      maxCardHeight = maxH,
+      placedBelowCursor = false,
+      needsScroll = safeDesiredH > maxH,
+    )
+  }
+}

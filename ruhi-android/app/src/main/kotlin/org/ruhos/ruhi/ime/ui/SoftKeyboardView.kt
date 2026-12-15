@@ -23,6 +23,8 @@ import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 import org.ruhos.ruhi.ime.config.RuhiImeSettings
 import org.ruhos.ruhi.ime.data.ClipboardEntry
 import org.ruhos.ruhi.ime.data.EmojiCatalog
@@ -63,9 +65,19 @@ class SoftKeyboardView(
     val normalBg: Int,
     val pressedBg: Int,
     val radiusPx: Float,
+    val row: Int = 0,
+    val col: Int = 0,
+  )
+
+  private data class PointerTouchState(
+    var slotIdx: Int,
+    val downX: Float,
+    val downY: Float,
+    val downTimeMs: Long,
   )
 
   private val palette: ThemePalette
+  private val isDarkTheme: Boolean
   private val mainHandler = Handler(Looper.getMainLooper())
 
   private var activePanel: SoftPanelMode = SoftPanelMode.ALPHA
@@ -89,6 +101,23 @@ class SoftKeyboardView(
   private var hapticEnabled: Boolean = true
   private var lastNavBottomInset: Int = 0
 
+  private var forcedLandscapeOverride: Boolean = false
+  private var landscapeSplitOverride: Boolean = false
+  private var boardOpacityPercent: Int = 100
+  private var forcedWidthDp: Int = 0
+  private var forcedHeightDp: Int = 0
+
+  private var currentTypingContext: TypingTouchContext =
+    TypingTouchContext("hsu", SoftPanelMode.ALPHA)
+  private val backspaceGuard = BackspaceRepeatGuard()
+  private var lastNonLetterGuardActionMs: Long = 0L
+  private var lastNonLetterGuardAction: SoftKeyActionKind? = null
+
+  private var activeGridContainer: LinearLayout? = null
+  private var activeGridSlots: List<KeySlot> = emptyList()
+  private var activeGridRowViews: List<LinearLayout> = emptyList()
+  private val activeGridPointers: MutableMap<Int, PointerTouchState> = mutableMapOf()
+
   private var renderedSignature: String? = null
 
   private var repeatAction: SoftKeyActionKind? = null
@@ -102,17 +131,40 @@ class SoftKeyboardView(
     object : Runnable {
       override fun run() {
         val action = repeatAction ?: return
+        val level = ErrorCorrectionLevel.fromPref(lastSettings.softKeyboardErrorCorrectionMode)
+        if (action == SoftKeyActionKind.BACKSPACE) {
+          when (backspaceGuard.onRepeatTick(lastHasBuffer, SystemClock.uptimeMillis())) {
+            BackspaceTickDecision.FIRE_IN_BUFFER -> {
+              onKeyAction(action, repeatPayload)
+              mainHandler.postDelayed(this, backspaceGuard.repeatIntervalMs(true, level))
+            }
+            BackspaceTickDecision.PAUSE_AFTER_BUFFER_CLEARED -> {
+              if (hapticEnabled) {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+              }
+              mainHandler.postDelayed(this, 50L)
+            }
+            BackspaceTickDecision.WAIT_PAUSE -> {
+              mainHandler.postDelayed(this, 50L)
+            }
+            BackspaceTickDecision.FIRE_COMMITTED -> {
+              onKeyAction(action, repeatPayload)
+              mainHandler.postDelayed(this, backspaceGuard.repeatIntervalMs(false, level))
+            }
+          }
+          return
+        }
         onKeyAction(action, repeatPayload)
         mainHandler.postDelayed(this, KEY_REPEAT_MS)
       }
     }
 
   init {
-    val isDark =
+    isDarkTheme =
       (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
         Configuration.UI_MODE_NIGHT_YES
     palette =
-      if (isDark) {
+      if (isDarkTheme) {
         ThemePalette(
           boardBg = Color.parseColor("#121418"),
           keyBg = Color.parseColor("#262A33"),
@@ -189,8 +241,12 @@ class SoftKeyboardView(
   }
 
   fun setPanelMode(mode: SoftPanelMode) {
+    val wasSelecting = selectionActive
     activePanel = mode
     selectionActive = false
+    if (wasSelecting) {
+      onKeyAction(SoftKeyActionKind.TOGGLE_SELECT, "off")
+    }
     if (mode == SoftPanelMode.CLIPBOARD) {
       onClipboardPanelOpened()
     }
@@ -218,11 +274,79 @@ class SoftKeyboardView(
     selectedEmojiCategoryId
       ?: if (recentEmojis.isNotEmpty()) EmojiCatalog.CATEGORY_RECENT else EmojiCatalog.CATEGORY_SMILEYS
 
+  fun boardBackgroundColor(): Int = palette.boardBg
+
+  fun translucentBoardBgColor(opacityPercent: Int): Int {
+    val alpha = (opacityPercent.coerceIn(60, 100) * 0.82f * 2.55f).roundToInt().coerceIn(0, 255)
+    return Color.argb(
+      alpha,
+      Color.red(palette.boardBg),
+      Color.green(palette.boardBg),
+      Color.blue(palette.boardBg),
+    )
+  }
+
+  fun translucentBoardBorderColor(): Int =
+    if (isDarkTheme) Color.parseColor("#8CD2AE6D") else Color.parseColor("#8CB0863E")
+
+  fun setLandscapeSplitViewport(
+    active: Boolean,
+    widthDp: Int = 0,
+    heightDp: Int = 0,
+    opacityPercent: Int = 100,
+  ) {
+    val normW = if (active) widthDp.coerceAtLeast(240) else 0
+    val normH = if (active) heightDp.coerceAtLeast(180) else 0
+    val normOpacity = if (active) opacityPercent.coerceIn(60, 100) else 100
+    if (
+      landscapeSplitOverride == active &&
+        (!active || forcedLandscapeOverride) &&
+        forcedWidthDp == normW &&
+        forcedHeightDp == normH &&
+        boardOpacityPercent == normOpacity
+    ) {
+      return
+    }
+    landscapeSplitOverride = active
+    forcedLandscapeOverride = active
+    forcedWidthDp = normW
+    forcedHeightDp = normH
+    boardOpacityPercent = normOpacity
+    if (active) {
+      setBackgroundColor(Color.TRANSPARENT)
+    } else {
+      setBackgroundColor(palette.boardBg)
+    }
+    rebuildGridIfNeeded()
+  }
+
+  fun setForcedLandscapeViewport(active: Boolean, widthDp: Int = 0, heightDp: Int = 0) {
+    val normW = if (active) widthDp.coerceAtLeast(240) else 0
+    val normH = if (active) heightDp.coerceAtLeast(240) else 0
+    if (
+      !landscapeSplitOverride &&
+        boardOpacityPercent == 100 &&
+        forcedLandscapeOverride == active &&
+        forcedWidthDp == normW &&
+        forcedHeightDp == normH
+    ) {
+      return
+    }
+    landscapeSplitOverride = false
+    boardOpacityPercent = 100
+    setBackgroundColor(palette.boardBg)
+    forcedLandscapeOverride = active
+    forcedWidthDp = normW
+    forcedHeightDp = normH
+    rebuildGridIfNeeded()
+  }
+
   fun renderState(
     keyboardMode: String,
     activeChineseMode: String,
     hasBuffer: Boolean,
     settings: RuhiImeSettings,
+    typingContext: TypingTouchContext? = null,
   ) {
     if (keyboardMode != lastKeyboardMode && keyboardMode != "english") {
       shiftState = SoftShiftState.OFF
@@ -232,6 +356,13 @@ class SoftKeyboardView(
     lastHasBuffer = hasBuffer
     lastSettings = settings
     hapticEnabled = settings.softKeyboardHapticEnabled
+    currentTypingContext =
+      typingContext?.copy(panelMode = activePanel)
+        ?: TypingTouchContext(
+          keyboardMode = keyboardMode,
+          panelMode = activePanel,
+          hasBuffer = hasBuffer,
+        )
 
     rebuildGridIfNeeded()
   }
@@ -240,12 +371,29 @@ class SoftKeyboardView(
     repeatAction = null
     repeatPayload = ""
     mainHandler.removeCallbacks(keyRepeatRunnable)
+    backspaceGuard.onUpOrCancel()
   }
 
   private fun isCurrentGridFourAlphaRows(): Boolean =
     activePanel == SoftPanelMode.ALPHA && lastKeyboardMode == "standard"
 
   private fun computeCurrentMetrics(isFourAlphaRows: Boolean = isCurrentGridFourAlphaRows()): SoftKeyboardMetrics {
+    if (landscapeSplitOverride && forcedWidthDp > 0 && forcedHeightDp > 0) {
+      return SoftKeyboardMetricsCalculator.computeLandscapeSplit(
+        panelWidthDp = forcedWidthDp,
+        availHeightDp = forcedHeightDp,
+        heightScale = lastSettings.softKeyboardHeightScale,
+        isFourAlphaRows = isFourAlphaRows,
+      )
+    }
+    if (forcedLandscapeOverride && forcedWidthDp > 0 && forcedHeightDp > 0) {
+      return SoftKeyboardMetricsCalculator.computeForcedRotated(
+        rotatedWidthDp = forcedWidthDp,
+        rotatedAvailHeightDp = forcedHeightDp,
+        heightScale = lastSettings.softKeyboardHeightScale,
+        isFourAlphaRows = isFourAlphaRows,
+      )
+    }
     val cfg = resources.configuration
     val sw = cfg.screenWidthDp.takeIf { it > 0 } ?: 360
     val sh = cfg.screenHeightDp.takeIf { it > 0 } ?: 640
@@ -266,10 +414,17 @@ class SoftKeyboardView(
       if (activePanel == SoftPanelMode.CLIPBOARD || activePanel == SoftPanelMode.EMOJI) false
       else isCurrentGridFourAlphaRows()
     val metrics = computeCurrentMetrics(isFourAlphaRows = isFourAlpha)
-    currentShowKeyPreviewPopup = metrics.showKeyPreviewPopup
+    currentShowKeyPreviewPopup = metrics.showKeyPreviewPopup && !forcedLandscapeOverride
     applyBoardPadding(metrics)
 
-    val sizeTag = "${cfg.screenWidthDp}x${cfg.screenHeightDp}"
+    val sizeTag =
+      if (landscapeSplitOverride) {
+        "SPLIT:${forcedWidthDp}x${forcedHeightDp}:$boardOpacityPercent"
+      } else if (forcedLandscapeOverride) {
+        "FORCED:${forcedWidthDp}x${forcedHeightDp}"
+      } else {
+        "${cfg.screenWidthDp}x${cfg.screenHeightDp}"
+      }
     val clipFlag = !lastSettings.clipboardHistoryEnabled
     val sig =
       when (activePanel) {
@@ -289,6 +444,10 @@ class SoftKeyboardView(
     renderedSignature = sig
     stopKeyRepeat()
     dismissKeyPreview()
+    activeGridPointers.clear()
+    activeGridContainer = null
+    activeGridSlots = emptyList()
+    activeGridRowViews = emptyList()
 
     removeAllViews()
 
@@ -346,16 +505,10 @@ class SoftKeyboardView(
       },
     )
 
-    grid.mainRows.forEachIndexed { idx, rowKeys ->
-      addView(
-        buildRowView(rowKeys, keyHeightPx, isUtilityRow = false, metrics = metrics),
-        LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-          if (idx < grid.mainRows.lastIndex) {
-            bottomMargin = rowGapPx
-          }
-        },
-      )
-    }
+    addView(
+      buildMainGridView(grid.mainRows, keyHeightPx, rowGapPx, metrics),
+      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
+    )
   }
 
   private fun buildClipboardPanelView(): View {
@@ -816,7 +969,14 @@ class SoftKeyboardView(
   }
 
   private fun showKeyPreview(keyView: View, label: String) {
-    if (!isAttachedToWindow || windowToken == null || !currentShowKeyPreviewPopup) return
+    if (
+      forcedLandscapeOverride ||
+        !isAttachedToWindow ||
+        windowToken == null ||
+        !currentShowKeyPreviewPopup
+    ) {
+      return
+    }
     val (popup, tv) = ensureKeyPreviewPopup()
     tv.text = label
     val previewW = dp(52)
@@ -849,6 +1009,391 @@ class SoftKeyboardView(
     }
   }
 
+  private fun setSlotPressed(slot: KeySlot, pressed: Boolean) {
+    slot.view.background =
+      keyBackground(if (pressed) slot.pressedBg else slot.normalBg, slot.radiusPx)
+  }
+
+  private fun buildMainGridHitBoxes(
+    slots: List<KeySlot>,
+    rowViews: List<LinearLayout>,
+  ): List<KeyHitBox> {
+    if (slots.isEmpty() || rowViews.isEmpty()) return emptyList()
+    val boxes = ArrayList<KeyHitBox>(slots.size)
+    slots.forEachIndexed { idx, slot ->
+      val rowView = rowViews.getOrNull(slot.row) ?: return@forEachIndexed
+      val v = slot.view
+      if (v.width <= 0 || rowView.height <= 0) return@forEachIndexed
+      boxes.add(
+        KeyHitBox(
+          index = idx,
+          spec = slot.spec,
+          left = (rowView.left + v.left).toFloat(),
+          top = (rowView.top + v.top).toFloat(),
+          right = (rowView.left + v.right).toFloat(),
+          bottom = (rowView.top + v.bottom).toFloat(),
+          row = slot.row,
+          col = slot.col,
+        )
+      )
+    }
+    return boxes
+  }
+
+  private fun findNearest2DGeometricSlotIndex(
+    boxes: List<KeyHitBox>,
+    touchX: Float,
+    touchY: Float,
+  ): Int {
+    if (boxes.isEmpty()) return -1
+    for (box in boxes) {
+      if (touchX in box.left..box.right && touchY in box.top..box.bottom) {
+        return box.index
+      }
+    }
+    var bestIdx = -1
+    var bestDist = Float.MAX_VALUE
+    for (box in boxes) {
+      val d = hypot(touchX - box.centerX, touchY - box.centerY)
+      if (d < bestDist) {
+        bestDist = d
+        bestIdx = box.index
+      }
+    }
+    return bestIdx
+  }
+
+  private fun shouldGuardRapidRepeatAction(action: SoftKeyActionKind): Boolean =
+    action == SoftKeyActionKind.TOGGLE_MODE ||
+      action == SoftKeyActionKind.SWITCH_TO_SYMBOLS ||
+      action == SoftKeyActionKind.SWITCH_TO_ALPHA ||
+      action == SoftKeyActionKind.SWITCH_TO_EMOJI ||
+      action == SoftKeyActionKind.SWITCH_TO_NUMPAD ||
+      action == SoftKeyActionKind.SWITCH_TO_EDIT ||
+      action == SoftKeyActionKind.SWITCH_TO_CLIPBOARD ||
+      action == SoftKeyActionKind.ENTER
+
+  private fun dispatchMainGridKeySpec(spec: SoftKeySpec, level: ErrorCorrectionLevel) {
+    if (level != ErrorCorrectionLevel.OFF && shouldGuardRapidRepeatAction(spec.action)) {
+      val now = SystemClock.uptimeMillis()
+      if (
+        lastNonLetterGuardAction == spec.action &&
+          now - lastNonLetterGuardActionMs in 0L until RAPID_NON_LETTER_DEBOUNCE_MS
+      ) {
+        return
+      }
+      lastNonLetterGuardAction = spec.action
+      lastNonLetterGuardActionMs = now
+    }
+    dispatchKeySpec(spec)
+  }
+
+  private fun startRepeatableSlot(slot: KeySlot, level: ErrorCorrectionLevel) {
+    val payload = effectivePayload(slot.spec)
+    repeatAction = slot.spec.action
+    repeatPayload = payload
+    if (slot.spec.action == SoftKeyActionKind.BACKSPACE) {
+      backspaceGuard.onDown(lastHasBuffer, SystemClock.uptimeMillis(), level)
+    }
+    onKeyAction(slot.spec.action, payload)
+    mainHandler.removeCallbacks(keyRepeatRunnable)
+    mainHandler.postDelayed(keyRepeatRunnable, KEY_REPEAT_INITIAL_DELAY_MS)
+  }
+
+  @SuppressLint("ClickableViewAccessibility")
+  private fun buildMainGridView(
+    mainRows: List<List<SoftKeySpec>>,
+    rowHeightPx: Int,
+    rowGapPx: Int,
+    metrics: SoftKeyboardMetrics,
+  ): LinearLayout {
+    val gridContainer =
+      LinearLayout(context).apply {
+        orientation = VERTICAL
+      }
+    val allSlots = ArrayList<KeySlot>(48)
+    val rowViews = ArrayList<LinearLayout>(mainRows.size)
+
+    mainRows.forEachIndexed { rowIdx, keys ->
+      val row =
+        LinearLayout(context).apply {
+          orientation = HORIZONTAL
+          gravity = Gravity.CENTER_VERTICAL
+        }
+      val gapPx =
+        dp(
+          if (keys.size >= 11) metrics.keyHorizontalGapWideDp
+          else metrics.keyHorizontalGapNormalDp
+        )
+      keys.forEachIndexed { colIdx, spec ->
+        val slot = buildKeyView(spec, isUtilityRow = false, metrics = metrics, row = rowIdx, col = colIdx)
+        allSlots.add(slot)
+        val lp =
+          LayoutParams(0, rowHeightPx, spec.weight).apply {
+            if (colIdx < keys.lastIndex) {
+              rightMargin = gapPx
+            }
+          }
+        row.addView(slot.view, lp)
+      }
+      rowViews.add(row)
+      gridContainer.addView(
+        row,
+        LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+          if (rowIdx < mainRows.lastIndex) {
+            bottomMargin = rowGapPx
+          }
+        },
+      )
+    }
+
+    activeGridContainer = gridContainer
+    activeGridSlots = allSlots
+    activeGridRowViews = rowViews
+
+    gridContainer.setOnTouchListener { v, event ->
+      if (activeGridContainer !== v) return@setOnTouchListener false
+      val level = ErrorCorrectionLevel.fromPref(lastSettings.softKeyboardErrorCorrectionMode)
+      val ctx = currentTypingContext.copy(panelMode = activePanel, hasBuffer = lastHasBuffer)
+
+      when (event.actionMasked) {
+        MotionEvent.ACTION_DOWN,
+        MotionEvent.ACTION_POINTER_DOWN -> {
+          val pIdx = event.actionIndex
+          val pId = event.getPointerId(pIdx)
+          val tx = event.getX(pIdx)
+          val ty = event.getY(pIdx)
+          val now = SystemClock.uptimeMillis()
+
+          var preRebuildBoxes: List<KeyHitBox>? = null
+
+          // Two-thumb rollover: commit earlier active non-repeatable pointer immediately
+          if (activeGridPointers.isNotEmpty()) {
+            val existingIds = activeGridPointers.keys.toList()
+            for (oldId in existingIds) {
+              val oldState = activeGridPointers[oldId] ?: continue
+              if (oldState.slotIdx in allSlots.indices) {
+                val oldSlot = allSlots[oldState.slotIdx]
+                if (!oldSlot.spec.isRepeatable) {
+                  if (preRebuildBoxes == null) {
+                    preRebuildBoxes = buildMainGridHitBoxes(allSlots, rowViews)
+                  }
+                  activeGridPointers.remove(oldId)
+                  setSlotPressed(oldSlot, false)
+                  dispatchMainGridKeySpec(oldSlot.spec, level)
+                }
+              } else {
+                activeGridPointers.remove(oldId)
+              }
+            }
+          }
+
+          // If committing the previous key rebuilt the grid (e.g. Shift ONCE -> lower),
+          // map using preRebuildBoxes geometry onto the newly built slots of the same (row, col).
+          if (activeGridContainer !== v) {
+            val oldBoxes = preRebuildBoxes ?: return@setOnTouchListener true
+            val res =
+              TouchErrorCorrector.resolveKey(
+                boxes = oldBoxes,
+                touchX = tx,
+                touchY = ty,
+                gridWidth = v.width.toFloat(),
+                gridHeight = v.height.toFloat(),
+                ctx = currentTypingContext.copy(panelMode = activePanel, hasBuffer = lastHasBuffer),
+                level = level,
+              )
+            if (res.rejectedEdge || res.keyIndex !in oldBoxes.indices) return@setOnTouchListener true
+            val hitBox = oldBoxes[res.keyIndex]
+            val newSlot =
+              activeGridSlots.firstOrNull { it.row == hitBox.row && it.col == hitBox.col }
+                ?: return@setOnTouchListener true
+            if (newSlot.spec.isRepeatable) {
+              startRepeatableSlot(newSlot, level)
+            } else {
+              setSlotPressed(newSlot, true)
+              triggerTapHaptic(newSlot.view)
+              dispatchMainGridKeySpec(newSlot.spec, level)
+            }
+            return@setOnTouchListener true
+          }
+
+          val boxes = buildMainGridHitBoxes(allSlots, rowViews)
+          val res =
+            TouchErrorCorrector.resolveKey(
+              boxes = boxes,
+              touchX = tx,
+              touchY = ty,
+              gridWidth = v.width.toFloat(),
+              gridHeight = v.height.toFloat(),
+              ctx = ctx,
+              level = level,
+            )
+          if (res.rejectedEdge || res.keyIndex !in allSlots.indices) {
+            return@setOnTouchListener true
+          }
+
+          val slot = allSlots[res.keyIndex]
+          activeGridPointers[pId] = PointerTouchState(res.keyIndex, tx, ty, now)
+          setSlotPressed(slot, true)
+          triggerTapHaptic(slot.view)
+          if (
+            metrics.showKeyPreviewPopup &&
+              !forcedLandscapeOverride &&
+              shouldShowPreviewForKey(slot.spec, isUtilityRow = false)
+          ) {
+            showKeyPreview(slot.view, slot.spec.label)
+          } else {
+            dismissKeyPreview()
+          }
+          if (slot.spec.isRepeatable) {
+            startRepeatableSlot(slot, level)
+          }
+          true
+        }
+
+        MotionEvent.ACTION_MOVE -> {
+          val vTol = dp(28)
+          val hystPx =
+            when (level) {
+              ErrorCorrectionLevel.OFF -> 0f
+              ErrorCorrectionLevel.STANDARD -> dp(6).toFloat()
+              ErrorCorrectionLevel.STRONG -> dp(9).toFloat()
+            }
+          val boxes = buildMainGridHitBoxes(allSlots, rowViews)
+
+          for (pIdx in 0 until event.pointerCount) {
+            val pId = event.getPointerId(pIdx)
+            val state = activeGridPointers[pId] ?: continue
+            val tx = event.getX(pIdx)
+            val ty = event.getY(pIdx)
+
+            if (ty < -vTol || ty > v.height + vTol) {
+              if (state.slotIdx in allSlots.indices) {
+                val oldSlot = allSlots[state.slotIdx]
+                setSlotPressed(oldSlot, false)
+                if (oldSlot.spec.isRepeatable) stopKeyRepeat()
+                state.slotIdx = -1
+              }
+              if (activeGridPointers.values.none { it.slotIdx >= 0 }) {
+                dismissKeyPreview()
+              }
+              continue
+            }
+
+            if (state.slotIdx in boxes.indices && hystPx > 0f) {
+              val curBox = boxes[state.slotIdx]
+              if (
+                tx >= curBox.left - hystPx &&
+                  tx <= curBox.right + hystPx &&
+                  ty >= curBox.top - hystPx &&
+                  ty <= curBox.bottom + hystPx
+              ) {
+                continue
+              }
+            }
+
+            val nextIdx = findNearest2DGeometricSlotIndex(boxes, tx, ty)
+            if (nextIdx != state.slotIdx) {
+              if (state.slotIdx in allSlots.indices) {
+                val oldSlot = allSlots[state.slotIdx]
+                setSlotPressed(oldSlot, false)
+                if (oldSlot.spec.isRepeatable) stopKeyRepeat()
+              }
+              state.slotIdx = nextIdx
+              if (nextIdx in allSlots.indices) {
+                val nextSlot = allSlots[nextIdx]
+                setSlotPressed(nextSlot, true)
+                if (
+                  metrics.showKeyPreviewPopup &&
+                    !forcedLandscapeOverride &&
+                    shouldShowPreviewForKey(nextSlot.spec, isUtilityRow = false)
+                ) {
+                  showKeyPreview(nextSlot.view, nextSlot.spec.label)
+                } else {
+                  dismissKeyPreview()
+                }
+                if (nextSlot.spec.isRepeatable) {
+                  startRepeatableSlot(nextSlot, level)
+                }
+              } else {
+                dismissKeyPreview()
+              }
+            }
+          }
+          true
+        }
+
+        MotionEvent.ACTION_UP,
+        MotionEvent.ACTION_POINTER_UP -> {
+          val pIdx = event.actionIndex
+          val pId = event.getPointerId(pIdx)
+          val tx = event.getX(pIdx)
+          val ty = event.getY(pIdx)
+          val state = activeGridPointers.remove(pId)
+          if (activeGridPointers.isEmpty()) {
+            dismissKeyPreview()
+          }
+
+          if (state != null && state.slotIdx in allSlots.indices) {
+            val slot = allSlots[state.slotIdx]
+            setSlotPressed(slot, false)
+            if (slot.spec.isRepeatable) {
+              stopKeyRepeat()
+            } else {
+              val releaseTol = dp(36)
+              if (ty >= -releaseTol && ty <= v.height + releaseTol) {
+                val keyW = slot.view.width.toFloat().coerceAtLeast(1f)
+                val dist = hypot(tx - state.downX, ty - state.downY)
+                var finalSlot = slot
+                if (level != ErrorCorrectionLevel.OFF && dist <= keyW * 0.48f) {
+                  val (bx, by) =
+                    TouchErrorCorrector.blendTapPoint(state.downX, state.downY, tx, ty, keyW, level)
+                  val boxes = buildMainGridHitBoxes(allSlots, rowViews)
+                  val res =
+                    TouchErrorCorrector.resolveKey(
+                      boxes = boxes,
+                      touchX = bx,
+                      touchY = by,
+                      gridWidth = v.width.toFloat(),
+                      gridHeight = v.height.toFloat(),
+                      ctx = ctx,
+                      level = level,
+                    )
+                  if (res.rejectedEdge) {
+                    return@setOnTouchListener true
+                  }
+                  if (res.keyIndex in allSlots.indices) {
+                    finalSlot = allSlots[res.keyIndex]
+                  }
+                }
+                dispatchMainGridKeySpec(finalSlot.spec, level)
+              }
+            }
+          } else if (activeGridPointers.isEmpty()) {
+            stopKeyRepeat()
+          }
+          true
+        }
+
+        MotionEvent.ACTION_CANCEL -> {
+          dismissKeyPreview()
+          for (state in activeGridPointers.values) {
+            if (state.slotIdx in allSlots.indices) {
+              setSlotPressed(allSlots[state.slotIdx], false)
+            }
+          }
+          activeGridPointers.clear()
+          stopKeyRepeat()
+          true
+        }
+
+        else -> false
+      }
+    }
+
+    return gridContainer
+  }
+
   @SuppressLint("ClickableViewAccessibility")
   private fun buildRowView(
     keys: List<SoftKeySpec>,
@@ -877,10 +1422,6 @@ class SoftKeyboardView(
     }
 
     var activeIdx = -1
-    val setSlotPressed: (KeySlot, Boolean) -> Unit = { slot, pressed ->
-      slot.view.background =
-        keyBackground(if (pressed) slot.pressedBg else slot.normalBg, slot.radiusPx)
-    }
 
     row.setOnTouchListener { v, event ->
       when (event.actionMasked) {
@@ -1004,6 +1545,8 @@ class SoftKeyboardView(
     spec: SoftKeySpec,
     isUtilityRow: Boolean,
     metrics: SoftKeyboardMetrics,
+    row: Int = 0,
+    col: Int = 0,
   ): KeySlot {
     val container =
       LinearLayout(context).apply {
@@ -1104,7 +1647,16 @@ class SoftKeyboardView(
       normalBg = normalBg,
       pressedBg = pressedBg,
       radiusPx = radiusPx,
+      row = row,
+      col = col,
     )
+  }
+
+  private fun clearSelectionActiveIfNeeded() {
+    if (selectionActive) {
+      selectionActive = false
+      onKeyAction(SoftKeyActionKind.TOGGLE_SELECT, "off")
+    }
   }
 
   private fun dispatchKeySpec(spec: SoftKeySpec) {
@@ -1112,46 +1664,47 @@ class SoftKeyboardView(
       SoftKeyActionKind.SWITCH_TO_NUMPAD -> {
         activePanel =
           if (activePanel == SoftPanelMode.NUMPAD) SoftPanelMode.ALPHA else SoftPanelMode.NUMPAD
-        selectionActive = false
+        clearSelectionActiveIfNeeded()
         rebuildGridIfNeeded()
       }
       SoftKeyActionKind.SWITCH_TO_EDIT -> {
         activePanel =
           if (activePanel == SoftPanelMode.EDIT) SoftPanelMode.ALPHA else SoftPanelMode.EDIT
-        selectionActive = false
+        clearSelectionActiveIfNeeded()
         rebuildGridIfNeeded()
       }
       SoftKeyActionKind.SWITCH_TO_CLIPBOARD -> {
         if (activePanel == SoftPanelMode.CLIPBOARD) {
           activePanel = SoftPanelMode.ALPHA
-          selectionActive = false
+          clearSelectionActiveIfNeeded()
           rebuildGridIfNeeded()
         } else {
           activePanel = SoftPanelMode.CLIPBOARD
-          selectionActive = false
+          clearSelectionActiveIfNeeded()
           onClipboardPanelOpened()
           rebuildGridIfNeeded()
         }
       }
       SoftKeyActionKind.SWITCH_TO_SYMBOLS -> {
         activePanel = SoftPanelMode.SYMBOLS
-        selectionActive = false
+        clearSelectionActiveIfNeeded()
         symbolPage = spec.payload.toIntOrNull()?.coerceIn(1, 2) ?: 1
         rebuildGridIfNeeded()
       }
       SoftKeyActionKind.SWITCH_TO_EMOJI -> {
         activePanel =
           if (activePanel == SoftPanelMode.EMOJI) SoftPanelMode.ALPHA else SoftPanelMode.EMOJI
-        selectionActive = false
+        clearSelectionActiveIfNeeded()
         rebuildGridIfNeeded()
       }
       SoftKeyActionKind.SWITCH_TO_ALPHA -> {
         activePanel = SoftPanelMode.ALPHA
-        selectionActive = false
+        clearSelectionActiveIfNeeded()
         rebuildGridIfNeeded()
       }
       SoftKeyActionKind.TOGGLE_SELECT -> {
         selectionActive = !selectionActive
+        onKeyAction(SoftKeyActionKind.TOGGLE_SELECT, if (selectionActive) "on" else "off")
         rebuildGridIfNeeded()
       }
       SoftKeyActionKind.SHIFT -> {
@@ -1172,7 +1725,7 @@ class SoftKeyboardView(
       }
       SoftKeyActionKind.TOGGLE_MODE -> {
         activePanel = SoftPanelMode.ALPHA
-        selectionActive = false
+        clearSelectionActiveIfNeeded()
         onKeyAction(SoftKeyActionKind.TOGGLE_MODE, spec.payload)
         rebuildGridIfNeeded()
       }
@@ -1182,6 +1735,7 @@ class SoftKeyboardView(
         onKeyAction(spec.action, spec.payload)
         if (selectionActive) {
           selectionActive = false
+          onKeyAction(SoftKeyActionKind.TOGGLE_SELECT, "off")
           rebuildGridIfNeeded()
         }
       }
@@ -1202,20 +1756,29 @@ class SoftKeyboardView(
     }
   }
 
-  private fun keyBackground(fillColor: Int, radiusPx: Float): GradientDrawable =
-    GradientDrawable().apply {
+  private fun keyBackground(fillColor: Int, radiusPx: Float): GradientDrawable {
+    val effectiveFill =
+      if (landscapeSplitOverride && boardOpacityPercent < 100) {
+        val alpha = ((boardOpacityPercent * 255f) / 100f).roundToInt().coerceIn(120, 255)
+        Color.argb(alpha, Color.red(fillColor), Color.green(fillColor), Color.blue(fillColor))
+      } else {
+        fillColor
+      }
+    return GradientDrawable().apply {
       shape = GradientDrawable.RECTANGLE
       cornerRadius = radiusPx
-      setColor(fillColor)
+      setColor(effectiveFill)
       setStroke(dp(1), palette.keyBorder)
     }
+  }
 
   private fun applyBoardPadding(metrics: SoftKeyboardMetrics) {
+    val bottomInset = if (forcedLandscapeOverride) 0 else lastNavBottomInset
     setPadding(
       dp(metrics.boardSidePaddingDp),
       dp(metrics.boardTopPaddingDp),
       dp(metrics.boardSidePaddingDp),
-      dp(metrics.boardBottomPaddingDp) + lastNavBottomInset,
+      dp(metrics.boardBottomPaddingDp) + bottomInset,
     )
   }
 
@@ -1231,5 +1794,6 @@ class SoftKeyboardView(
     private const val KEY_REPEAT_INITIAL_DELAY_MS = 400L
     private const val KEY_REPEAT_MS = 55L
     private const val DOUBLE_SHIFT_WINDOW_MS = 350L
+    private const val RAPID_NON_LETTER_DEBOUNCE_MS = 90L
   }
 }

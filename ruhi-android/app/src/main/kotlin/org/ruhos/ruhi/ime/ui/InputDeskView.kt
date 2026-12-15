@@ -6,6 +6,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextUtils
@@ -13,6 +14,7 @@ import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
 import android.text.style.UnderlineSpan
 import android.util.TypedValue
+import android.view.Display
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -152,6 +154,7 @@ class InputDeskView(
   // Band 2: Middle Flow-Wrapped Candidate Area
   private val candidateDivider: View
   private val candidateSection: LinearLayout
+  private val candidateScrollView: BoundedVerticalScrollView
   private val candidateContainer: CandidateFlowLayout
   private val pageControlRow: LinearLayout
   private val pagePrevBtn: TextView
@@ -178,6 +181,11 @@ class InputDeskView(
   private var deskOpacityPercent: Int = 95
   private var isFloatingCard: Boolean = true
   private var compactDockedWithSoftKb: Boolean = false
+  private var forcedLandscapeMode: Boolean = false
+  private var forcedWidthPx: Int = 0
+  private var splitSideFloating: Boolean = false
+  private var splitAreaWidthPx: Int = 0
+  private var splitMaxCardHeightPx: Int = Int.MAX_VALUE
   private var lastNavBottomInset: Int = 0
   private var lastSnapshot: EngineSnapshot? = null
   private var lastIsReady: Boolean = false
@@ -189,10 +197,20 @@ class InputDeskView(
   private data class ThemePalette(
     val barBg: Int,
     val barBorder: Int,
+    val dividerStrong: Int,
+    val dividerSubtle: Int,
+    val statusBarBg: Int,
+    val statusBarBorder: Int,
+    val goldAccent: Int,
     val hsuAccent: Int,
+    val hsuAccentFg: Int,
     val englishAccent: Int,
     val pillBg: Int,
+    val pillBorder: Int,
+    val pillFg: Int,
     val pillActiveBg: Int,
+    val pillActiveFg: Int,
+    val candNeutralBg: Int,
     val textPrimary: Int,
     val textMuted: Int,
     val textOnAccent: Int,
@@ -206,29 +224,49 @@ class InputDeskView(
     palette =
       if (isDark) {
         ThemePalette(
-          barBg = Color.parseColor("#181A1F"),
-          barBorder = Color.parseColor("#2E3440"),
-          hsuAccent = Color.parseColor("#3B82F6"),
+          barBg = Color.parseColor("#12141A"),
+          barBorder = Color.parseColor("#D9D2AE6D"),
+          dividerStrong = Color.parseColor("#8CD2AE6D"),
+          dividerSubtle = Color.parseColor("#47D2AE6D"),
+          statusBarBg = Color.parseColor("#2BD2AE6D"),
+          statusBarBorder = Color.parseColor("#78D2AE6D"),
+          goldAccent = Color.parseColor("#D2AE6D"),
+          hsuAccent = Color.parseColor("#4FD2AE6D"),
+          hsuAccentFg = Color.parseColor("#F3DCAB"),
           englishAccent = Color.parseColor("#0D9488"),
-          pillBg = Color.parseColor("#262A33"),
-          pillActiveBg = Color.parseColor("#2563EB"),
-          textPrimary = Color.parseColor("#F1F5F9"),
-          textMuted = Color.parseColor("#94A3B8"),
+          pillBg = Color.parseColor("#26D2AE6D"),
+          pillBorder = Color.parseColor("#6BD2AE6D"),
+          pillFg = Color.parseColor("#E6C98F"),
+          pillActiveBg = Color.parseColor("#59D2AE6D"),
+          pillActiveFg = Color.WHITE,
+          candNeutralBg = Color.parseColor("#242730"),
+          textPrimary = Color.parseColor("#F6F3EC"),
+          textMuted = Color.parseColor("#C7BFA9"),
           textOnAccent = Color.WHITE,
-          selectionBg = Color.parseColor("#334155"),
+          selectionBg = Color.parseColor("#66D2AE6D"),
         )
       } else {
         ThemePalette(
-          barBg = Color.parseColor("#F8FAFC"),
-          barBorder = Color.parseColor("#CBD5E1"),
-          hsuAccent = Color.parseColor("#1D4ED8"),
+          barBg = Color.parseColor("#FAF8F3"),
+          barBorder = Color.parseColor("#D9B0863E"),
+          dividerStrong = Color.parseColor("#8CB0863E"),
+          dividerSubtle = Color.parseColor("#47B0863E"),
+          statusBarBg = Color.parseColor("#2ED2AE6D"),
+          statusBarBorder = Color.parseColor("#80B0863E"),
+          goldAccent = Color.parseColor("#946B26"),
+          hsuAccent = Color.parseColor("#59D2AE6D"),
+          hsuAccentFg = Color.parseColor("#5C400E"),
           englishAccent = Color.parseColor("#0F766E"),
-          pillBg = Color.parseColor("#E2E8F0"),
-          pillActiveBg = Color.parseColor("#1D4ED8"),
-          textPrimary = Color.parseColor("#0F172A"),
-          textMuted = Color.parseColor("#64748B"),
+          pillBg = Color.parseColor("#30D2AE6D"),
+          pillBorder = Color.parseColor("#73B0863E"),
+          pillFg = Color.parseColor("#6D4F16"),
+          pillActiveBg = Color.parseColor("#6BD2AE6D"),
+          pillActiveFg = Color.parseColor("#111111"),
+          candNeutralBg = Color.parseColor("#EFECE4"),
+          textPrimary = Color.parseColor("#1D1B18"),
+          textMuted = Color.parseColor("#5E5442"),
           textOnAccent = Color.WHITE,
-          selectionBg = Color.parseColor("#BFDBFE"),
+          selectionBg = Color.parseColor("#73D2AE6D"),
         )
       }
 
@@ -237,7 +275,7 @@ class InputDeskView(
 
     topDivider =
       View(context).apply {
-        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(1))
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(2))
         setBackgroundColor(palette.barBorder)
       }
     addView(topDivider)
@@ -283,7 +321,7 @@ class InputDeskView(
     // Band 2 (MIDDLE): 水平分隔線 + 流式折行候選字區 + 右對齊翻頁控制列
     candidateDivider =
       View(context).apply {
-        setBackgroundColor(palette.barBorder)
+        setBackgroundColor(palette.dividerStrong)
         visibility = GONE
       }
     contentWrap.addView(
@@ -300,8 +338,17 @@ class InputDeskView(
         visibility = GONE
       }
     candidateContainer = CandidateFlowLayout(context, hGapPx = dp(6), vGapPx = dp(5))
+    candidateScrollView =
+      BoundedVerticalScrollView(context).apply {
+        isVerticalScrollBarEnabled = true
+        isFillViewport = false
+        addView(
+          candidateContainer,
+          LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
+        )
+      }
     candidateSection.addView(
-      candidateContainer,
+      candidateScrollView,
       LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
     )
 
@@ -312,9 +359,8 @@ class InputDeskView(
         visibility = GONE
       }
     pagePrevBtn =
-      makePill("◀", palette.pillBg, palette.textPrimary, bold = false).apply {
-        setOnClickListener { onPagePrev() }
-      }
+      makePill("◀", palette.pillBg, palette.pillFg, bold = false, strokeColor = palette.pillBorder)
+        .apply { setOnClickListener { onPagePrev() } }
     pageLabelView =
       TextView(context).apply {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, statusBadgeFontSp)
@@ -324,9 +370,8 @@ class InputDeskView(
         setPadding(dp(4), 0, dp(4), 0)
       }
     pageNextBtn =
-      makePill("▶", palette.pillBg, palette.textPrimary, bold = false).apply {
-        setOnClickListener { onPageNext() }
-      }
+      makePill("▶", palette.pillBg, palette.pillFg, bold = false, strokeColor = palette.pillBorder)
+        .apply { setOnClickListener { onPageNext() } }
     pageControlRow.addView(pagePrevBtn, rowMarginRight(4))
     pageControlRow.addView(pageLabelView, rowMarginRight(4))
     pageControlRow.addView(pageNextBtn)
@@ -342,10 +387,10 @@ class InputDeskView(
       LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
     )
 
-    // Band 3 (BOTTOM): 水平分隔線 + 極簡狀態微控制列 [⋮⋮] [許/歐] [半/全] (狀態提示) [拖曳空白區] [送] [✕] / [⚙]
+    // Band 3 (BOTTOM): 水平分隔線 + 金黃色微控制狀態列 [⋮⋮] [許/歐] [半/全] (狀態提示) [拖曳空白區] [送] [✕] / [⚙]
     statusDivider =
       View(context).apply {
-        setBackgroundColor(palette.barBorder)
+        setBackgroundColor(palette.dividerSubtle)
       }
     contentWrap.addView(
       statusDivider,
@@ -359,14 +404,22 @@ class InputDeskView(
       LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        minimumHeight = dp(20)
+        minimumHeight = dp(22)
+        setPadding(dp(6), dp(3), dp(6), dp(3))
+        background =
+          roundedBgWithStroke(
+            fillColor = palette.statusBarBg,
+            radiusPx = dp(8).toFloat(),
+            strokeColor = palette.statusBarBorder,
+            strokeWidthPx = dp(1),
+          )
       }
 
     dragHandleView =
       TextView(context).apply {
         text = "⋮⋮"
         setTextSize(TypedValue.COMPLEX_UNIT_SP, statusBadgeFontSp)
-        setTextColor(palette.textMuted)
+        setTextColor(palette.goldAccent)
         typeface = Typeface.DEFAULT_BOLD
         gravity = Gravity.CENTER
         maxLines = 1
@@ -375,17 +428,15 @@ class InputDeskView(
         contentDescription = "拖曳輸入座"
       }
     modeBadgeView =
-      makePill("許", palette.hsuAccent, palette.textOnAccent, bold = true).apply {
-        setOnClickListener { onToggleMode() }
-      }
+      makePill("許", palette.hsuAccent, palette.hsuAccentFg, bold = true, strokeColor = palette.goldAccent)
+        .apply { setOnClickListener { onToggleMode() } }
     widthBadgeView =
-      makePill("半", palette.pillBg, palette.textPrimary, bold = false).apply {
-        setOnClickListener { onToggleFullwidth() }
-      }
+      makePill("半", palette.pillBg, palette.pillFg, bold = false, strokeColor = palette.pillBorder)
+        .apply { setOnClickListener { onToggleFullwidth() } }
     statusHintView =
       TextView(context).apply {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-        setTextColor(palette.textMuted)
+        setTextColor(palette.pillFg)
         maxLines = 1
         setSingleLine(true)
         ellipsize = TextUtils.TruncateAt.END
@@ -398,19 +449,20 @@ class InputDeskView(
       }
 
     commitBtn =
-      makePill("送", palette.pillBg, palette.textPrimary, bold = true).apply {
-        visibility = GONE
-        setOnClickListener { onCommit() }
-      }
+      makePill("送", palette.hsuAccent, palette.hsuAccentFg, bold = true, strokeColor = palette.goldAccent)
+        .apply {
+          visibility = GONE
+          setOnClickListener { onCommit() }
+        }
     resetBtn =
-      makePill("✕", palette.pillBg, palette.textMuted, bold = false).apply {
-        visibility = GONE
-        setOnClickListener { onReset() }
-      }
+      makePill("✕", palette.pillBg, palette.pillFg, bold = false, strokeColor = palette.pillBorder)
+        .apply {
+          visibility = GONE
+          setOnClickListener { onReset() }
+        }
     settingsBtn =
-      makePill("⚙", palette.pillBg, palette.textMuted, bold = false).apply {
-        setOnClickListener { onOpenSettings() }
-      }
+      makePill("⚙", palette.pillBg, palette.pillFg, bold = false, strokeColor = palette.pillBorder)
+        .apply { setOnClickListener { onOpenSettings() } }
 
     statusRow.addView(dragHandleView, rowMarginRight(4))
     statusRow.addView(modeBadgeView, rowMarginRight(4))
@@ -464,9 +516,19 @@ class InputDeskView(
     }
   }
 
+  private fun isDesktopMonitorMode(): Boolean {
+    if (compactDockedWithSoftKb) return false
+    val cfg = resources.configuration
+    val onSecondaryDisplay =
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+        (display?.displayId ?: Display.DEFAULT_DISPLAY) != Display.DEFAULT_DISPLAY
+    return onSecondaryDisplay || cfg.smallestScreenWidthDp >= 600 || cfg.screenWidthDp >= 720
+  }
+
   private fun isCompactLandscapeMode(): Boolean =
     compactDockedWithSoftKb &&
-      (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+      (forcedLandscapeMode ||
+        resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
         resources.configuration.screenHeightDp < 480)
 
   fun setOnDragTouchListener(listener: OnTouchListener?) {
@@ -478,24 +540,58 @@ class InputDeskView(
     settings: RuhiImeSettings,
     floatingCard: Boolean,
     compactDockedWithSoftKb: Boolean = false,
+    forcedLandscape: Boolean = false,
+    forcedWidthPx: Int = 0,
+    splitSideFloating: Boolean = false,
+    splitAreaWidthPx: Int = 0,
   ) {
     deskFontSizeSp = settings.deskFontSizeSp.coerceIn(15, 34)
     candidateFontSizeSp = settings.candidateFontSizeSp.coerceIn(13, 30)
     deskOpacityPercent = settings.deskOpacityPercent.coerceIn(60, 100)
     isFloatingCard = floatingCard
     this.compactDockedWithSoftKb = compactDockedWithSoftKb
+    this.forcedLandscapeMode = forcedLandscape
+    this.forcedWidthPx = if (forcedLandscape) forcedWidthPx.coerceAtLeast(0) else 0
+    this.splitSideFloating = splitSideFloating
+    this.splitAreaWidthPx = if (splitSideFloating) splitAreaWidthPx.coerceAtLeast(0) else 0
+    if (!splitSideFloating) {
+      splitMaxCardHeightPx = Int.MAX_VALUE
+      deskScrollView.isScrollbarFadingEnabled = true
+    }
 
     val isCompactLandscape = isCompactLandscapeMode()
-    val effFontSp = if (isCompactLandscape) (deskFontSizeSp - 3).coerceAtLeast(15) else deskFontSizeSp
+    val effFontSp =
+      when {
+        splitSideFloating -> (deskFontSizeSp - 1).coerceAtLeast(16)
+        isCompactLandscape -> (deskFontSizeSp - 3).coerceAtLeast(15)
+        else -> deskFontSizeSp
+      }
 
     deskTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, effFontSp.toFloat())
     deskTextView.setLineSpacing(dp(3).toFloat(), 1.15f)
+    if (!splitSideFloating) {
+      candidateScrollView.maxHeightPx =
+        if (isCompactLandscape && compactDockedWithSoftKb) dp(56) else Int.MAX_VALUE
+    }
     deskScrollView.maxHeightPx =
       when {
+        splitSideFloating ->
+          if (splitMaxCardHeightPx < Int.MAX_VALUE) {
+            deskScrollView.maxHeightPx
+          } else {
+            minOf((resources.displayMetrics.heightPixels * 0.65f).roundToInt(), dp(360))
+              .coerceAtLeast(dp(80))
+          }
+        isCompactLandscape && forcedLandscapeMode ->
+          (spToPx(effFontSp) * 1.65f).roundToInt().coerceIn(dp(38), dp(64))
         isCompactLandscape -> (spToPx(effFontSp) * 1.45f).roundToInt().coerceIn(dp(34), dp(50))
         compactDockedWithSoftKb ->
           (spToPx(effFontSp) * 2.9f).roundToInt().coerceIn(dp(72), dp(130))
-        else -> (spToPx(effFontSp) * 5.2f).roundToInt().coerceIn(dp(120), dp(250))
+        isDesktopMonitorMode() ->
+          minOf((resources.displayMetrics.heightPixels * 0.42f).roundToInt(), dp(420))
+            .coerceAtLeast(dp(180))
+        else ->
+          (resources.displayMetrics.heightPixels * 0.52f).roundToInt().coerceIn(dp(160), dp(480))
       }
 
     dragHandleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, statusBadgeFontSp)
@@ -539,7 +635,7 @@ class InputDeskView(
           fillColor = bgWithAlpha,
           radiusPx = dp(14).toFloat(),
           strokeColor = palette.barBorder,
-          strokeWidthPx = dp(1),
+          strokeWidthPx = dp(2),
         )
       elevation = dp(8).toFloat()
     } else {
@@ -594,8 +690,19 @@ class InputDeskView(
     }
   }
 
-  private fun expandedCardWidth(): Int =
-    (resources.displayMetrics.widthPixels - dp(20)).coerceAtLeast(dp(220))
+  private fun expandedCardWidth(): Int {
+    if (splitSideFloating && splitAreaWidthPx > 0) {
+      return splitAreaWidthPx.coerceAtLeast(dp(200))
+    }
+    if (forcedLandscapeMode && forcedWidthPx > 0) {
+      return (forcedWidthPx - dp(20)).coerceAtLeast(dp(220))
+    }
+    val screenW = resources.displayMetrics.widthPixels
+    if (isFloatingCard && isDesktopMonitorMode()) {
+      return minOf(screenW - dp(40), dp(680)).coerceAtLeast(dp(360))
+    }
+    return (screenW - dp(20)).coerceAtLeast(dp(220))
+  }
 
   private fun candidatePillMaxWidth(): Int =
     (expandedCardWidth() - dp(40)).coerceAtLeast(dp(140))
@@ -603,6 +710,82 @@ class InputDeskView(
   private fun isCompactIdleState(): Boolean {
     val snap = lastSnapshot
     return lastIsReady && snap != null && !snap.hasBuffer && !snap.showCandidates
+  }
+
+  fun isCompactIdle(): Boolean = isCompactIdleState()
+
+  fun measureNaturalHeightPx(widthPx: Int): Int {
+    val prevDeskMax = deskScrollView.maxHeightPx
+    val prevCandMax = candidateScrollView.maxHeightPx
+    deskScrollView.maxHeightPx = Int.MAX_VALUE
+    candidateScrollView.maxHeightPx = Int.MAX_VALUE
+    val contentWSpec = MeasureSpec.makeMeasureSpec(widthPx.coerceAtLeast(1), MeasureSpec.EXACTLY)
+    val unspecH = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+    contentWrap.measure(contentWSpec, unspecH)
+    val dividerH = if (topDivider.visibility == VISIBLE) dp(1) else 0
+    val totalH = contentWrap.measuredHeight + paddingTop + paddingBottom + dividerH
+    deskScrollView.maxHeightPx = prevDeskMax
+    candidateScrollView.maxHeightPx = prevCandMax
+    return totalH.coerceAtLeast(1)
+  }
+
+  fun applySplitVerticalLimit(maxCardHeightPx: Int, showPersistentScrollbar: Boolean) {
+    val safeMaxCardH = maxCardHeightPx.coerceAtLeast(dp(64))
+    val measureCardW =
+      (splitAreaWidthPx.takeIf { it > 0 } ?: width.takeIf { it > 0 } ?: expandedCardWidth())
+        .coerceAtLeast(dp(180))
+    val innerW = (measureCardW - contentWrap.paddingLeft - contentWrap.paddingRight).coerceAtLeast(1)
+    val innerWSpec = MeasureSpec.makeMeasureSpec(innerW, MeasureSpec.EXACTLY)
+    val unspecH = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+
+    statusRow.measure(innerWSpec, unspecH)
+    val topDivH = if (topDivider.visibility == VISIBLE) dp(1) else 0
+    val statusDivH = if (statusDivider.visibility == VISIBLE) dp(9) else 0
+    val candDivH = if (candidateDivider.visibility == VISIBLE) dp(11) else 0
+    val fixedH =
+      paddingTop +
+        paddingBottom +
+        topDivH +
+        contentWrap.paddingTop +
+        contentWrap.paddingBottom +
+        statusDivH +
+        statusRow.measuredHeight +
+        candDivH
+
+    val prevCandMax = candidateScrollView.maxHeightPx
+    val prevDeskMax = deskScrollView.maxHeightPx
+    val prevFading = deskScrollView.isScrollbarFadingEnabled
+    val prevSplitMax = splitMaxCardHeightPx
+
+    val targetCandMax: Int
+    val candH: Int
+    if (candidateSection.visibility == VISIBLE) {
+      targetCandMax =
+        minOf(dp(110), ((safeMaxCardH - fixedH) * 0.42f).roundToInt().coerceAtLeast(dp(36)))
+      candidateScrollView.maxHeightPx = targetCandMax
+      candidateSection.measure(innerWSpec, unspecH)
+      candH = candidateSection.measuredHeight
+    } else {
+      targetCandMax = Int.MAX_VALUE
+      candH = 0
+    }
+
+    val availDeskH = (safeMaxCardH - fixedH - candH - dp(2)).coerceAtLeast(dp(36))
+    val targetFading = !showPersistentScrollbar
+    val changed =
+      prevSplitMax != safeMaxCardH ||
+        prevDeskMax != availDeskH ||
+        prevCandMax != targetCandMax ||
+        prevFading != targetFading
+
+    splitMaxCardHeightPx = safeMaxCardH
+    candidateScrollView.maxHeightPx = targetCandMax
+    deskScrollView.maxHeightPx = availDeskH
+    deskScrollView.isScrollbarFadingEnabled = targetFading
+
+    if (changed) {
+      requestLayout()
+    }
   }
 
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -710,19 +893,42 @@ class InputDeskView(
 
     // 模式徽章 [許] / [歐]
     modeBadgeView.text = snap.modeBadge
-    val accentColor =
-      if (snap.keyboardMode == "english") palette.englishAccent else palette.hsuAccent
-    modeBadgeView.background = roundedBg(accentColor, dp(5).toFloat())
-    modeBadgeView.setTextColor(palette.textOnAccent)
+    val isEnglish = snap.keyboardMode == "english"
+    val accentColor = if (isEnglish) palette.englishAccent else palette.goldAccent
+    if (isEnglish) {
+      modeBadgeView.background = roundedBg(palette.englishAccent, dp(5).toFloat())
+      modeBadgeView.setTextColor(palette.textOnAccent)
+    } else {
+      modeBadgeView.background =
+        roundedBgWithStroke(
+          fillColor = palette.hsuAccent,
+          radiusPx = dp(5).toFloat(),
+          strokeColor = palette.goldAccent,
+          strokeWidthPx = dp(1),
+        )
+      modeBadgeView.setTextColor(palette.hsuAccentFg)
+    }
 
     // 全半形徽章 [半] / [全]
     widthBadgeView.text = if (snap.fullwidthMode) "全" else "半"
     if (snap.fullwidthMode) {
-      widthBadgeView.background = roundedBg(palette.pillActiveBg, dp(5).toFloat())
-      widthBadgeView.setTextColor(palette.textOnAccent)
+      widthBadgeView.background =
+        roundedBgWithStroke(
+          fillColor = palette.pillActiveBg,
+          radiusPx = dp(5).toFloat(),
+          strokeColor = palette.goldAccent,
+          strokeWidthPx = dp(1),
+        )
+      widthBadgeView.setTextColor(palette.pillActiveFg)
     } else {
-      widthBadgeView.background = roundedBg(palette.pillBg, dp(5).toFloat())
-      widthBadgeView.setTextColor(palette.textPrimary)
+      widthBadgeView.background =
+        roundedBgWithStroke(
+          fillColor = palette.pillBg,
+          radiusPx = dp(5).toFloat(),
+          strokeColor = palette.pillBorder,
+          strokeWidthPx = dp(1),
+        )
+      widthBadgeView.setTextColor(palette.pillFg)
     }
 
     if (snap.hasBuffer) {
@@ -875,8 +1081,9 @@ class InputDeskView(
         }
 
       val isActive = (i == activeIdx)
-      val bg = if (isActive) palette.pillActiveBg else palette.pillBg
-      val fg = if (isActive) palette.textOnAccent else palette.textPrimary
+      val bg = if (isActive) palette.pillActiveBg else palette.candNeutralBg
+      val fg = if (isActive) palette.pillActiveFg else palette.textPrimary
+      val stroke = if (isActive) palette.goldAccent else Color.TRANSPARENT
 
       val pill =
         makePill(
@@ -888,6 +1095,7 @@ class InputDeskView(
             padHDp = 10,
             padVDp = 5,
             cornerRadiusDp = 8,
+            strokeColor = stroke,
           )
           .apply {
             maxLines = 1
@@ -922,6 +1130,7 @@ class InputDeskView(
     padHDp: Int = 6,
     padVDp: Int = 2,
     cornerRadiusDp: Int = 5,
+    strokeColor: Int = Color.TRANSPARENT,
   ): TextView {
     return TextView(context).apply {
       text = label
@@ -932,7 +1141,12 @@ class InputDeskView(
       setSingleLine(true)
       gravity = Gravity.CENTER
       setPadding(dp(padHDp), dp(padVDp), dp(padHDp), dp(padVDp))
-      background = roundedBg(bgColor, dp(cornerRadiusDp).toFloat())
+      background =
+        if (strokeColor != Color.TRANSPARENT) {
+          roundedBgWithStroke(bgColor, dp(cornerRadiusDp).toFloat(), strokeColor, dp(1))
+        } else {
+          roundedBg(bgColor, dp(cornerRadiusDp).toFloat())
+        }
     }
   }
 

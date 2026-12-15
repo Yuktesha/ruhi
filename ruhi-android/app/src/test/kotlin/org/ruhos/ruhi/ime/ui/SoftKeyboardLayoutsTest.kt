@@ -189,6 +189,11 @@ class SoftKeyboardLayoutsTest {
     assertEquals(RuhiImeSettings.SOFT_KB_AUTO, defaults.softKeyboardVisibilityMode)
     assertEquals(RuhiImeSettings.SOFT_KB_HEIGHT_NORMAL, defaults.softKeyboardHeightScale)
     assertTrue(defaults.softKeyboardHapticEnabled)
+    assertEquals(
+      RuhiImeSettings.SOFT_KB_ERROR_CORRECTION_STANDARD,
+      defaults.softKeyboardErrorCorrectionMode,
+    )
+    assertTrue(defaults.softKeyboardForceRotateLandscape)
 
     // Auto visibility reacts to physical keyboard presence
     assertTrue(defaults.shouldShowSoftKeyboard(hasHardKeyboard = false))
@@ -452,5 +457,67 @@ class SoftKeyboardLayoutsTest {
     assertEquals(0, SoftKeyboardMetricsCalculator.resolveBottomInsetPx(0, 0, 0))
     assertEquals(84, SoftKeyboardMetricsCalculator.resolveBottomInsetPx(60, 60, 84))
     assertEquals(0, SoftKeyboardMetricsCalculator.resolveBottomInsetPx(-10, 0, 0))
+  }
+
+  @Test
+  fun forcedRotatedMetricsDisablePreviewPopupAndMinimizeSidePadding() {
+    val forcedMetrics =
+      SoftKeyboardMetricsCalculator.computeForcedRotated(
+        rotatedWidthDp = 440,
+        rotatedAvailHeightDp = 360,
+        heightScale = RuhiImeSettings.SOFT_KB_HEIGHT_NORMAL,
+        isFourAlphaRows = true,
+      )
+    assertTrue(forcedMetrics.isCompactLandscape)
+    assertFalse(forcedMetrics.showKeyPreviewPopup)
+    assertEquals(2, forcedMetrics.boardSidePaddingDp)
+    assertTrue(forcedMetrics.mainRowHeightDp in 30..52)
+    assertTrue(forcedMetrics.mainRowHeightDp >= 40)
+  }
+
+  @Test
+  fun settingsDefaultsAndLiveHeadcodeJsonOverrideWorkAsExpected() {
+    val defaults = RuhiImeSettings()
+    assertEquals(RuhiImeSettings.SOFT_KB_LANDSCAPE_SPLIT_RIGHT, defaults.softKeyboardLandscapeSplitMode)
+    assertTrue(defaults.softKeyboardAutoHeadcodeCandidates)
+    assertEquals(RuhiImeSettings.HARDWARE_SEND_CTRL_ENTER, defaults.hardwareSendShortcut)
+
+    val defaultJson = defaults.toEngineConfigJson()
+    assertTrue(defaultJson.contains("\"auto_live_headcode_candidates\":false"))
+
+    val softEnabledJson = defaults.toEngineConfigJson(autoLiveHeadcodeOverride = true)
+    assertTrue(softEnabledJson.contains("\"auto_live_headcode_candidates\":true"))
+  }
+
+  @Test
+  fun landscapeSplitMetricsNeverOverflowAvailableHeightAcrossAllConfigurations() {
+    val heights = listOf(260, 336, 360)
+    val rowFlags = listOf(true, false)
+    val scales =
+      listOf(
+        RuhiImeSettings.SOFT_KB_HEIGHT_COMPACT,
+        RuhiImeSettings.SOFT_KB_HEIGHT_NORMAL,
+        RuhiImeSettings.SOFT_KB_HEIGHT_TALL,
+      )
+
+    for (availH in heights) {
+      for (fourRows in rowFlags) {
+        for (scale in scales) {
+          val metrics =
+            SoftKeyboardMetricsCalculator.computeLandscapeSplit(
+              panelWidthDp = 420,
+              availHeightDp = availH,
+              heightScale = scale,
+              isFourAlphaRows = fourRows,
+            )
+          assertTrue(
+            "Overflow for availH=$availH fourRows=$fourRows scale=$scale: ${metrics.totalEstimatedHeightDp}",
+            metrics.totalEstimatedHeightDp <= availH - 2,
+          )
+          assertFalse(metrics.showKeyPreviewPopup)
+          assertTrue(metrics.mainRowHeightDp >= 22)
+        }
+      }
+    }
   }
 }

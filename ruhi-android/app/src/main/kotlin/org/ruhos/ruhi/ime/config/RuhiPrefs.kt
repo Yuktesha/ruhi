@@ -22,6 +22,11 @@ data class RuhiImeSettings(
   val softKeyboardVisibilityMode: String = SOFT_KB_AUTO,
   val softKeyboardHeightScale: String = SOFT_KB_HEIGHT_NORMAL,
   val softKeyboardHapticEnabled: Boolean = true,
+  val softKeyboardErrorCorrectionMode: String = SOFT_KB_ERROR_CORRECTION_STANDARD,
+  val softKeyboardForceRotateLandscape: Boolean = true,
+  val softKeyboardLandscapeSplitMode: String = SOFT_KB_LANDSCAPE_SPLIT_RIGHT,
+  val softKeyboardAutoHeadcodeCandidates: Boolean = true,
+  val hardwareSendShortcut: String = HARDWARE_SEND_CTRL_ENTER,
   val clipboardHistoryEnabled: Boolean = true,
   val deskDisplayMode: String = DESK_MODE_CURSOR_FOLLOW,
   val deskFontSizeSp: Int = 22,
@@ -50,6 +55,7 @@ data class RuhiImeSettings(
   fun toEngineConfigJson(
     initialModeOverride: String? = null,
     chineseModeOverride: String? = null,
+    autoLiveHeadcodeOverride: Boolean? = null,
   ): String {
     val orderedLangs = listOf("en", "sa_am", "fr", "de", "es").filter { westernLanguages.contains(it) }
     val langsJson = JSONArray()
@@ -74,6 +80,7 @@ data class RuhiImeSettings(
       .put("variant_memory_enabled", variantMemoryEnabled)
       .put("variant_preset", variantPreset)
       .put("classical_mode", classicalMode)
+      .put("auto_live_headcode_candidates", autoLiveHeadcodeOverride ?: false)
       .toString()
   }
 
@@ -93,6 +100,19 @@ data class RuhiImeSettings(
     const val SOFT_KB_HEIGHT_COMPACT = "compact"
     const val SOFT_KB_HEIGHT_NORMAL = "normal"
     const val SOFT_KB_HEIGHT_TALL = "tall"
+
+    const val SOFT_KB_ERROR_CORRECTION_OFF = "off"
+    const val SOFT_KB_ERROR_CORRECTION_STANDARD = "standard"
+    const val SOFT_KB_ERROR_CORRECTION_STRONG = "strong"
+
+    const val SOFT_KB_LANDSCAPE_SPLIT_RIGHT = "right"
+    const val SOFT_KB_LANDSCAPE_SPLIT_LEFT = "left"
+    const val SOFT_KB_LANDSCAPE_SPLIT_FULL = "full"
+
+    const val HARDWARE_SEND_CTRL_ENTER = "ctrl_enter"
+    const val HARDWARE_SEND_ALT_ENTER = "alt_enter"
+    const val HARDWARE_SEND_SHIFT_ENTER = "shift_enter"
+    const val HARDWARE_SEND_OFF = "off"
   }
 }
 
@@ -114,6 +134,11 @@ object RuhiPrefs {
   private const val KEY_SOFT_KB_VISIBILITY = "soft_keyboard_visibility_mode"
   private const val KEY_SOFT_KB_HEIGHT_SCALE = "soft_keyboard_height_scale"
   private const val KEY_SOFT_KB_HAPTIC = "soft_keyboard_haptic_enabled"
+  private const val KEY_SOFT_KB_ERROR_CORRECTION = "soft_keyboard_error_correction_mode"
+  private const val KEY_SOFT_KB_FORCE_ROTATE_LANDSCAPE = "soft_keyboard_force_rotate_landscape"
+  private const val KEY_SOFT_KB_LANDSCAPE_SPLIT_MODE = "soft_keyboard_landscape_split_mode"
+  private const val KEY_SOFT_KB_AUTO_HEADCODE = "soft_keyboard_auto_headcode_candidates"
+  private const val KEY_HARDWARE_SEND_SHORTCUT = "hardware_send_shortcut"
   private const val KEY_CLIPBOARD_HISTORY_ENABLED = "clipboard_history_enabled"
   private const val KEY_DESK_DISPLAY_MODE = "desk_display_mode"
   private const val KEY_DESK_FONT_SIZE_SP = "desk_font_size_sp"
@@ -173,6 +198,31 @@ object RuhiPrefs {
       else -> RuhiImeSettings.SOFT_KB_HEIGHT_NORMAL
     }
 
+  private fun normalizeSoftKbErrorCorrectionMode(raw: String?): String =
+    when (raw) {
+      RuhiImeSettings.SOFT_KB_ERROR_CORRECTION_OFF,
+      RuhiImeSettings.SOFT_KB_ERROR_CORRECTION_STANDARD,
+      RuhiImeSettings.SOFT_KB_ERROR_CORRECTION_STRONG -> raw
+      else -> RuhiImeSettings.SOFT_KB_ERROR_CORRECTION_STANDARD
+    }
+
+  private fun normalizeSoftKbLandscapeSplitMode(raw: String?): String =
+    when (raw) {
+      RuhiImeSettings.SOFT_KB_LANDSCAPE_SPLIT_RIGHT,
+      RuhiImeSettings.SOFT_KB_LANDSCAPE_SPLIT_LEFT,
+      RuhiImeSettings.SOFT_KB_LANDSCAPE_SPLIT_FULL -> raw
+      else -> RuhiImeSettings.SOFT_KB_LANDSCAPE_SPLIT_RIGHT
+    }
+
+  private fun normalizeHardwareSendShortcut(raw: String?): String =
+    when (raw) {
+      RuhiImeSettings.HARDWARE_SEND_CTRL_ENTER,
+      RuhiImeSettings.HARDWARE_SEND_ALT_ENTER,
+      RuhiImeSettings.HARDWARE_SEND_SHIFT_ENTER,
+      RuhiImeSettings.HARDWARE_SEND_OFF -> raw
+      else -> RuhiImeSettings.HARDWARE_SEND_CTRL_ENTER
+    }
+
   private fun normalizeDeskMode(raw: String?): String =
     when (raw) {
       RuhiImeSettings.DESK_MODE_CURSOR_FOLLOW,
@@ -218,6 +268,11 @@ object RuhiPrefs {
       koreanLayout = normalizeKoreanLayout(s.koreanLayout),
       softKeyboardVisibilityMode = normalizeSoftKbVisibility(s.softKeyboardVisibilityMode),
       softKeyboardHeightScale = normalizeSoftKbHeightScale(s.softKeyboardHeightScale),
+      softKeyboardErrorCorrectionMode =
+        normalizeSoftKbErrorCorrectionMode(s.softKeyboardErrorCorrectionMode),
+      softKeyboardLandscapeSplitMode =
+        normalizeSoftKbLandscapeSplitMode(s.softKeyboardLandscapeSplitMode),
+      hardwareSendShortcut = normalizeHardwareSendShortcut(s.hardwareSendShortcut),
       deskDisplayMode = normalizeDeskMode(s.deskDisplayMode),
       deskFontSizeSp = s.deskFontSizeSp.coerceIn(15, 34),
       candidateFontSizeSp = s.candidateFontSizeSp.coerceIn(13, 30),
@@ -260,6 +315,31 @@ object RuhiPrefs {
             sp.getString(KEY_SOFT_KB_HEIGHT_SCALE, RuhiImeSettings.SOFT_KB_HEIGHT_NORMAL)
           ),
         softKeyboardHapticEnabled = sp.getBoolean(KEY_SOFT_KB_HAPTIC, true),
+        softKeyboardErrorCorrectionMode =
+          normalizeSoftKbErrorCorrectionMode(
+            sp.getString(
+              KEY_SOFT_KB_ERROR_CORRECTION,
+              RuhiImeSettings.SOFT_KB_ERROR_CORRECTION_STANDARD,
+            )
+          ),
+        softKeyboardForceRotateLandscape =
+          sp.getBoolean(KEY_SOFT_KB_FORCE_ROTATE_LANDSCAPE, true),
+        softKeyboardLandscapeSplitMode =
+          normalizeSoftKbLandscapeSplitMode(
+            sp.getString(
+              KEY_SOFT_KB_LANDSCAPE_SPLIT_MODE,
+              RuhiImeSettings.SOFT_KB_LANDSCAPE_SPLIT_RIGHT,
+            )
+          ),
+        softKeyboardAutoHeadcodeCandidates =
+          sp.getBoolean(KEY_SOFT_KB_AUTO_HEADCODE, true),
+        hardwareSendShortcut =
+          normalizeHardwareSendShortcut(
+            sp.getString(
+              KEY_HARDWARE_SEND_SHORTCUT,
+              RuhiImeSettings.HARDWARE_SEND_CTRL_ENTER,
+            )
+          ),
         clipboardHistoryEnabled = sp.getBoolean(KEY_CLIPBOARD_HISTORY_ENABLED, true),
         deskDisplayMode =
           normalizeDeskMode(
@@ -299,6 +379,11 @@ object RuhiPrefs {
       .putString(KEY_SOFT_KB_VISIBILITY, next.softKeyboardVisibilityMode)
       .putString(KEY_SOFT_KB_HEIGHT_SCALE, next.softKeyboardHeightScale)
       .putBoolean(KEY_SOFT_KB_HAPTIC, next.softKeyboardHapticEnabled)
+      .putString(KEY_SOFT_KB_ERROR_CORRECTION, next.softKeyboardErrorCorrectionMode)
+      .putBoolean(KEY_SOFT_KB_FORCE_ROTATE_LANDSCAPE, next.softKeyboardForceRotateLandscape)
+      .putString(KEY_SOFT_KB_LANDSCAPE_SPLIT_MODE, next.softKeyboardLandscapeSplitMode)
+      .putBoolean(KEY_SOFT_KB_AUTO_HEADCODE, next.softKeyboardAutoHeadcodeCandidates)
+      .putString(KEY_HARDWARE_SEND_SHORTCUT, next.hardwareSendShortcut)
       .putBoolean(KEY_CLIPBOARD_HISTORY_ENABLED, next.clipboardHistoryEnabled)
       .putString(KEY_DESK_DISPLAY_MODE, next.deskDisplayMode)
       .putInt(KEY_DESK_FONT_SIZE_SP, next.deskFontSizeSp)

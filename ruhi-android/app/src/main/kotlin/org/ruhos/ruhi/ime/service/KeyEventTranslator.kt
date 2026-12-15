@@ -26,6 +26,7 @@ data class TranslatorPrefs(
   val capsLockToggleMode: Boolean = true,
   val shiftSpaceAction: String = "passthrough",
   val altSpaceToggleMode: Boolean = true,
+  val hardwareSendShortcut: String = "ctrl_enter",
 )
 
 sealed class TranslatedKeyAction {
@@ -34,6 +35,14 @@ sealed class TranslatedKeyAction {
   data object ToggleMode : TranslatedKeyAction()
 
   data object ToggleFullwidth : TranslatedKeyAction()
+
+  data object SubmitEditorAction : TranslatedKeyAction()
+
+  data object CopyDesk : TranslatedKeyAction()
+
+  data object CutDesk : TranslatedKeyAction()
+
+  data object PasteDesk : TranslatedKeyAction()
 
   data class SendKeyStr(val key: String) : TranslatedKeyAction()
 }
@@ -153,6 +162,22 @@ object KeyEventTranslator {
       }
     }
 
+    if (
+      (input.keyCode == KeyEvent.KEYCODE_ENTER || input.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) &&
+        !input.isMetaPressed
+    ) {
+      val matchesSubmit =
+        when (prefs.hardwareSendShortcut) {
+          "ctrl_enter" -> input.isCtrlPressed && !input.isAltPressed && !input.isShiftPressed
+          "alt_enter" -> input.isAltPressed && !input.isCtrlPressed && !input.isShiftPressed
+          "shift_enter" -> input.isShiftPressed && !input.isCtrlPressed && !input.isAltPressed
+          else -> false
+        }
+      if (matchesSubmit) {
+        return TranslatedKeyAction.SubmitEditorAction
+      }
+    }
+
     if (input.isAltPressed) {
       return TranslatedKeyAction.PassThrough
     }
@@ -165,6 +190,36 @@ object KeyEventTranslator {
         KeyEvent.KEYCODE_ENTER,
         KeyEvent.KEYCODE_NUMPAD_ENTER -> TranslatedKeyAction.SendKeyStr("Ctrl+Enter")
         KeyEvent.KEYCODE_DEL -> TranslatedKeyAction.SendKeyStr("Ctrl+BackSpace")
+        KeyEvent.KEYCODE_FORWARD_DEL -> TranslatedKeyAction.SendKeyStr("Ctrl+Delete")
+        KeyEvent.KEYCODE_A ->
+          if (!input.isShiftPressed) TranslatedKeyAction.SendKeyStr("Ctrl+A")
+          else TranslatedKeyAction.PassThrough
+        KeyEvent.KEYCODE_Z ->
+          TranslatedKeyAction.SendKeyStr(if (input.isShiftPressed) "Ctrl+Shift+Z" else "Ctrl+Z")
+        KeyEvent.KEYCODE_Y ->
+          if (!input.isShiftPressed) TranslatedKeyAction.SendKeyStr("Ctrl+Y")
+          else TranslatedKeyAction.PassThrough
+        KeyEvent.KEYCODE_C ->
+          if (!input.isShiftPressed) TranslatedKeyAction.CopyDesk
+          else TranslatedKeyAction.PassThrough
+        KeyEvent.KEYCODE_X ->
+          if (!input.isShiftPressed) TranslatedKeyAction.CutDesk
+          else TranslatedKeyAction.PassThrough
+        KeyEvent.KEYCODE_V ->
+          if (!input.isShiftPressed) TranslatedKeyAction.PasteDesk
+          else TranslatedKeyAction.PassThrough
+        KeyEvent.KEYCODE_DPAD_LEFT ->
+          TranslatedKeyAction.SendKeyStr(
+            if (input.isShiftPressed) "Ctrl+Shift+Left" else "Ctrl+Left"
+          )
+        KeyEvent.KEYCODE_DPAD_RIGHT ->
+          TranslatedKeyAction.SendKeyStr(
+            if (input.isShiftPressed) "Ctrl+Shift+Right" else "Ctrl+Right"
+          )
+        KeyEvent.KEYCODE_MOVE_HOME ->
+          TranslatedKeyAction.SendKeyStr(if (input.isShiftPressed) "Shift+Home" else "Home")
+        KeyEvent.KEYCODE_MOVE_END ->
+          TranslatedKeyAction.SendKeyStr(if (input.isShiftPressed) "Shift+End" else "End")
         KeyEvent.KEYCODE_DPAD_UP ->
           TranslatedKeyAction.SendKeyStr(if (input.isShiftPressed) "Ctrl+Shift+Up" else "Ctrl+Up")
         KeyEvent.KEYCODE_DPAD_DOWN ->
@@ -253,8 +308,14 @@ object KeyEventTranslator {
           TranslatedKeyAction.PassThrough
         }
       KeyEvent.KEYCODE_DPAD_DOWN ->
-        return if (state.hasBuffer && !input.isShiftPressed) {
-          TranslatedKeyAction.SendKeyStr("Down")
+        return if (state.hasBuffer) {
+          TranslatedKeyAction.SendKeyStr(if (input.isShiftPressed) "Shift+Down" else "Down")
+        } else {
+          TranslatedKeyAction.PassThrough
+        }
+      KeyEvent.KEYCODE_INSERT ->
+        return if (state.hasBuffer) {
+          TranslatedKeyAction.SendKeyStr("Insert")
         } else {
           TranslatedKeyAction.PassThrough
         }

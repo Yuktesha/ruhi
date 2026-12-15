@@ -204,6 +204,137 @@ object SoftKeyboardMetricsCalculator {
     )
   }
 
+  fun computeForcedRotated(
+    rotatedWidthDp: Int,
+    rotatedAvailHeightDp: Int,
+    heightScale: String,
+    isFourAlphaRows: Boolean,
+  ): SoftKeyboardMetrics {
+    val numMainRows = if (isFourAlphaRows) 5 else 4
+    val boardSidePaddingDp = 2
+    val boardTopPaddingDp = 2
+    val boardBottomPaddingDp = 4
+    val rowVerticalGapDp = 3
+    val keyHorizontalGapWideDp = 2
+    val keyHorizontalGapNormalDp = 2
+    val showKeyPreviewPopup = false
+
+    val maxBudgetDp = (rotatedAvailHeightDp * 0.72f).toInt().coerceIn(210, 310)
+    val utilityRowHeightDp =
+      when (heightScale) {
+        "compact" -> 26
+        "tall" -> 32
+        else -> 28
+      }
+    val fixedChrome =
+      utilityRowHeightDp + numMainRows * rowVerticalGapDp + boardTopPaddingDp + boardBottomPaddingDp
+    val rawMain = (maxBudgetDp - fixedChrome) / numMainRows
+    val scaleOffset =
+      when (heightScale) {
+        "compact" -> -3
+        "tall" -> 4
+        else -> 0
+      }
+    var mainRowHeightDp = (rawMain + scaleOffset).coerceIn(30, if (isFourAlphaRows) 52 else 62)
+    if (fixedChrome + numMainRows * mainRowHeightDp > maxBudgetDp) {
+      mainRowHeightDp = ((maxBudgetDp - fixedChrome) / numMainRows).coerceAtLeast(30)
+    }
+
+    val totalEstimatedHeightDp =
+      boardTopPaddingDp +
+        utilityRowHeightDp +
+        numMainRows * rowVerticalGapDp +
+        numMainRows * mainRowHeightDp +
+        boardBottomPaddingDp
+
+    return SoftKeyboardMetrics(
+      isCompactLandscape = true,
+      utilityRowHeightDp = utilityRowHeightDp,
+      mainRowHeightDp = mainRowHeightDp,
+      rowVerticalGapDp = rowVerticalGapDp,
+      keyHorizontalGapWideDp = keyHorizontalGapWideDp,
+      keyHorizontalGapNormalDp = keyHorizontalGapNormalDp,
+      boardSidePaddingDp = boardSidePaddingDp,
+      boardTopPaddingDp = boardTopPaddingDp,
+      boardBottomPaddingDp = boardBottomPaddingDp,
+      daikienFontSp = 22f,
+      normalKeyFontSp = 19.5f,
+      largeKeyFontSp = 23f,
+      utilityFontSp = 12f,
+      showKeyPreviewPopup = showKeyPreviewPopup,
+      totalEstimatedHeightDp = totalEstimatedHeightDp,
+    )
+  }
+
+  fun computeLandscapeSplit(
+    panelWidthDp: Int,
+    availHeightDp: Int,
+    heightScale: String,
+    isFourAlphaRows: Boolean,
+  ): SoftKeyboardMetrics {
+    @Suppress("UNUSED_VARIABLE")
+    val unusedPanelW = panelWidthDp
+    val numMainRows = if (isFourAlphaRows) 5 else 4
+    val boardSidePaddingDp = 4
+    val boardTopPaddingDp = 4
+    val boardBottomPaddingDp = 4
+    val rowVerticalGapDp = 3
+    val keyHorizontalGapWideDp = 2
+    val keyHorizontalGapNormalDp = 3
+    val showKeyPreviewPopup = false
+
+    val safeAvailH = availHeightDp.coerceAtLeast(180)
+    val maxBudgetDp =
+      (safeAvailH * 0.90f)
+        .toInt()
+        .coerceAtMost(safeAvailH - 2)
+        .coerceAtLeast(160)
+    val utilityRowHeightDp =
+      when (heightScale) {
+        "compact" -> 24
+        "tall" -> 30
+        else -> 27
+      }
+    val fixedChrome =
+      utilityRowHeightDp + numMainRows * rowVerticalGapDp + boardTopPaddingDp + boardBottomPaddingDp
+    val rawMain = (maxBudgetDp - fixedChrome) / numMainRows
+    val scaleOffset =
+      when (heightScale) {
+        "compact" -> -3
+        "tall" -> 3
+        else -> 0
+      }
+    var mainRowHeightDp = (rawMain + scaleOffset).coerceIn(24, if (isFourAlphaRows) 50 else 58)
+    if (fixedChrome + numMainRows * mainRowHeightDp > maxBudgetDp) {
+      mainRowHeightDp = ((maxBudgetDp - fixedChrome) / numMainRows).coerceAtLeast(22)
+    }
+
+    val totalEstimatedHeightDp =
+      boardTopPaddingDp +
+        utilityRowHeightDp +
+        numMainRows * rowVerticalGapDp +
+        numMainRows * mainRowHeightDp +
+        boardBottomPaddingDp
+
+    return SoftKeyboardMetrics(
+      isCompactLandscape = true,
+      utilityRowHeightDp = utilityRowHeightDp,
+      mainRowHeightDp = mainRowHeightDp,
+      rowVerticalGapDp = rowVerticalGapDp,
+      keyHorizontalGapWideDp = keyHorizontalGapWideDp,
+      keyHorizontalGapNormalDp = keyHorizontalGapNormalDp,
+      boardSidePaddingDp = boardSidePaddingDp,
+      boardTopPaddingDp = boardTopPaddingDp,
+      boardBottomPaddingDp = boardBottomPaddingDp,
+      daikienFontSp = if (mainRowHeightDp >= 42) 19f else 17f,
+      normalKeyFontSp = if (mainRowHeightDp >= 42) 17f else 15.5f,
+      largeKeyFontSp = if (mainRowHeightDp >= 42) 21f else 19f,
+      utilityFontSp = 11f,
+      showKeyPreviewPopup = showKeyPreviewPopup,
+      totalEstimatedHeightDp = totalEstimatedHeightDp,
+    )
+  }
+
   fun resolveBottomInsetPx(
     visibleNavBottomPx: Int,
     stableNavBottomPx: Int,

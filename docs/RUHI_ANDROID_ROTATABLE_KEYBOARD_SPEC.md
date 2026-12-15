@@ -33,10 +33,11 @@
 - 一般第三方 `InputMethodService` 受限於 Android 視窗沙盒，**沒有權限修改前景 APP 視窗寬度或強迫前景 APP 縮排為「只佔左半邊」**；僅能在螢幕邊緣佔位並控制輸入法自身區域的顯示／點擊穿透。
 
 ### 非 Root 替代架構
-1. **右側停靠透明穿透半屏鍵盤（Right-Docked Pass-Through Split Mode）**：
+1. **左右分離半透明穿透版型（Left Desk + Right Keyboard Split Mode — 已實作，預設）**：
    - 覆寫 `onEvaluateFullscreenMode() = false`，停用橫屏預設全螢幕輸入框遮蔽。
-   - 將鍵盤與如喜輸入座佈局停靠在螢幕**右半邊**（寬約螢幕 **50%–55%**、高 **75%–100%**，按鍵放大好按且視野接近「左 APP、右鍵盤」）。
-   - 透過 `onComputeInsets()` 將**左半邊區域設定為透明且觸控事件完全穿透**（`touchableInsets = TOUCHABLE_INSETS_REGION`），讓使用者能直接閱讀與滑動左側前景 APP 內容。
+   - 鍵盤側停靠右半邊（或切換至左半邊，約螢幕 **52%** 寬度、採用獨立半透明按鍵與背景），並以 `OverlayViewportResolver` + `computeLandscapeSplit` 精準對齊實際容器高度，杜絕旋轉前後高度錯估裁切最底列。
+   - **如喜輸入座置於對側半邊（預設左側）**，同步套用透明度與 Linux 對齊游標位置演算法：優先於目標輸入游標下方貼齊並隨字數慢慢長出高度；下方空間不足即改在游標上方展開至螢幕上邊界，滿高時顯示持久垂直捲軸供回捲修改已組詞彙。
+   - 透過 `onComputeInsets()`（`TOUCHABLE_INSETS_REGION` + `Region.Op.UNION`）僅將鍵盤區塊與輸入座本體設為可觸控，其餘透明空白區完全穿透至前景 APP。
 2. **橫屏雙手分離鍵盤（Split Keyboard，選用版型）**：
    - 鍵盤靠下但左右兩側各拆分一半按鍵區塊供雙手大拇指操作，中間留透明區域減少遮擋並兼顧較寬按鍵面積。
 
@@ -53,7 +54,7 @@
 
 ## 5. 開發順序與驗收指標
 
-1. **Phase 1（就地旋轉原型）**：實作 `OrientationEventListener` + 輸入法內部 `90° / -90°` 旋轉容器（含輸入座與候選列），並驗證所有按鍵、空白、Enter、拖曳手勢正常。
-2. **Phase 2（橫屏右側穿透半屏鍵盤）**：實作 `onEvaluateFullscreenMode() = false` + `onComputeInsets()` 左半區點擊穿透佈局。
-3. **Phase 3（直向空間熱區容錯）**：加入觸控座標加權鄰鍵候選救援與語言模型動態熱區調整。
+1. **Phase 1（就地旋轉原型 — 已實作）**：於 [`RuhiInputMethodService.kt`](../ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/service/RuhiInputMethodService.kt) 與 [`ForcedRotationHelper.kt`](../ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/ui/ForcedRotationHelper.kt) 實作 `OrientationEventListener`（含遲滯角帶與 220ms 去抖）＋ 直式底部鍵盤區就地 `90° / -90°` 旋轉容器（含 `InputDeskView` 與候選列），並於系統或 APP 自身轉為橫向時即時歸零。
+2. **Phase 2（橫屏左右分離半透明穿透版型 — 已實作）**：於 [`LandscapeSplitGeometry`](../ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/ui/ForcedRotationHelper.kt)、[`LandscapeSplitDeskPositioner`](../ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/ui/DeskPositionCalculator.kt)、[`SoftKeyboardMetricsCalculator.computeLandscapeSplit`](../ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/ui/SoftKeyboardLayouts.kt) 與 [`RuhiInputMethodService.kt`](../ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/service/RuhiInputMethodService.kt) 實作「左輸入座＋右鍵盤（預設）／左鍵盤＋右輸入座／傳統全寬」、半透明懸浮輸入座（依游標位置下長或上靠邊界捲動）、`OverlayViewportResolver` 防最底列超出螢幕，以及 `Region.Op.UNION` 雙島穿透觸控。
+3. **Phase 3（觸控誤觸容錯模式 — 已實作）**：於 [`TouchErrorCorrector.kt`](../ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/ui/TouchErrorCorrector.kt) 與 [`SoftKeyboardView.kt`](../ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/ui/SoftKeyboardView.kt) 實作二維動態熱區與相鄰鍵糾偏（大千／許氏／倚天／拼音／英文）、雙拇指多點滾鍵、離手微偏抑制、Enter／Backspace 邊緣防誤觸、Enter 送字冷卻防誤送與 Backspace 清空組字區兩段防暴衝。
 4. **驗收指標**：以真實長句混打情境實測，對比 Gboard 的每分鐘正確字數（CPM）與誤觸退格率。

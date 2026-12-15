@@ -3,12 +3,17 @@ package org.ruhos.ruhi.ime.service
 import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.Region
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.hardware.SensorManager
 import android.inputmethodservice.InputMethodService
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -18,11 +23,13 @@ import android.view.Gravity
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.OrientationEventListener
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.CursorAnchorInfo
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -44,12 +51,71 @@ import org.ruhos.ruhi.ime.ui.ComputedDeskPos
 import org.ruhos.ruhi.ime.ui.CursorAnchor
 import org.ruhos.ruhi.ime.ui.DeskLayoutSpec
 import org.ruhos.ruhi.ime.ui.DeskPositionCalculator
+import org.ruhos.ruhi.ime.ui.EditSelectionMath
+import org.ruhos.ruhi.ime.ui.EditorFieldKey
+import org.ruhos.ruhi.ime.ui.EnterCommitGuard
+import org.ruhos.ruhi.ime.ui.ErrorCorrectionLevel
+import org.ruhos.ruhi.ime.ui.ForcedOrientationTracker
+import org.ruhos.ruhi.ime.ui.ForcedRotationGeometry
+import org.ruhos.ruhi.ime.ui.ForcedRotationLayout
 import org.ruhos.ruhi.ime.ui.InputDeskView
+import org.ruhos.ruhi.ime.ui.LandscapeSplitDeskPositioner
+import org.ruhos.ruhi.ime.ui.LandscapeSplitGeometry
+import org.ruhos.ruhi.ime.ui.LandscapeSplitLayout
+import org.ruhos.ruhi.ime.ui.OverlayViewportResolver
+import org.ruhos.ruhi.ime.ui.ResolvedOverlayViewport
+import org.ruhos.ruhi.ime.ui.RotationBufferPreserver
 import org.ruhos.ruhi.ime.ui.SoftKeyActionKind
+import org.ruhos.ruhi.ime.ui.SoftKeyboardMetricsCalculator
 import org.ruhos.ruhi.ime.ui.SoftKeyboardView
 import org.ruhos.ruhi.ime.ui.SoftPanelMode
+import org.ruhos.ruhi.ime.ui.TouchErrorCorrector
 
 class RuhiInputMethodService : InputMethodService() {
+  private class RotatableDockSlot(context: Context) : FrameLayout(context) {
+    private var forcedTarget: View? = null
+    private var forcedDockWidthPx: Int = 0
+    private var forcedDockMaxHeightPx: Int = 0
+
+    init {
+      clipChildren = false
+      clipToPadding = false
+    }
+
+    fun setForcedDockMeasure(target: View, dockWidthPx: Int, maxDockHeightPx: Int) {
+      forcedTarget = target
+      forcedDockWidthPx = dockWidthPx.coerceAtLeast(1)
+      forcedDockMaxHeightPx = maxDockHeightPx.coerceAtLeast(1)
+    }
+
+    fun clearForcedDockMeasure() {
+      forcedTarget = null
+      forcedDockWidthPx = 0
+      forcedDockMaxHeightPx = 0
+    }
+
+    override fun measureChildWithMargins(
+      child: View,
+      parentWidthMeasureSpec: Int,
+      widthUsed: Int,
+      parentHeightMeasureSpec: Int,
+      heightUsed: Int,
+    ) {
+      if (child === forcedTarget && forcedDockWidthPx > 0 && forcedDockMaxHeightPx > 0) {
+        val childWSpec = MeasureSpec.makeMeasureSpec(forcedDockWidthPx, MeasureSpec.EXACTLY)
+        val childHSpec = MeasureSpec.makeMeasureSpec(forcedDockMaxHeightPx, MeasureSpec.AT_MOST)
+        child.measure(childWSpec, childHSpec)
+      } else {
+        super.measureChildWithMargins(
+          child,
+          parentWidthMeasureSpec,
+          widthUsed,
+          parentHeightMeasureSpec,
+          heightUsed,
+        )
+      }
+    }
+  }
   private val mainHandler = Handler(Looper.getMainLooper())
   private val engineExecutor =
     Executors.newSingleThreadExecutor { runnable ->
@@ -80,6 +146,7 @@ class RuhiInputMethodService : InputMethodService() {
   private val consumedKeyCodes: MutableSet<Int> = Collections.synchronizedSet(HashSet())
 
   private var overlayRoot: FrameLayout? = null
+  private var rotatableSlot: RotatableDockSlot? = null
   private var dockedContainer: LinearLayout? = null
   private var softKeyboardView: SoftKeyboardView? = null
   private var deskView: InputDeskView? = null
@@ -87,6 +154,15 @@ class RuhiInputMethodService : InputMethodService() {
   private var lastHasHardKeyboard: Boolean = false
   private var autoOpenedNumpad: Boolean = false
   private var pendingComputeInsetsPost: Boolean = false
+
+  private val orientationTracker = ForcedOrientationTracker()
+  private var orientationListener: OrientationEventListener? = null
+  private var orientationListenerEnabled: Boolean = false
+  private var activeForcedRotationDeg: Int = 0
+  private val enterCommitGuard = EnterCommitGuard()
+  private val rotationBufferPreserver = RotationBufferPreserver()
+  private var lastStartInputPreservedBuffer: Boolean = false
+  private val orientationDebounceRunnable = Runnable { pollOrientationDebounce() }
 
   private lateinit var clipboardStore: ClipboardHistoryStore
   private lateinit var emojiStore: EmojiHistoryStore
@@ -98,6 +174,10 @@ class RuhiInputMethodService : InputMethodService() {
   private var lastComputedDeskPos: ComputedDeskPos? = null
   private var manualDragInSession: Boolean = false
   private val lastTouchableRect = Rect()
+  private val lastLandscapeSplitTouchableRect = Rect()
+  private val lastSplitDeskTouchableRect = Rect()
+  private var imeContainerListenerAttached: Boolean = false
+  private var appSelectionAnchor: Int = -1
 
   private var dragStartRawX = 0f
   private var dragStartRawY = 0f
@@ -121,6 +201,7 @@ class RuhiInputMethodService : InputMethodService() {
     lastHasHardKeyboard = hasHard
     softKeyboardVisible = nextSoftVisible
     latestKeyboardMode = initMode
+    rotationBufferPreserver.syncInitialOrientation(resources.configuration.orientation)
 
     clipboardStore = ClipboardHistoryStore(applicationContext)
     emojiStore = EmojiHistoryStore(applicationContext)
@@ -136,6 +217,7 @@ class RuhiInputMethodService : InputMethodService() {
             settings.toEngineConfigJson(
               initialModeOverride = initMode,
               chineseModeOverride = targetCn,
+              autoLiveHeadcodeOverride = nextSoftVisible && settings.softKeyboardAutoHeadcodeCandidates,
             ),
           )
         if (handle != 0L) {
@@ -160,6 +242,22 @@ class RuhiInputMethodService : InputMethodService() {
         setBackgroundColor(Color.TRANSPARENT)
         clipChildren = false
         clipToPadding = false
+        addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or_, ob ->
+          if ((r - l) != (or_ - ol) || (b - t) != (ob - ot)) {
+            if (isFloatingMode()) {
+              repositionFloatingDesk()
+            } else if (isLandscapeSplitMode()) {
+              repositionLandscapeSplitDesk()
+              updateLandscapeSplitTouchableRect(dockedContainer?.height ?: 0)
+              requestComputeInsets()
+            }
+          }
+        }
+      }
+
+    val slot =
+      RotatableDockSlot(this).apply {
+        setBackgroundColor(Color.TRANSPARENT)
       }
 
     val dock =
@@ -167,7 +265,22 @@ class RuhiInputMethodService : InputMethodService() {
         orientation = LinearLayout.VERTICAL
         setBackgroundColor(Color.TRANSPARENT)
         addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
-          if (!isFloatingMode() && (bottom - top) != (oldBottom - oldTop)) {
+          val newH = (bottom - top).coerceAtLeast(0)
+          val oldH = (oldBottom - oldTop).coerceAtLeast(0)
+          if (isForcedRotatedMode()) {
+            if (newH != oldH) {
+              updateForcedRotationDockPlacement(newH)
+            }
+            return@addOnLayoutChangeListener
+          }
+          if (isLandscapeSplitMode()) {
+            if (newH != oldH) {
+              updateLandscapeSplitTouchableRect(newH)
+              requestComputeInsets()
+            }
+            return@addOnLayoutChangeListener
+          }
+          if (!isFloatingMode() && newH != oldH) {
             requestComputeInsets()
           }
         }
@@ -231,17 +344,26 @@ class RuhiInputMethodService : InputMethodService() {
 
     card.setOnDragTouchListener { _, event -> handleDragTouch(event) }
     card.addOnLayoutChangeListener { view, l, t, r, b, ol, ot, or_, ob ->
-      if (!isFloatingMode()) return@addOnLayoutChangeListener
       val sizeChanged = (r - l) != (or_ - ol) || (b - t) != (ob - ot)
-      if (sizeChanged) {
-        repositionFloatingDesk()
+      if (isFloatingMode()) {
+        if (sizeChanged) {
+          repositionFloatingDesk()
+        }
+        syncTouchableRegionIfNeeded(view)
+      } else if (isLandscapeSplitMode()) {
+        if (sizeChanged) {
+          repositionLandscapeSplitDesk()
+        } else {
+          syncSplitTouchableRegionIfNeeded()
+        }
       }
-      syncTouchableRegionIfNeeded(view)
     }
 
     ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
       if (isFloatingMode()) {
         repositionFloatingDesk()
+      } else if (isForcedRotatedMode() || isLandscapeSplitMode()) {
+        applyDisplayModeLayout(currentSettings)
       }
       insets
     }
@@ -253,8 +375,16 @@ class RuhiInputMethodService : InputMethodService() {
         ViewGroup.LayoutParams.WRAP_CONTENT,
       ),
     )
-    root.addView(
+    slot.addView(
       dock,
+      FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+        Gravity.BOTTOM,
+      ),
+    )
+    root.addView(
+      slot,
       FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -263,6 +393,7 @@ class RuhiInputMethodService : InputMethodService() {
     )
 
     overlayRoot = root
+    rotatableSlot = slot
     dockedContainer = dock
     softKeyboardView = softKb
     deskView = card
@@ -276,6 +407,13 @@ class RuhiInputMethodService : InputMethodService() {
     return true
   }
 
+  override fun onShowInputRequested(flags: Int, configChange: Boolean): Boolean {
+    if (!isPasswordField && (hasConnectedHardKeyboard() || softKeyboardVisible)) {
+      return true
+    }
+    return super.onShowInputRequested(flags, configChange)
+  }
+
   override fun onEvaluateFullscreenMode(): Boolean {
     // 永不進入全螢幕編輯模式，維持 90° Flex Mode 與一般視窗正常輸入體驗
     return false
@@ -283,7 +421,17 @@ class RuhiInputMethodService : InputMethodService() {
 
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
-    syncLayoutModeAndEngine(forceSyncEngine = true)
+    rotationBufferPreserver.onOrientationConfigChanged(
+      newConfig.orientation,
+      SystemClock.uptimeMillis(),
+    )
+    if (newConfig.orientation != Configuration.ORIENTATION_PORTRAIT) {
+      orientationTracker.reset()
+      activeForcedRotationDeg = 0
+      mainHandler.removeCallbacks(orientationDebounceRunnable)
+    }
+    syncLayoutModeAndEngine(forceSyncEngine = false)
+    syncOrientationListenerState()
   }
 
   override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
@@ -291,17 +439,42 @@ class RuhiInputMethodService : InputMethodService() {
     consumedKeyCodes.clear()
     isPasswordField =
       attribute != null && KeyEventTranslator.isPasswordOrRestrictedInputType(attribute.inputType)
+    val nextField =
+      EditorFieldKey(
+        packageName = attribute?.packageName.orEmpty(),
+        fieldId = attribute?.fieldId ?: 0,
+        isNullOrEmpty = attribute == null || attribute.inputType == InputType.TYPE_NULL,
+      )
+    val preserveBuffer =
+      rotationBufferPreserver.onStartInputDecision(
+        nowMs = SystemClock.uptimeMillis(),
+        currentOrientation = resources.configuration.orientation,
+        restarting = restarting,
+        nextField = nextField,
+        isPasswordOrRestricted = isPasswordField,
+      )
+    lastStartInputPreservedBuffer = preserveBuffer
+
     if (!restarting) {
       manualDragInSession = false
       latestCursorAnchor = null
       lastComputedDeskPos = null
+      appSelectionAnchor = -1
     }
 
-    if (engineReady && engineHandle != 0L && latestHasBuffer && !restarting) {
+    if (engineReady && engineHandle != 0L && latestHasBuffer && !preserveBuffer) {
       runEngineSync { RuhiNativeBridge.nativeReset(it) }
     }
     requestCursorTracking()
-    mainHandler.post { syncLayoutModeAndEngine(forceSyncEngine = false) }
+    mainHandler.post {
+      syncLayoutModeAndEngine(forceSyncEngine = false)
+      if (preserveBuffer && latestHasBuffer) {
+        refreshDeskView()
+      }
+      if (!isPasswordField && hasConnectedHardKeyboard() && !isInputViewShown) {
+        requestShowSelf(0)
+      }
+    }
   }
 
   override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
@@ -315,17 +488,24 @@ class RuhiInputMethodService : InputMethodService() {
     if (wantsNumpad) {
       autoOpenedNumpad = true
       softKeyboardView?.setPanelMode(SoftPanelMode.NUMPAD)
-    } else if (autoOpenedNumpad || !restarting) {
+    } else if (autoOpenedNumpad || (!restarting && !lastStartInputPreservedBuffer)) {
       autoOpenedNumpad = false
       softKeyboardView?.setPanelMode(SoftPanelMode.ALPHA)
     }
     requestCursorTracking()
+    syncOrientationListenerState()
     syncWindowInsetsAndRelayout()
   }
 
   override fun onWindowShown() {
     super.onWindowShown()
+    syncOrientationListenerState()
     syncWindowInsetsAndRelayout()
+  }
+
+  override fun onWindowHidden() {
+    super.onWindowHidden()
+    stopOrientationListener()
   }
 
   override fun onUpdateCursorAnchorInfo(cursorAnchorInfo: CursorAnchorInfo?) {
@@ -337,8 +517,12 @@ class RuhiInputMethodService : InputMethodService() {
     val bottom = cursorAnchorInfo.insertionMarkerBottom
     if (h.isNaN() || top.isNaN() || bottom.isNaN()) {
       latestCursorAnchor = null
-      if (!manualDragInSession && isFloatingMode()) {
-        repositionFloatingDesk()
+      if (!manualDragInSession) {
+        if (isFloatingMode()) {
+          repositionFloatingDesk()
+        } else if (isLandscapeSplitMode()) {
+          repositionLandscapeSplitDesk()
+        }
       }
       return
     }
@@ -356,8 +540,12 @@ class RuhiInputMethodService : InputMethodService() {
         top = localTop,
         bottom = localBottom,
       )
-    if (!manualDragInSession && isFloatingMode()) {
-      repositionFloatingDesk()
+    if (!manualDragInSession) {
+      if (isFloatingMode()) {
+        repositionFloatingDesk()
+      } else if (isLandscapeSplitMode()) {
+        repositionLandscapeSplitDesk()
+      }
     }
   }
 
@@ -366,7 +554,7 @@ class RuhiInputMethodService : InputMethodService() {
     val root = overlayRoot ?: return
     val card = deskView ?: return
     if (isFloatingMode()) {
-      val overlayH = if (root.height > 0) root.height else resources.displayMetrics.heightPixels
+      val overlayH = resolveOverlayViewport(root).heightPx
       outInsets.contentTopInsets = overlayH
       outInsets.visibleTopInsets = overlayH
       outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
@@ -381,8 +569,33 @@ class RuhiInputMethodService : InputMethodService() {
         outInsets.touchableRegion.setEmpty()
         lastTouchableRect.setEmpty()
       }
+    } else if (isLandscapeSplitMode()) {
+      val vp = resolveOverlayViewport(root)
+      outInsets.contentTopInsets = vp.heightPx
+      outInsets.visibleTopInsets = vp.heightPx
+      outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
+      outInsets.touchableRegion.setEmpty()
+      val slot = rotatableSlot
+      if (slot != null && slot.visibility == View.VISIBLE && slot.width > 0 && slot.height > 0) {
+        outInsets.touchableRegion.op(slot.left, slot.top, slot.right, slot.bottom, Region.Op.UNION)
+      } else if (!lastLandscapeSplitTouchableRect.isEmpty) {
+        outInsets.touchableRegion.op(lastLandscapeSplitTouchableRect, Region.Op.UNION)
+      }
+      if (card.visibility == View.VISIBLE && card.width > 0 && card.height > 0) {
+        val cl = (card.left + card.translationX.roundToInt()).coerceAtLeast(0)
+        val ct = (card.top + card.translationY.roundToInt()).coerceAtLeast(0)
+        val cr = (cl + card.width).coerceAtLeast(cl)
+        val cb = (ct + card.height).coerceAtLeast(ct)
+        outInsets.touchableRegion.op(cl, ct, cr, cb, Region.Op.UNION)
+        lastSplitDeskTouchableRect.set(cl, ct, cr, cb)
+      } else {
+        lastSplitDeskTouchableRect.setEmpty()
+      }
     } else {
-      val dock = dockedContainer?.takeIf { it.visibility == View.VISIBLE } ?: card
+      val dock =
+        rotatableSlot?.takeIf { it.visibility == View.VISIBLE }
+          ?: dockedContainer?.takeIf { it.visibility == View.VISIBLE }
+          ?: card
       val topOfDock =
         if (dock.isAttachedToWindow && dock.height > 0) {
           val loc = IntArray(2)
@@ -402,7 +615,15 @@ class RuhiInputMethodService : InputMethodService() {
   override fun onFinishInput() {
     super.onFinishInput()
     consumedKeyCodes.clear()
-    if (engineReady && engineHandle != 0L && latestHasBuffer) {
+    val isPhysicallyRotating =
+      activeForcedRotationDeg != 0 || orientationTracker.pendingTargetDeg != null
+    val preserve =
+      rotationBufferPreserver.shouldPreserveOnFinishInput(
+        nowMs = SystemClock.uptimeMillis(),
+        currentOrientation = resources.configuration.orientation,
+        isPhysicallyRotating = isPhysicallyRotating,
+      )
+    if (!preserve && engineReady && engineHandle != 0L && latestHasBuffer) {
       val snap = runEngineSync { RuhiNativeBridge.nativeCommitAll(it) }
       if (snap != null && snap.committedChunk.isNotEmpty()) {
         currentInputConnection?.commitText(snap.committedChunk, 1)
@@ -458,6 +679,7 @@ class RuhiInputMethodService : InputMethodService() {
         capsLockToggleMode = latestCfg.capsLockToggleMode,
         shiftSpaceAction = latestCfg.shiftSpaceAction,
         altSpaceToggleMode = latestCfg.altSpaceToggleMode,
+        hardwareSendShortcut = latestCfg.hardwareSendShortcut,
       )
 
     val action = KeyEventTranslator.translate(keyInput, state, prefs)
@@ -477,6 +699,25 @@ class RuhiInputMethodService : InputMethodService() {
         }
         is TranslatedKeyAction.ToggleFullwidth ->
           runEngineSync { RuhiNativeBridge.nativeToggleFullwidth(it) }
+        is TranslatedKeyAction.SubmitEditorAction -> {
+          val s =
+            if (latestHasBuffer) runEngineSync { RuhiNativeBridge.nativeCommitAll(it) } else null
+          if (s != null) {
+            applySnapshotToUi(s)
+          }
+          performSubmitEditorAction()
+          null
+        }
+        is TranslatedKeyAction.CopyDesk -> {
+          copyDeskSelectionOrFull()
+          null
+        }
+        is TranslatedKeyAction.CutDesk ->
+          runEngineSync { cutDeskSelectionOrFull(it) }
+        is TranslatedKeyAction.PasteDesk -> {
+          pasteClipboardIntoDesk()
+          null
+        }
         is TranslatedKeyAction.SendKeyStr ->
           runEngineSync { RuhiNativeBridge.nativeProcessKeyStr(it, action.key) }
         TranslatedKeyAction.PassThrough -> null
@@ -484,6 +725,13 @@ class RuhiInputMethodService : InputMethodService() {
 
     if (snap != null) {
       applySnapshotToUi(snap)
+    }
+    if (!isPasswordField && !isInputViewShown) {
+      mainHandler.post {
+        if (!isInputViewShown) {
+          requestShowSelf(0)
+        }
+      }
     }
     return true
   }
@@ -497,6 +745,8 @@ class RuhiInputMethodService : InputMethodService() {
 
   override fun onDestroy() {
     super.onDestroy()
+    stopOrientationListener()
+    orientationListener = null
     clipboardManager?.removePrimaryClipChangedListener(primaryClipListener)
     val handle = engineHandle
     engineHandle = 0L
@@ -529,6 +779,8 @@ class RuhiInputMethodService : InputMethodService() {
         latestCfg.toEngineConfigJson(
           initialModeOverride = initOverride,
           chineseModeOverride = targetCn,
+          autoLiveHeadcodeOverride =
+            nextSoftVisible && latestCfg.softKeyboardAutoHeadcodeCandidates,
         )
       engineExecutor.execute {
         val h = engineHandle
@@ -551,6 +803,7 @@ class RuhiInputMethodService : InputMethodService() {
 
     applyDisplayModeLayout(latestCfg)
     configureImeWindowForMode()
+    syncOrientationListenerState()
     refreshDeskView()
     repositionFloatingDesk()
   }
@@ -588,17 +841,175 @@ class RuhiInputMethodService : InputMethodService() {
     }
   }
 
+  private fun performSubmitEditorAction() {
+    val ic = currentInputConnection ?: return
+    val info = currentInputEditorInfo
+    val actionId = (info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
+    if (
+      actionId != EditorInfo.IME_ACTION_NONE &&
+        actionId != EditorInfo.IME_ACTION_UNSPECIFIED &&
+        ic.performEditorAction(actionId)
+    ) {
+      return
+    }
+    if (sendDefaultEditorAction(true)) {
+      return
+    }
+    if (ic.performEditorAction(EditorInfo.IME_ACTION_SEND)) {
+      return
+    }
+    sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+  }
+
+  private fun selectedDeskSlice(snap: EngineSnapshot?): String {
+    val composed = snap?.composed.orEmpty()
+    if (composed.isEmpty()) return ""
+    val sCp = snap?.selectionStart ?: -1
+    val eCp = snap?.selectionEnd ?: -1
+    if (sCp >= 0 && eCp > sCp) {
+      val totalCp = composed.codePointCount(0, composed.length)
+      val sChar = composed.offsetByCodePoints(0, sCp.coerceIn(0, totalCp))
+      val eChar = composed.offsetByCodePoints(0, eCp.coerceIn(0, totalCp))
+      if (eChar > sChar) {
+        return composed.substring(sChar, eChar)
+      }
+    }
+    return composed
+  }
+
+  private fun copyDeskSelectionOrFull() {
+    val text = selectedDeskSlice(latestSnapshot)
+    if (text.isNotEmpty()) {
+      mainHandler.post {
+        clipboardManager?.setPrimaryClip(ClipData.newPlainText("RuhI", text))
+      }
+    }
+  }
+
+  private fun cutDeskSelectionOrFull(handle: Long): String? {
+    val snapBefore = latestSnapshot
+    val text = selectedDeskSlice(snapBefore)
+    if (text.isNotEmpty()) {
+      mainHandler.post {
+        clipboardManager?.setPrimaryClip(ClipData.newPlainText("RuhI", text))
+      }
+    }
+    val hasSel =
+      snapBefore != null && snapBefore.selectionStart >= 0 && snapBefore.selectionEnd > snapBefore.selectionStart
+    return if (hasSel) {
+      RuhiNativeBridge.nativeProcessKeyStr(handle, "BackSpace")
+    } else {
+      RuhiNativeBridge.nativeReset(handle)
+    }
+  }
+
+  private fun pasteClipboardIntoDesk() {
+    mainHandler.post {
+      val clipText =
+        clipboardManager
+          ?.primaryClip
+          ?.takeIf { it.itemCount > 0 }
+          ?.getItemAt(0)
+          ?.coerceToText(this@RuhiInputMethodService)
+          ?.toString()
+          .orEmpty()
+      if (clipText.isNotEmpty()) {
+        handleClipboardPaste(clipText)
+      }
+    }
+  }
+
   private fun sendNavKey(keyCode: Int, withShift: Boolean, withCtrl: Boolean = false) {
     val ic = currentInputConnection ?: return
-    var meta = 0
-    if (withShift) meta = meta or KeyEvent.META_SHIFT_ON
-    if (withCtrl) meta = meta or KeyEvent.META_CTRL_ON
+    if (!withShift) {
+      appSelectionAnchor = -1
+      val meta = if (withCtrl) KeyEvent.META_CTRL_ON else 0
+      val now = SystemClock.uptimeMillis()
+      ic.sendKeyEvent(
+        KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0)
+      )
+      ic.sendKeyEvent(
+        KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0)
+      )
+      return
+    }
+
+    val mappedAction =
+      when (keyCode) {
+        KeyEvent.KEYCODE_DPAD_LEFT -> SoftKeyActionKind.LEFT
+        KeyEvent.KEYCODE_DPAD_RIGHT -> SoftKeyActionKind.RIGHT
+        KeyEvent.KEYCODE_MOVE_HOME -> SoftKeyActionKind.HOME
+        KeyEvent.KEYCODE_MOVE_END -> SoftKeyActionKind.END
+        else -> null
+      }
+    if (mappedAction != null && !withCtrl) {
+      val et = ic.getExtractedText(ExtractedTextRequest(), 0)
+      val text = et?.text
+      if (text != null && et.selectionStart >= 0) {
+        val (newAnchor, newStart, newEnd) =
+          EditSelectionMath.computeNextSelection(
+            text = text,
+            selStart = et.selectionStart,
+            selEnd = et.selectionEnd,
+            anchor = appSelectionAnchor,
+            action = mappedAction,
+          )
+        appSelectionAnchor = newAnchor
+        ic.setSelection(newStart, newEnd)
+        return
+      }
+    }
+
     val now = SystemClock.uptimeMillis()
+    val shiftMeta = KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+    val combinedMeta = shiftMeta or (if (withCtrl) KeyEvent.META_CTRL_ON else 0)
     ic.sendKeyEvent(
-      KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0)
+      KeyEvent(
+        now,
+        now,
+        KeyEvent.ACTION_DOWN,
+        KeyEvent.KEYCODE_SHIFT_LEFT,
+        0,
+        shiftMeta,
+        KeyCharacterMap.VIRTUAL_KEYBOARD,
+        0,
+      )
     )
     ic.sendKeyEvent(
-      KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0)
+      KeyEvent(
+        now,
+        now,
+        KeyEvent.ACTION_DOWN,
+        keyCode,
+        0,
+        combinedMeta,
+        KeyCharacterMap.VIRTUAL_KEYBOARD,
+        0,
+      )
+    )
+    ic.sendKeyEvent(
+      KeyEvent(
+        now,
+        now,
+        KeyEvent.ACTION_UP,
+        keyCode,
+        0,
+        combinedMeta,
+        KeyCharacterMap.VIRTUAL_KEYBOARD,
+        0,
+      )
+    )
+    ic.sendKeyEvent(
+      KeyEvent(
+        now,
+        now,
+        KeyEvent.ACTION_UP,
+        KeyEvent.KEYCODE_SHIFT_LEFT,
+        0,
+        0,
+        KeyCharacterMap.VIRTUAL_KEYBOARD,
+        0,
+      )
     )
   }
 
@@ -697,10 +1108,17 @@ class RuhiInputMethodService : InputMethodService() {
         )
       SoftKeyActionKind.ENTER ->
         dispatchEngineWithBufferFallback(
-          whenBuffered = { RuhiNativeBridge.nativeProcessKeyStr(it, "Enter") },
+          whenBuffered = {
+            enterCommitGuard.onEnterCommittedBuffer(SystemClock.uptimeMillis())
+            RuhiNativeBridge.nativeProcessKeyStr(it, "Enter")
+          },
           whenEmpty = {
-            if (!sendDefaultEditorAction(true)) {
-              sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+            val level =
+              ErrorCorrectionLevel.fromPref(currentSettings.softKeyboardErrorCorrectionMode)
+            if (!enterCommitGuard.shouldSuppressEmptyEnter(SystemClock.uptimeMillis(), level)) {
+              if (!sendDefaultEditorAction(true)) {
+                sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+              }
             }
           },
         )
@@ -761,9 +1179,16 @@ class RuhiInputMethodService : InputMethodService() {
         )
       SoftKeyActionKind.SELECT_ALL -> {
         engineExecutor.execute {
-          if (!workerHasBuffer) {
+          val h = engineHandle
+          if (!workerHasBuffer || h == 0L) {
             mainHandler.post {
               currentInputConnection?.performContextMenuAction(android.R.id.selectAll)
+            }
+          } else {
+            val snap = EngineSnapshot.fromJson(RuhiNativeBridge.nativeProcessKeyStr(h, "Ctrl+A"))
+            if (snap != null) {
+              updateMirrors(snap)
+              mainHandler.post { applySnapshotToUi(snap) }
             }
           }
         }
@@ -774,12 +1199,7 @@ class RuhiInputMethodService : InputMethodService() {
           if (!workerHasBuffer || h == 0L) {
             mainHandler.post { currentInputConnection?.performContextMenuAction(android.R.id.copy) }
           } else {
-            val text = latestSnapshot?.composed.orEmpty()
-            if (text.isNotEmpty()) {
-              mainHandler.post {
-                clipboardManager?.setPrimaryClip(ClipData.newPlainText("RuhI", text))
-              }
-            }
+            copyDeskSelectionOrFull()
           }
         }
       }
@@ -789,13 +1209,7 @@ class RuhiInputMethodService : InputMethodService() {
           if (!workerHasBuffer || h == 0L) {
             mainHandler.post { currentInputConnection?.performContextMenuAction(android.R.id.cut) }
           } else {
-            val text = latestSnapshot?.composed.orEmpty()
-            if (text.isNotEmpty()) {
-              mainHandler.post {
-                clipboardManager?.setPrimaryClip(ClipData.newPlainText("RuhI", text))
-              }
-            }
-            val snap = EngineSnapshot.fromJson(RuhiNativeBridge.nativeReset(h))
+            val snap = EngineSnapshot.fromJson(cutDeskSelectionOrFull(h))
             if (snap != null) {
               updateMirrors(snap)
               mainHandler.post { applySnapshotToUi(snap) }
@@ -811,19 +1225,7 @@ class RuhiInputMethodService : InputMethodService() {
               currentInputConnection?.performContextMenuAction(android.R.id.paste)
             }
           } else {
-            mainHandler.post {
-              val clipText =
-                clipboardManager
-                  ?.primaryClip
-                  ?.takeIf { it.itemCount > 0 }
-                  ?.getItemAt(0)
-                  ?.coerceToText(this@RuhiInputMethodService)
-                  ?.toString()
-                  .orEmpty()
-              if (clipText.isNotEmpty()) {
-                handleClipboardPaste(clipText)
-              }
-            }
+            pasteClipboardIntoDesk()
           }
         }
       }
@@ -832,13 +1234,20 @@ class RuhiInputMethodService : InputMethodService() {
           whenBuffered = { RuhiNativeBridge.nativeProcessKeyStr(it, "Tab") },
           whenEmpty = { sendDownUpKeyEvents(KeyEvent.KEYCODE_TAB) },
         )
+      SoftKeyActionKind.TOGGLE_SELECT -> {
+        appSelectionAnchor =
+          if (payload == "on" && !latestHasBuffer) {
+            currentInputConnection?.getExtractedText(ExtractedTextRequest(), 0)?.selectionStart ?: -1
+          } else {
+            -1
+          }
+      }
       SoftKeyActionKind.SWITCH_TO_SYMBOLS,
       SoftKeyActionKind.SWITCH_TO_ALPHA,
       SoftKeyActionKind.SWITCH_TO_NUMPAD,
       SoftKeyActionKind.SWITCH_TO_EDIT,
       SoftKeyActionKind.SWITCH_TO_CLIPBOARD,
       SoftKeyActionKind.SWITCH_TO_EMOJI,
-      SoftKeyActionKind.TOGGLE_SELECT,
       SoftKeyActionKind.SHIFT -> {}
     }
   }
@@ -911,27 +1320,260 @@ class RuhiInputMethodService : InputMethodService() {
       currentInputConnection?.commitText(snap.committedChunk, 1)
     }
     deskView?.render(snap, engineReady, isPasswordField)
+    val typingCtx =
+      TouchErrorCorrector.extractTypingContext(snap, snap.keyboardMode, SoftPanelMode.ALPHA)
     softKeyboardView?.renderState(
       keyboardMode = snap.keyboardMode,
       activeChineseMode = currentSettings.effectiveChineseMode(softKeyboardVisible),
       hasBuffer = engineReady && snap.hasBuffer,
       settings = currentSettings,
+      typingContext = typingCtx,
     )
+    if (isLandscapeSplitMode()) {
+      repositionLandscapeSplitDesk()
+    }
   }
 
   private fun refreshDeskView() {
     val snap = latestSnapshot
     deskView?.render(snap, engineReady, isPasswordField)
+    val mode = snap?.keyboardMode ?: latestKeyboardMode
+    val typingCtx = TouchErrorCorrector.extractTypingContext(snap, mode, SoftPanelMode.ALPHA)
     softKeyboardView?.renderState(
-      keyboardMode = snap?.keyboardMode ?: latestKeyboardMode,
+      keyboardMode = mode,
       activeChineseMode = currentSettings.effectiveChineseMode(softKeyboardVisible),
       hasBuffer = engineReady && (snap?.hasBuffer == true),
       settings = currentSettings,
+      typingContext = typingCtx,
     )
+    if (isLandscapeSplitMode()) {
+      repositionLandscapeSplitDesk()
+    }
   }
+
+  private fun isSystemPortrait(): Boolean =
+    resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
 
   private fun isFloatingMode(settings: RuhiImeSettings = currentSettings): Boolean =
     settings.isFloatingDesk && !softKeyboardVisible
+
+  private fun shouldTrackForcedOrientation(settings: RuhiImeSettings = currentSettings): Boolean =
+    !isFloatingMode(settings) &&
+      softKeyboardVisible &&
+      settings.softKeyboardForceRotateLandscape &&
+      isSystemPortrait()
+
+  private fun isForcedRotatedMode(settings: RuhiImeSettings = currentSettings): Boolean =
+    shouldTrackForcedOrientation(settings) && activeForcedRotationDeg != 0
+
+  private fun isLandscapeSplitMode(settings: RuhiImeSettings = currentSettings): Boolean =
+    !isFloatingMode(settings) &&
+      softKeyboardVisible &&
+      !isSystemPortrait() &&
+      settings.softKeyboardLandscapeSplitMode != RuhiImeSettings.SOFT_KB_LANDSCAPE_SPLIT_FULL
+
+  private fun ensureImeContainerLayoutListener(container: View) {
+    if (imeContainerListenerAttached) return
+    imeContainerListenerAttached = true
+    container.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or_, ob ->
+      if ((r - l) != (or_ - ol) || (b - t) != (ob - ot)) {
+        if (isFloatingMode() || isLandscapeSplitMode() || isForcedRotatedMode()) {
+          applyDisplayModeLayout(currentSettings)
+        }
+      }
+    }
+  }
+
+  private fun resolveOverlayViewport(root: FrameLayout): ResolvedOverlayViewport {
+    val dm = resources.displayMetrics
+    val realBounds =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        (getSystemService(WINDOW_SERVICE) as? WindowManager)?.currentWindowMetrics?.bounds
+      } else {
+        null
+      }
+    val realW = realBounds?.width() ?: dm.widthPixels
+    val realH = realBounds?.height() ?: dm.heightPixels
+
+    val imeContainer = (root.parent?.parent as? View) ?: window?.window?.decorView
+    if (imeContainer != null) {
+      ensureImeContainerLayoutListener(imeContainer)
+    }
+    val containerW = imeContainer?.width ?: 0
+    val containerH = imeContainer?.height ?: 0
+    val rootLoc = IntArray(2)
+    if (root.isAttachedToWindow) {
+      root.getLocationOnScreen(rootLoc)
+    }
+
+    val rootInsets = ViewCompat.getRootWindowInsets(root)
+    val sysBars = rootInsets?.getInsets(WindowInsetsCompat.Type.systemBars())
+    val cutout = rootInsets?.getInsets(WindowInsetsCompat.Type.displayCutout())
+    val navBottom =
+      SoftKeyboardMetricsCalculator.resolveBottomInsetPx(
+        rootInsets?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0,
+        rootInsets?.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars())?.bottom
+          ?: 0,
+        cutout?.bottom ?: 0,
+      )
+    val rawTopInset = maxOf(sysBars?.top ?: 0, cutout?.top ?: 0)
+    val rawLeftInset = maxOf(sysBars?.left ?: 0, cutout?.left ?: 0)
+    val rawRightInset = maxOf(sysBars?.right ?: 0, cutout?.right ?: 0)
+
+    return OverlayViewportResolver.resolve(
+      dmW = dm.widthPixels,
+      dmH = dm.heightPixels,
+      realWindowW = realW,
+      realWindowH = realH,
+      containerW = containerW,
+      containerH = containerH,
+      rootTopOnScreen = rootLoc[1],
+      rawTopInset = rawTopInset,
+      rawBottomInset = navBottom,
+      rawLeftInset = rawLeftInset,
+      rawRightInset = rawRightInset,
+    )
+  }
+
+  private fun computeLandscapeSplitLayout(
+    root: FrameLayout,
+    measuredDockH: Int,
+  ): LandscapeSplitLayout {
+    val dm = resources.displayMetrics
+    val vp = resolveOverlayViewport(root)
+    return LandscapeSplitGeometry.compute(
+      side = currentSettings.softKeyboardLandscapeSplitMode,
+      viewportW = vp.widthPx,
+      viewportH = vp.heightPx,
+      measuredDockH = measuredDockH,
+      topInset = vp.topInsetPx,
+      bottomInset = vp.bottomInsetPx,
+      leftInset = vp.leftInsetPx,
+      rightInset = vp.rightInsetPx,
+      density = dm.density,
+    )
+  }
+
+  private fun updateLandscapeSplitTouchableRect(measuredDockH: Int) {
+    val root = overlayRoot ?: return
+    if (!isLandscapeSplitMode()) return
+    val split = computeLandscapeSplitLayout(root, measuredDockH)
+    lastLandscapeSplitTouchableRect.set(split.leftPx, split.topPx, split.rightPx, split.bottomPx)
+  }
+
+  private fun ensureOrientationListener() {
+    if (orientationListener != null) return
+    orientationListener =
+      object : OrientationEventListener(this, SensorManager.SENSOR_DELAY_UI) {
+        override fun onOrientationChanged(orientation: Int) {
+          handleSensorOrientationChanged(orientation)
+        }
+      }
+  }
+
+  private fun syncOrientationListenerState() {
+    val shouldEnable = shouldTrackForcedOrientation()
+    if (!shouldEnable) {
+      stopOrientationListener()
+      if (activeForcedRotationDeg != 0) {
+        activeForcedRotationDeg = 0
+        applyDisplayModeLayout(currentSettings)
+      }
+      return
+    }
+    ensureOrientationListener()
+    val listener = orientationListener ?: return
+    if (!orientationListenerEnabled && listener.canDetectOrientation()) {
+      listener.enable()
+      orientationListenerEnabled = true
+    }
+  }
+
+  private fun stopOrientationListener() {
+    mainHandler.removeCallbacks(orientationDebounceRunnable)
+    if (orientationListenerEnabled) {
+      orientationListener?.disable()
+      orientationListenerEnabled = false
+    }
+  }
+
+  private fun handleSensorOrientationChanged(sensorDegrees: Int) {
+    val next =
+      orientationTracker.onSensorAngle(
+        sensorDegrees = sensorDegrees,
+        nowMs = SystemClock.uptimeMillis(),
+        isSystemPortrait = isSystemPortrait(),
+        enabled = shouldTrackForcedOrientation(),
+      )
+    if (next != null) {
+      mainHandler.removeCallbacks(orientationDebounceRunnable)
+      if (next != activeForcedRotationDeg) {
+        activeForcedRotationDeg = next
+        applyDisplayModeLayout(currentSettings)
+      }
+    } else if (orientationTracker.pendingTargetDeg != null) {
+      mainHandler.removeCallbacks(orientationDebounceRunnable)
+      mainHandler.postDelayed(orientationDebounceRunnable, 230L)
+    }
+  }
+
+  private fun pollOrientationDebounce() {
+    val next =
+      orientationTracker.pollDebounce(
+        nowMs = SystemClock.uptimeMillis(),
+        isSystemPortrait = isSystemPortrait(),
+        enabled = shouldTrackForcedOrientation(),
+      )
+    if (next != null && next != activeForcedRotationDeg) {
+      activeForcedRotationDeg = next
+      applyDisplayModeLayout(currentSettings)
+    }
+  }
+
+  private fun computeForcedRotationLayout(
+    root: FrameLayout,
+    measuredDockH: Int,
+  ): ForcedRotationLayout {
+    val dm = resources.displayMetrics
+    val viewportW = dm.widthPixels.coerceAtLeast(1)
+    val viewportH = dm.heightPixels.coerceAtLeast(1)
+    val rootInsets = ViewCompat.getRootWindowInsets(root)
+    val visibleNavBottom = rootInsets?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
+    val stableNavBottom =
+      rootInsets?.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
+    val cutout = rootInsets?.getInsets(WindowInsetsCompat.Type.displayCutout())
+    val sysBars = rootInsets?.getInsets(WindowInsetsCompat.Type.systemBars())
+    val navBottom =
+      SoftKeyboardMetricsCalculator.resolveBottomInsetPx(
+        visibleNavBottom,
+        stableNavBottom,
+        cutout?.bottom ?: 0,
+      )
+    val leftInset = maxOf(sysBars?.left ?: 0, cutout?.left ?: 0)
+    val rightInset = maxOf(sysBars?.right ?: 0, cutout?.right ?: 0)
+    return ForcedRotationGeometry.compute(
+      rotationDeg = activeForcedRotationDeg,
+      viewportW = viewportW,
+      viewportH = viewportH,
+      measuredDockH = measuredDockH,
+      navBottomInset = navBottom,
+      leftInset = leftInset,
+      rightInset = rightInset,
+      density = dm.density,
+    )
+  }
+
+  private fun updateForcedRotationDockPlacement(measuredDockH: Int) {
+    val root = overlayRoot ?: return
+    val dock = dockedContainer ?: return
+    if (!isForcedRotatedMode()) return
+    val geom = computeForcedRotationLayout(root, measuredDockH)
+    dock.pivotX = geom.pivotX
+    dock.pivotY = geom.pivotY
+    dock.rotation = geom.rotationDeg
+    dock.translationX = geom.translationX
+    dock.translationY = geom.translationY
+  }
 
   private fun configureImeWindowForMode() {
     val win = window?.window ?: return
@@ -943,15 +1585,30 @@ class RuhiInputMethodService : InputMethodService() {
 
   private fun applyDisplayModeLayout(settings: RuhiImeSettings) {
     val root = overlayRoot ?: return
+    val slot = rotatableSlot ?: return
     val card = deskView ?: return
     val dock = dockedContainer ?: return
     val softKb = softKeyboardView ?: return
     val floating = isFloatingMode(settings)
-    val screenH = resources.displayMetrics.heightPixels
+    val forcedRotated = isForcedRotatedMode(settings)
+    val landscapeSplit = isLandscapeSplitMode(settings)
+    val vp = resolveOverlayViewport(root)
+    val screenH = vp.heightPx
 
     if (floating) {
+      slot.clearForcedDockMeasure()
+      slot.setBackgroundColor(Color.TRANSPARENT)
+      slot.elevation = 0f
+      slot.visibility = View.GONE
+      lastLandscapeSplitTouchableRect.setEmpty()
+      lastSplitDeskTouchableRect.setEmpty()
+      dock.rotation = 0f
+      dock.translationX = 0f
+      dock.translationY = 0f
       dock.visibility = View.GONE
       softKb.visibility = View.GONE
+      softKb.setLandscapeSplitViewport(false)
+      softKb.setForcedLandscapeViewport(false)
       if (card.parent !== root) {
         (card.parent as? ViewGroup)?.removeView(card)
         root.addView(card)
@@ -969,7 +1626,90 @@ class RuhiInputMethodService : InputMethodService() {
           ViewGroup.LayoutParams.WRAP_CONTENT,
           Gravity.TOP or Gravity.START,
         )
-    } else {
+      card.applyAppearance(
+        settings,
+        floatingCard = true,
+        compactDockedWithSoftKb = false,
+        forcedLandscape = false,
+      )
+    } else if (landscapeSplit) {
+      root.minimumHeight = screenH
+      root.layoutParams =
+        (root.layoutParams ?: ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, screenH))
+          .apply {
+            width = ViewGroup.LayoutParams.MATCH_PARENT
+            height = screenH
+          }
+      slot.visibility = View.VISIBLE
+      slot.background =
+        GradientDrawable().apply {
+          shape = GradientDrawable.RECTANGLE
+          cornerRadius = dp(12).toFloat()
+          setColor(softKb.translucentBoardBgColor(settings.deskOpacityPercent))
+          setStroke(dp(1), softKb.translucentBoardBorderColor())
+        }
+      slot.elevation = dp(6).toFloat()
+      dock.visibility = View.VISIBLE
+      softKb.visibility = View.VISIBLE
+
+      if (card.parent !== root) {
+        (card.parent as? ViewGroup)?.removeView(card)
+        root.addView(card)
+      }
+      card.layoutParams =
+        FrameLayout.LayoutParams(
+          ViewGroup.LayoutParams.WRAP_CONTENT,
+          ViewGroup.LayoutParams.WRAP_CONTENT,
+          Gravity.TOP or Gravity.START,
+        )
+
+      val split = computeLandscapeSplitLayout(root, dock.height)
+      val slotLp =
+        FrameLayout.LayoutParams(
+          split.panelWidthPx,
+          ViewGroup.LayoutParams.WRAP_CONTENT,
+          Gravity.BOTTOM or Gravity.START,
+        ).apply {
+          leftMargin = split.leftPx
+          bottomMargin = (screenH - split.bottomPx).coerceAtLeast(0)
+          rightMargin = (vp.widthPx - split.rightPx).coerceAtLeast(0)
+        }
+      slot.layoutParams = slotLp
+      slot.setForcedDockMeasure(dock, split.panelWidthPx, split.maxPanelHeightPx)
+
+      dock.rotation = 0f
+      dock.translationX = 0f
+      dock.translationY = 0f
+      dock.layoutParams =
+        FrameLayout.LayoutParams(
+          ViewGroup.LayoutParams.MATCH_PARENT,
+          ViewGroup.LayoutParams.WRAP_CONTENT,
+          Gravity.BOTTOM,
+        )
+
+      softKb.setLandscapeSplitViewport(
+        active = true,
+        widthDp = split.effectiveWidthDp,
+        heightDp = split.effectiveHeightDp,
+        opacityPercent = settings.deskOpacityPercent,
+      )
+      lastLandscapeSplitTouchableRect.set(split.leftPx, split.topPx, split.rightPx, split.bottomPx)
+
+      card.applyAppearance(
+        settings,
+        floatingCard = true,
+        compactDockedWithSoftKb = false,
+        forcedLandscape = false,
+        splitSideFloating = true,
+        splitAreaWidthPx = split.deskAreaWidthPx,
+      )
+      requestCursorTracking()
+      repositionLandscapeSplitDesk()
+    } else if (forcedRotated) {
+      lastLandscapeSplitTouchableRect.setEmpty()
+      lastSplitDeskTouchableRect.setEmpty()
+      softKb.setLandscapeSplitViewport(false)
+      slot.elevation = 0f
       root.minimumHeight = 0
       root.layoutParams =
         (root.layoutParams
@@ -981,8 +1721,10 @@ class RuhiInputMethodService : InputMethodService() {
             width = ViewGroup.LayoutParams.MATCH_PARENT
             height = ViewGroup.LayoutParams.WRAP_CONTENT
           }
+      slot.visibility = View.VISIBLE
+      slot.setBackgroundColor(softKb.boardBackgroundColor())
       dock.visibility = View.VISIBLE
-      softKb.visibility = if (softKeyboardVisible) View.VISIBLE else View.GONE
+      softKb.visibility = View.VISIBLE
       if (card.parent !== dock) {
         (card.parent as? ViewGroup)?.removeView(card)
         dock.addView(
@@ -1002,24 +1744,190 @@ class RuhiInputMethodService : InputMethodService() {
       }
       card.translationX = 0f
       card.translationY = 0f
+
+      val geom = computeForcedRotationLayout(root, dock.height)
+      slot.layoutParams =
+        FrameLayout.LayoutParams(
+          ViewGroup.LayoutParams.MATCH_PARENT,
+          geom.slotHeightPx,
+          Gravity.BOTTOM,
+        )
+      slot.setForcedDockMeasure(dock, geom.dockWidthPx, geom.maxDockHeightPx)
+      dock.layoutParams =
+        FrameLayout.LayoutParams(
+          geom.dockWidthPx,
+          ViewGroup.LayoutParams.WRAP_CONTENT,
+          Gravity.TOP or Gravity.START,
+        )
+      dock.pivotX = geom.pivotX
+      dock.pivotY = geom.pivotY
+      dock.rotation = geom.rotationDeg
+      dock.translationX = geom.translationX
+      dock.translationY = geom.translationY
+
+      card.applyAppearance(
+        settings,
+        floatingCard = false,
+        compactDockedWithSoftKb = true,
+        forcedLandscape = true,
+        forcedWidthPx = geom.dockWidthPx,
+      )
+      softKb.setForcedLandscapeViewport(true, geom.effectiveWidthDp, geom.effectiveHeightDp)
+    } else {
+      lastLandscapeSplitTouchableRect.setEmpty()
+      lastSplitDeskTouchableRect.setEmpty()
+      softKb.setLandscapeSplitViewport(false)
+      slot.elevation = 0f
+      root.minimumHeight = 0
+      root.layoutParams =
+        (root.layoutParams
+            ?: ViewGroup.LayoutParams(
+              ViewGroup.LayoutParams.MATCH_PARENT,
+              ViewGroup.LayoutParams.WRAP_CONTENT,
+            ))
+          .apply {
+            width = ViewGroup.LayoutParams.MATCH_PARENT
+            height = ViewGroup.LayoutParams.WRAP_CONTENT
+          }
+      slot.clearForcedDockMeasure()
+      slot.setBackgroundColor(Color.TRANSPARENT)
+      slot.visibility = View.VISIBLE
+      slot.layoutParams =
+        FrameLayout.LayoutParams(
+          ViewGroup.LayoutParams.MATCH_PARENT,
+          ViewGroup.LayoutParams.WRAP_CONTENT,
+          Gravity.BOTTOM,
+        )
+      dock.rotation = 0f
+      dock.translationX = 0f
+      dock.translationY = 0f
+      dock.layoutParams =
+        FrameLayout.LayoutParams(
+          ViewGroup.LayoutParams.MATCH_PARENT,
+          ViewGroup.LayoutParams.WRAP_CONTENT,
+          Gravity.BOTTOM,
+        )
+      dock.visibility = View.VISIBLE
+      softKb.visibility = if (softKeyboardVisible) View.VISIBLE else View.GONE
+      softKb.setForcedLandscapeViewport(false)
+      if (card.parent !== dock) {
+        (card.parent as? ViewGroup)?.removeView(card)
+        dock.addView(
+          card,
+          0,
+          LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+          ),
+        )
+      } else {
+        card.layoutParams =
+          LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+          )
+      }
+      card.translationX = 0f
+      card.translationY = 0f
+      card.applyAppearance(
+        settings,
+        floatingCard = false,
+        compactDockedWithSoftKb = softKeyboardVisible,
+        forcedLandscape = false,
+      )
     }
 
-    card.applyAppearance(
-      settings,
-      floatingCard = floating,
-      compactDockedWithSoftKb = softKeyboardVisible,
-    )
+    val snap = latestSnapshot
+    val mode = snap?.keyboardMode ?: latestKeyboardMode
+    val typingCtx = TouchErrorCorrector.extractTypingContext(snap, mode, SoftPanelMode.ALPHA)
     softKb.renderState(
-      keyboardMode = latestSnapshot?.keyboardMode ?: latestKeyboardMode,
+      keyboardMode = mode,
       activeChineseMode = settings.effectiveChineseMode(softKeyboardVisible),
       hasBuffer = engineReady && latestHasBuffer,
       settings = settings,
+      typingContext = typingCtx,
     )
     requestComputeInsets()
   }
 
+  private fun syncSplitTouchableRegionIfNeeded() {
+    val card = deskView ?: return
+    val slot = rotatableSlot
+    if (!isLandscapeSplitMode()) return
+    val curDeskEmpty = card.visibility != View.VISIBLE || card.width <= 0 || card.height <= 0
+    val curL = if (curDeskEmpty) 0 else (card.left + card.translationX.roundToInt()).coerceAtLeast(0)
+    val curT = if (curDeskEmpty) 0 else (card.top + card.translationY.roundToInt()).coerceAtLeast(0)
+    val curR = if (curDeskEmpty) 0 else (curL + card.width).coerceAtLeast(curL)
+    val curB = if (curDeskEmpty) 0 else (curT + card.height).coerceAtLeast(curT)
+    val deskChanged =
+      lastSplitDeskTouchableRect.left != curL ||
+        lastSplitDeskTouchableRect.top != curT ||
+        lastSplitDeskTouchableRect.right != curR ||
+        lastSplitDeskTouchableRect.bottom != curB
+    var slotChanged = false
+    if (slot != null && slot.width > 0 && slot.height > 0) {
+      slotChanged =
+        lastLandscapeSplitTouchableRect.left != slot.left ||
+          lastLandscapeSplitTouchableRect.top != slot.top ||
+          lastLandscapeSplitTouchableRect.right != slot.right ||
+          lastLandscapeSplitTouchableRect.bottom != slot.bottom
+    }
+    if (deskChanged || slotChanged) {
+      requestComputeInsets()
+    }
+  }
+
+  private fun repositionLandscapeSplitDesk() {
+    val root = overlayRoot ?: return
+    val card = deskView ?: return
+    if (!isLandscapeSplitMode()) return
+    val dockH = dockedContainer?.height ?: 0
+    val split = computeLandscapeSplitLayout(root, dockH)
+
+    if (manualDragInSession) {
+      val vp = resolveOverlayViewport(root)
+      val maxX = (vp.widthPx - card.width - dp(6)).coerceAtLeast(dp(6)).toFloat()
+      val maxY =
+        (vp.heightPx - vp.bottomInsetPx - card.height - dp(6))
+          .coerceAtLeast(vp.topInsetPx + dp(6))
+          .toFloat()
+      card.translationX = card.translationX.coerceIn(dp(6).toFloat(), maxX)
+      card.translationY = card.translationY.coerceIn((vp.topInsetPx + dp(6)).toFloat(), maxY)
+      syncSplitTouchableRegionIfNeeded()
+      return
+    }
+
+    val targetW =
+      if (card.isCompactIdle()) {
+        card.measuredWidth.takeIf { it in 1..split.deskAreaWidthPx }
+          ?: minOf(dp(170), split.deskAreaWidthPx)
+      } else {
+        split.deskAreaWidthPx
+      }
+    val desiredH = card.measureNaturalHeightPx(targetW)
+    val placement =
+      LandscapeSplitDeskPositioner.compute(
+        areaLeft = split.deskAreaLeftPx,
+        areaTop = split.deskAreaTopPx,
+        areaRight = split.deskAreaRightPx,
+        areaBottom = split.deskAreaBottomPx,
+        cardWidthPx = targetW,
+        desiredCardHeightPx = desiredH,
+        cursor = latestCursorAnchor,
+        cursorGapPx = dp(6),
+        minUsableHeightPx = dp(58),
+      )
+    card.applySplitVerticalLimit(placement.maxCardHeight, placement.needsScroll)
+    card.translationX = placement.x.toFloat()
+    card.translationY = placement.y.toFloat()
+    syncSplitTouchableRegionIfNeeded()
+  }
+
   private fun requestCursorTracking() {
-    if (currentSettings.deskDisplayMode == RuhiImeSettings.DESK_MODE_CURSOR_FOLLOW) {
+    if (
+      currentSettings.deskDisplayMode == RuhiImeSettings.DESK_MODE_CURSOR_FOLLOW ||
+        isLandscapeSplitMode()
+    ) {
       currentInputConnection?.requestCursorUpdates(
         InputConnection.CURSOR_UPDATE_IMMEDIATE or InputConnection.CURSOR_UPDATE_MONITOR
       )
@@ -1027,18 +1935,12 @@ class RuhiInputMethodService : InputMethodService() {
   }
 
   private fun buildDeskLayoutSpec(root: FrameLayout): DeskLayoutSpec {
-    val rootInsets = ViewCompat.getRootWindowInsets(root)
-    val bars =
-      rootInsets?.getInsets(
-        WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-      )
-    val topInset = bars?.top ?: dp(24)
-    val bottomInset = bars?.bottom ?: 0
+    val vp = resolveOverlayViewport(root)
     return DeskLayoutSpec(
-      viewportW = root.width.coerceAtLeast(1),
-      viewportH = root.height.coerceAtLeast(1),
-      topInset = topInset,
-      bottomInset = bottomInset,
+      viewportW = vp.widthPx.coerceAtLeast(1),
+      viewportH = vp.heightPx.coerceAtLeast(1),
+      topInset = vp.topInsetPx,
+      bottomInset = vp.bottomInsetPx,
       sideMarginPx = dp(10),
       cursorGapPx = dp(8),
       lineHysteresisPx = dp(12),
@@ -1075,7 +1977,9 @@ class RuhiInputMethodService : InputMethodService() {
   private fun handleDragTouch(event: MotionEvent): Boolean {
     val root = overlayRoot ?: return false
     val card = deskView ?: return false
-    if (!isFloatingMode()) return false
+    val floatingMode = isFloatingMode()
+    val splitMode = isLandscapeSplitMode()
+    if (!floatingMode && !splitMode) return false
 
     when (event.actionMasked) {
       MotionEvent.ACTION_DOWN -> {
@@ -1103,25 +2007,33 @@ class RuhiInputMethodService : InputMethodService() {
         val nextY = (dragStartTransY + (event.rawY - dragStartRawY)).coerceIn(minY, maxY)
         card.translationX = nextX
         card.translationY = nextY
-        syncTouchableRegionIfNeeded(card)
+        if (floatingMode) {
+          syncTouchableRegionIfNeeded(card)
+        } else {
+          syncSplitTouchableRegionIfNeeded()
+        }
         return true
       }
       MotionEvent.ACTION_UP,
       MotionEvent.ACTION_CANCEL -> {
-        val rootW = root.width.coerceAtLeast(1)
-        val rootH = root.height.coerceAtLeast(1)
-        val xFraction = ((card.translationX + card.width / 2f) / rootW).coerceIn(0f, 1f)
-        val yFraction = ((card.translationY + card.height / 2f) / rootH).coerceIn(0f, 1f)
-        RuhiPrefs.saveFloatingPosition(this, xFraction, yFraction)
-        currentSettings =
-          currentSettings.copy(floatingXFraction = xFraction, floatingYFraction = yFraction)
-        lastComputedDeskPos =
-          ComputedDeskPos(
-            x = card.translationX.roundToInt(),
-            y = card.translationY.roundToInt(),
-            usedCursor = false,
-          )
-        syncTouchableRegionIfNeeded(card)
+        if (floatingMode) {
+          val rootW = root.width.coerceAtLeast(1)
+          val rootH = root.height.coerceAtLeast(1)
+          val xFraction = ((card.translationX + card.width / 2f) / rootW).coerceIn(0f, 1f)
+          val yFraction = ((card.translationY + card.height / 2f) / rootH).coerceIn(0f, 1f)
+          RuhiPrefs.saveFloatingPosition(this, xFraction, yFraction)
+          currentSettings =
+            currentSettings.copy(floatingXFraction = xFraction, floatingYFraction = yFraction)
+          lastComputedDeskPos =
+            ComputedDeskPos(
+              x = card.translationX.roundToInt(),
+              y = card.translationY.roundToInt(),
+              usedCursor = false,
+            )
+          syncTouchableRegionIfNeeded(card)
+        } else {
+          syncSplitTouchableRegionIfNeeded()
+        }
         return true
       }
       else -> return false

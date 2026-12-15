@@ -177,4 +177,87 @@ class KeyEventTranslatorTest {
       KeyEventTranslator.translate(deadAccent, activeEnglishState(), defaultPrefs),
     )
   }
+
+  @Test
+  fun configurableSendShortcutsTriggerSubmitEditorActionInBothStates() {
+    val ctrlEnter = KeyInput(KeyEvent.KEYCODE_ENTER, '\n'.code, isCtrlPressed = true)
+    val altEnter = KeyInput(KeyEvent.KEYCODE_ENTER, '\n'.code, isAltPressed = true)
+    val shiftEnter = KeyInput(KeyEvent.KEYCODE_ENTER, '\n'.code, isShiftPressed = true)
+    val plainEnter = KeyInput(KeyEvent.KEYCODE_ENTER, '\n'.code)
+
+    // Default: ctrl_enter
+    assertEquals(
+      TranslatedKeyAction.SubmitEditorAction,
+      KeyEventTranslator.translate(ctrlEnter, idleHsuState(), defaultPrefs),
+    )
+    assertEquals(
+      TranslatedKeyAction.SubmitEditorAction,
+      KeyEventTranslator.translate(ctrlEnter, activeHsuState(), defaultPrefs),
+    )
+    assertEquals(
+      TranslatedKeyAction.PassThrough,
+      KeyEventTranslator.translate(plainEnter, idleHsuState(), defaultPrefs),
+    )
+    assertEquals(
+      TranslatedKeyAction.SendKeyStr("Enter"),
+      KeyEventTranslator.translate(plainEnter, activeHsuState(), defaultPrefs),
+    )
+
+    // Alt+Enter
+    val altPrefs = defaultPrefs.copy(hardwareSendShortcut = "alt_enter")
+    assertEquals(
+      TranslatedKeyAction.SubmitEditorAction,
+      KeyEventTranslator.translate(altEnter, idleHsuState(), altPrefs),
+    )
+    assertEquals(
+      TranslatedKeyAction.PassThrough,
+      KeyEventTranslator.translate(ctrlEnter, idleHsuState(), altPrefs),
+    )
+
+    // Shift+Enter
+    val shiftPrefs = defaultPrefs.copy(hardwareSendShortcut = "shift_enter")
+    assertEquals(
+      TranslatedKeyAction.SubmitEditorAction,
+      KeyEventTranslator.translate(shiftEnter, activeHsuState(), shiftPrefs),
+    )
+
+    // Off: idle passes through, composing falls back to engine Ctrl+Enter
+    val offPrefs = defaultPrefs.copy(hardwareSendShortcut = "off")
+    assertEquals(
+      TranslatedKeyAction.PassThrough,
+      KeyEventTranslator.translate(ctrlEnter, idleHsuState(), offPrefs),
+    )
+    assertEquals(
+      TranslatedKeyAction.SendKeyStr("Ctrl+Enter"),
+      KeyEventTranslator.translate(ctrlEnter, activeHsuState(), offPrefs),
+    )
+  }
+
+  @Test
+  fun miniEditorShortcutsWorkWhenComposingAndPassThroughWhenIdle() {
+    val cases =
+      listOf(
+        KeyInput(KeyEvent.KEYCODE_A, 'a'.code, isCtrlPressed = true) to TranslatedKeyAction.SendKeyStr("Ctrl+A"),
+        KeyInput(KeyEvent.KEYCODE_Z, 'z'.code, isCtrlPressed = true) to TranslatedKeyAction.SendKeyStr("Ctrl+Z"),
+        KeyInput(KeyEvent.KEYCODE_Y, 'y'.code, isCtrlPressed = true) to TranslatedKeyAction.SendKeyStr("Ctrl+Y"),
+        KeyInput(KeyEvent.KEYCODE_Z, 'z'.code, isCtrlPressed = true, isShiftPressed = true) to TranslatedKeyAction.SendKeyStr("Ctrl+Shift+Z"),
+        KeyInput(KeyEvent.KEYCODE_C, 'c'.code, isCtrlPressed = true) to TranslatedKeyAction.CopyDesk,
+        KeyInput(KeyEvent.KEYCODE_X, 'x'.code, isCtrlPressed = true) to TranslatedKeyAction.CutDesk,
+        KeyInput(KeyEvent.KEYCODE_V, 'v'.code, isCtrlPressed = true) to TranslatedKeyAction.PasteDesk,
+        KeyInput(KeyEvent.KEYCODE_DPAD_LEFT, 0, isCtrlPressed = true) to TranslatedKeyAction.SendKeyStr("Ctrl+Left"),
+        KeyInput(KeyEvent.KEYCODE_DPAD_RIGHT, 0, isCtrlPressed = true) to TranslatedKeyAction.SendKeyStr("Ctrl+Right"),
+        KeyInput(KeyEvent.KEYCODE_DPAD_LEFT, 0, isCtrlPressed = true, isShiftPressed = true) to TranslatedKeyAction.SendKeyStr("Ctrl+Shift+Left"),
+        KeyInput(KeyEvent.KEYCODE_MOVE_HOME, 0, isCtrlPressed = true) to TranslatedKeyAction.SendKeyStr("Home"),
+        KeyInput(KeyEvent.KEYCODE_MOVE_END, 0, isCtrlPressed = true) to TranslatedKeyAction.SendKeyStr("End"),
+        KeyInput(KeyEvent.KEYCODE_DEL, 0, isCtrlPressed = true) to TranslatedKeyAction.SendKeyStr("Ctrl+BackSpace"),
+        KeyInput(KeyEvent.KEYCODE_FORWARD_DEL, 0, isCtrlPressed = true) to TranslatedKeyAction.SendKeyStr("Ctrl+Delete"),
+        KeyInput(KeyEvent.KEYCODE_DPAD_DOWN, 0, isShiftPressed = true) to TranslatedKeyAction.SendKeyStr("Shift+Down"),
+        KeyInput(KeyEvent.KEYCODE_INSERT, 0) to TranslatedKeyAction.SendKeyStr("Insert"),
+      )
+
+    for ((input, expected) in cases) {
+      assertEquals("Failed when active for $input", expected, KeyEventTranslator.translate(input, activeHsuState(), defaultPrefs))
+      assertEquals("Failed pass-through when idle for $input", TranslatedKeyAction.PassThrough, KeyEventTranslator.translate(input, idleHsuState(), defaultPrefs))
+    }
+  }
 }
