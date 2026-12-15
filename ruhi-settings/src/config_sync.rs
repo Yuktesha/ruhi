@@ -774,7 +774,7 @@ fn merge_settings_from_value(settings: &mut RuhiSettings, val: &Value) {
             settings.appearance.capsule_mode = v.to_string();
         }
         if let Some(v) = app.get("zoom_level").and_then(Value::as_i64) {
-            settings.appearance.zoom_level = (v as i32).clamp(-4, 10);
+            settings.appearance.zoom_level = (v as i32).clamp(-4, 15);
         }
         if let Some(v) = app.get("geometry").and_then(Value::as_str) {
             settings.appearance.geometry = v.to_string();

@@ -618,9 +618,9 @@ impl RuhiStudioApp {
         if settings.appearance.sidebar_width >= 200 {
             shell.sidebar_width = settings.appearance.sidebar_width as f32;
         }
-        let scale_from_zoom =
-            (1.0 + (settings.appearance.zoom_level as f32) * 0.10).clamp(0.75, 2.50);
-        shell.set_ui_scale(scale_from_zoom);
+        if ui_scale_to_zoom_level(shell.ui_scale) != settings.appearance.zoom_level {
+            shell.set_ui_scale(zoom_level_to_ui_scale(settings.appearance.zoom_level));
+        }
 
         let nav_items: Vec<(usize, &str)> = StudioCategory::ALL
             .iter()
@@ -1047,6 +1047,8 @@ impl RuhiStudioApp {
     }
 
     fn auto_save_settings_quiet(&mut self) {
+        self.settings.appearance.zoom_level = ui_scale_to_zoom_level(self.shell.ui_scale);
+        self.settings.appearance.theme = self.shell.theme_pref.as_code().to_string();
         ensure_keyboard_modes_consistent(&mut self.settings);
         if save_settings(&self.root_dir, &mut self.settings).is_ok() {
             self.last_config_mtime = std::fs::metadata(self.root_dir.join("config.json"))
@@ -1148,8 +1150,7 @@ impl RuhiStudioApp {
 
     pub fn save_all(&mut self) {
         self.settings.appearance.sidebar_width = self.shell.sidebar_width.round() as i32;
-        self.settings.appearance.zoom_level =
-            ((self.shell.ui_scale - 1.0) * 10.0).round() as i32;
+        self.settings.appearance.zoom_level = ui_scale_to_zoom_level(self.shell.ui_scale);
         self.settings.appearance.theme = self.shell.theme_pref.as_code().to_string();
         ensure_keyboard_modes_consistent(&mut self.settings);
         match save_settings(&self.root_dir, &mut self.settings) {
@@ -5083,6 +5084,14 @@ impl RuhiStudioApp {
 
 }
 
+fn ui_scale_to_zoom_level(ui_scale: f32) -> i32 {
+    (((ui_scale.clamp(0.75, 2.50) - 1.0) * 10.0).round() as i32).clamp(-4, 15)
+}
+
+fn zoom_level_to_ui_scale(zoom_level: i32) -> f32 {
+    (1.0 + (zoom_level.clamp(-4, 15) as f32) * 0.10).clamp(0.75, 2.50)
+}
+
 #[cfg(unix)]
 static UNIX_WAKEUP_QUEUE: std::sync::OnceLock<std::sync::Mutex<Option<Value>>> =
     std::sync::OnceLock::new();
@@ -5327,10 +5336,20 @@ impl eframe::App for RuhiStudioApp {
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(poll_interval_ms));
 
-        // 同步主題變更至 settings.appearance.theme
+        // 同步主題與縮放變更至 settings.appearance 並立即自動存檔
+        let mut shell_pref_changed = false;
         let shell_theme_code = self.shell.theme_pref.as_code().to_string();
         if self.settings.appearance.theme != shell_theme_code {
             self.settings.appearance.theme = shell_theme_code;
+            shell_pref_changed = true;
+        }
+        let shell_zoom_level = ui_scale_to_zoom_level(self.shell.ui_scale);
+        if self.settings.appearance.zoom_level != shell_zoom_level {
+            self.settings.appearance.zoom_level = shell_zoom_level;
+            shell_pref_changed = true;
+        }
+        if shell_pref_changed {
+            self.auto_save_settings_quiet();
         }
 
         let cur_ui_lang = self.effective_ui_lang();
@@ -5519,6 +5538,7 @@ impl eframe::App for RuhiStudioApp {
                                 .toggle_dark_light(self.shell.palette.is_dark);
                             self.shell.set_theme_preference(next);
                             self.settings.appearance.theme = next.as_code().to_string();
+                            self.auto_save_settings_quiet();
                         }
                         if ui
                             .button(zoom_btn_fmt)
@@ -5526,6 +5546,7 @@ impl eframe::App for RuhiStudioApp {
                             .clicked()
                         {
                             self.shell.set_ui_scale(1.0);
+                            self.auto_save_settings_quiet();
                         }
                     });
                 });
@@ -5814,6 +5835,8 @@ impl eframe::App for RuhiStudioApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.settings.appearance.sidebar_width = self.shell.sidebar_width.round() as i32;
+        self.settings.appearance.zoom_level = ui_scale_to_zoom_level(self.shell.ui_scale);
+        self.settings.appearance.theme = self.shell.theme_pref.as_code().to_string();
         let _ = save_settings(&self.root_dir, &mut self.settings);
         self.shell.save_state();
     }
@@ -6559,5 +6582,46 @@ mod studio_logo_tests {
         let parsed_reply: super::Value = serde_json::from_str(client_reply.trim()).unwrap();
         assert_eq!(parsed_reply["action"], "handoff");
         assert_eq!(parsed_reply["tab"], "AppearanceCandidateDesk");
+    }
+
+    #[test]
+    fn test_ui_scale_zoom_level_roundtrip_and_persistence() {
+        assert_eq!(super::ui_scale_to_zoom_level(0.75), -3);
+        assert_eq!(super::ui_scale_to_zoom_level(1.0), 0);
+        assert_eq!(super::ui_scale_to_zoom_level(1.2), 2);
+        assert_eq!(super::ui_scale_to_zoom_level(2.0), 10);
+        assert_eq!(super::ui_scale_to_zoom_level(2.5), 15);
+
+        assert!((super::zoom_level_to_ui_scale(-4) - 0.75).abs() < 1e-5);
+        assert!((super::zoom_level_to_ui_scale(-3) - 0.75).abs() < 1e-5);
+        assert!((super::zoom_level_to_ui_scale(0) - 1.0).abs() < 1e-5);
+        assert!((super::zoom_level_to_ui_scale(2) - 1.2).abs() < 1e-5);
+        assert!((super::zoom_level_to_ui_scale(10) - 2.0).abs() < 1e-5);
+        assert!((super::zoom_level_to_ui_scale(15) - 2.5).abs() < 1e-5);
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "ruhi_zoom_persist_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        let mut settings = super::load_settings(&tmp_dir);
+        settings.appearance.zoom_level = super::ui_scale_to_zoom_level(1.2);
+        super::save_settings(&tmp_dir, &mut settings).unwrap();
+        let reloaded = super::load_settings(&tmp_dir);
+        assert_eq!(reloaded.appearance.zoom_level, 2);
+        assert!((super::zoom_level_to_ui_scale(reloaded.appearance.zoom_level) - 1.2).abs() < 1e-5);
+
+        let mut max_settings = super::load_settings(&tmp_dir);
+        max_settings.appearance.zoom_level = super::ui_scale_to_zoom_level(2.5);
+        super::save_settings(&tmp_dir, &mut max_settings).unwrap();
+        let reloaded_max = super::load_settings(&tmp_dir);
+        assert_eq!(reloaded_max.appearance.zoom_level, 15);
+        assert!(
+            (super::zoom_level_to_ui_scale(reloaded_max.appearance.zoom_level) - 2.5).abs() < 1e-5
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
