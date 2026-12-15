@@ -7,8 +7,11 @@
 - **跨發行版字型探勘與設定中心 Wayland 單一實體接力（[`theme_engine.rs`](ruhi-settings/atg_lib/src/theme_engine.rs)、[`ruhi-settings/src/main.rs`](ruhi-settings/src/main.rs)）**：於 `configure_cjk_fonts` 加入 `RUHI_CJK_FONT` 環境變數、`fc-match`／`fc-list`（含 `.ttc` face index）與 cross-distro 字型目錄掃描，徹底根除 Fedora／舊版 Linux 方塊字；修正 UI 縮放即時同步寫回 `settings_config.json`（解決重開卡住 200% 問題），新增 Wayland 最小化／遮擋接力置頂協議、`.with_app_id("ruhi-settings")` 與 RI＋齒輪專屬 Dock 圖示。
 - **懸浮輸入座邊界與資源守護**：修正輸入座依全螢幕可用寬度計算折行並於右側邊緣平滑左移、首次啟動依螢幕解析度智慧推算預設字級、補齊 `⚙` 設定按鈕與 128×128 / 48×48 PNG 圖示、加入 IBus `PR_SET_PDEATHSIG` 孤立守護與 `ruhi_reranker` Unix `--idle-timeout` 閒置自動退場。
 
-### 🪟 Windows TSF 輸入座視覺與邊緣行為對齊（待 Windows 端實機編譯收斂）
+### 🪟 Windows TSF 輸入座視覺、觸發模式與背景服務對齊
 - **螢幕右緣不提早折行與圓角質感對齊（[`candidate_window.rs`](ruhi-tsf/src/candidate_window.rs)）**：移除游標靠右時過度收窄每行字數上限之計算，改依完整工作區可用寬度計算並由邊緣夾制平滑左推；啟用 Win11 DWM 圓角（`DWMWCP_ROUND`），移除雙層巢狀內框改採優雅 1px 香檳金分隔線、圓角候選高亮與圓角狀態膠囊（`插入/覆蓋`、`半/全＋模式`）。
+- **零 COM ABI 變動旁表實作 `mode_switch_key` 與 `backspace_mode`（[`service.rs`](ruhi-tsf/src/service.rs)、[`candidate_window.rs`](ruhi-tsf/src/candidate_window.rs)）**：新增 `capslock_and_long_shift`（350ms Shift 長按防誤觸／防重複）、`capslock` 與 `shift`（短按切換且放行原生 CapsLock）；串通 `VK_BACK` 至核心 `three_tier` / `char` / `phonetic` 三段刪字模式，並同步更新 `InitMenu`／右鍵選單動態熱鍵提示與「模式切換觸發鍵」子選單。
+- **初回安裝預設範本與 Named Pipe 閒置退場（[`installer/`](installer/config.example.json)、[`ruhi_reranker.rs`](ruhi-core/src/bin/ruhi_reranker.rs)）**：對齊首次安裝外觀預設值（`32/24/95/30`）與預設模式鍵；Windows `ruhi_reranker.exe` 補齊 `--idle-timeout` Named Pipe 自動安全退場。
+- **Windows 端實機驗證通過**：`ruhi-core` **`396 passed; 0 failed; 9 ignored`**、`ruhi-tsf` **`49 passed; 0 failed`**（COM ABI Hash `4856998415342727162` 零變動）、`ruhi-settings` **`25 passed; 0 failed`**、`package_release.py` PE 導入表零 `comctl32.dll` 靜態依賴，並完成 `hot_reload.ps1` 免登出全進程熱切換。
 
 ### 📱 Android 可旋轉鍵盤、防誤觸與轉向保留組字精進
 - **螢幕旋轉保留組字與防誤觸校正（[`ForcedRotationHelper.kt`](ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/ui/ForcedRotationHelper.kt)、[`TouchErrorCorrector.kt`](ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/ui/TouchErrorCorrector.kt)、[`RuhiInputMethodService.kt`](ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/service/RuhiInputMethodService.kt)）**：修復直橫向旋轉時 IME 生命週期重置導致未決組字清空的問題，補強懸浮輸入座邊界計算與虛擬鍵盤滑動／觸控防誤觸校正（`versionCode = 17`、`versionName = "0.9.26.12.16"`）。

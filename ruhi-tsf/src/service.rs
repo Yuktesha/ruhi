@@ -425,8 +425,239 @@ static TAB_RANGE_POPUP_INSTANCES: std::sync::OnceLock<Mutex<std::collections::Ha
     std::sync::OnceLock::new();
 static KOREAN_LAYOUT_DUBEOLSIK: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+static MODE_SWITCH_KEY_CODE: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(0);
+static BACKSPACE_MODE_CODE: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(0);
+pub(crate) const SHIFT_LONG_PRESS_MS: u64 = 350;
+
+#[derive(Clone, Copy, Debug)]
+struct ShiftHoldState {
+    down_vk: u32,
+    down_at: std::time::Instant,
+    tainted: bool,
+    armed_for_key_up: bool,
+}
+
+static SHIFT_HOLD_STATES: std::sync::OnceLock<
+    Mutex<std::collections::HashMap<usize, ShiftHoldState>>,
+> = std::sync::OnceLock::new();
+static INSTANCE_MODE_SWITCH_KEY_OVERRIDE: std::sync::OnceLock<
+    Mutex<std::collections::HashMap<usize, &'static str>>,
+> = std::sync::OnceLock::new();
 #[cfg(test)]
 static TEST_KR_LAYOUT_MUTEX: Mutex<()> = Mutex::new(());
+
+pub(crate) fn normalize_mode_switch_key(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "capslock" | "caps" | "caps_lock" | "caps_only" => "capslock",
+        "shift" | "shift_only" | "short_shift" | "shift_tap" | "single_shift" => "shift",
+        _ => "capslock_and_long_shift",
+    }
+}
+
+pub(crate) fn current_mode_switch_key() -> &'static str {
+    match MODE_SWITCH_KEY_CODE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => "capslock",
+        2 => "shift",
+        _ => "capslock_and_long_shift",
+    }
+}
+
+pub(crate) fn set_mode_switch_key_runtime(raw: &str) {
+    let code = match normalize_mode_switch_key(raw) {
+        "capslock" => 1,
+        "shift" => 2,
+        _ => 0,
+    };
+    MODE_SWITCH_KEY_CODE.store(code, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn sync_mode_switch_key_from_raw(raw: &serde_json::Value) {
+    let val = raw
+        .get("mode_switch_key")
+        .and_then(|v| v.as_str())
+        .unwrap_or("capslock_and_long_shift");
+    set_mode_switch_key_runtime(val);
+}
+
+pub(crate) fn current_backspace_mode() -> &'static str {
+    match BACKSPACE_MODE_CODE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => "char",
+        2 => "phonetic",
+        _ => "three_tier",
+    }
+}
+
+pub(crate) fn set_backspace_mode_runtime(raw: &str) {
+    let code = match RuhiEngine::normalize_backspace_mode(raw).as_str() {
+        "char" => 1,
+        "phonetic" => 2,
+        _ => 0,
+    };
+    BACKSPACE_MODE_CODE.store(code, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn sync_backspace_mode_from_raw(raw: &serde_json::Value) {
+    let val = raw
+        .get("backspace_mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("three_tier");
+    set_backspace_mode_runtime(val);
+}
+
+fn clear_shift_hold_state(inst_key: usize) {
+    if let Some(mtx) = SHIFT_HOLD_STATES.get() {
+        if let Ok(mut map) = mtx.lock() {
+            map.remove(&inst_key);
+        }
+    }
+}
+
+pub(crate) fn shift_side_id(vk: u32, lparam: LPARAM) -> Option<u32> {
+    match vk {
+        0xA0 => Some(0xA0),
+        0xA1 => Some(0xA1),
+        0x10 => {
+            let scancode = ((lparam.0 as usize) >> 16) & 0xFF;
+            if scancode == 0x36 {
+                Some(0xA1)
+            } else {
+                Some(0xA0)
+            }
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn record_shift_key_down_at(
+    inst_key: usize,
+    vk: u32,
+    lparam: LPARAM,
+    other_mods_down: bool,
+    now: std::time::Instant,
+) {
+    let mtx = SHIFT_HOLD_STATES.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    if let Ok(mut map) = mtx.lock() {
+        if let Some(side) = shift_side_id(vk, lparam) {
+            match map.get_mut(&inst_key) {
+                Some(st) => {
+                    if st.down_vk != side || other_mods_down {
+                        st.tainted = true;
+                    }
+                }
+                None => {
+                    map.insert(
+                        inst_key,
+                        ShiftHoldState {
+                            down_vk: side,
+                            down_at: now,
+                            tainted: other_mods_down,
+                            armed_for_key_up: false,
+                        },
+                    );
+                }
+            }
+        } else if let Some(st) = map.get_mut(&inst_key) {
+            st.tainted = true;
+        }
+    }
+}
+
+pub(crate) fn test_shift_key_up_at(
+    inst_key: usize,
+    vk: u32,
+    lparam: LPARAM,
+    mode_switch_key: &str,
+    has_multiple_modes: bool,
+    now: std::time::Instant,
+) -> bool {
+    let Some(side) = shift_side_id(vk, lparam) else {
+        return false;
+    };
+    let Some(mtx) = SHIFT_HOLD_STATES.get() else {
+        return false;
+    };
+    let Ok(mut map) = mtx.lock() else {
+        return false;
+    };
+    let norm = normalize_mode_switch_key(mode_switch_key);
+    let should_arm = match map.get(&inst_key) {
+        Some(st) if st.down_vk == side && !st.tainted && has_multiple_modes => match norm {
+            "shift" => true,
+            "capslock_and_long_shift" => {
+                now.saturating_duration_since(st.down_at).as_millis() >= SHIFT_LONG_PRESS_MS as u128
+            }
+            _ => false,
+        },
+        _ => false,
+    };
+    if should_arm {
+        if let Some(st) = map.get_mut(&inst_key) {
+            st.armed_for_key_up = true;
+        }
+        true
+    } else {
+        map.remove(&inst_key);
+        false
+    }
+}
+
+pub(crate) fn take_armed_shift_key_up(inst_key: usize, vk: u32, lparam: LPARAM) -> bool {
+    let Some(side) = shift_side_id(vk, lparam) else {
+        return false;
+    };
+    let Some(mtx) = SHIFT_HOLD_STATES.get() else {
+        return false;
+    };
+    let Ok(mut map) = mtx.lock() else {
+        return false;
+    };
+    match map.remove(&inst_key) {
+        Some(st) => st.armed_for_key_up && st.down_vk == side,
+        None => false,
+    }
+}
+
+pub(crate) fn dispatch_engine_backspace(engine: &mut RuhiEngine, is_ctrl: bool, is_shift: bool) {
+    if is_ctrl {
+        let _ = engine.pop_word();
+        return;
+    }
+    let bs_mode = engine.backspace_mode();
+    if is_shift {
+        if matches!(bs_mode.as_str(), "phonetic" | "char") {
+            let _ = engine.pop_component();
+        } else {
+            let _ = engine.pop_syllable();
+        }
+        return;
+    }
+    if bs_mode == "char"
+        && !engine.fsm.has_pending()
+        && !engine.is_latin_mode
+        && !matches!(
+            engine.keyboard_mode.as_str(),
+            "pinyin"
+                | "py"
+                | "hanyu"
+                | "tongyong"
+                | "hanyupinyin"
+                | "tongyongpinyin"
+                | "japanese"
+                | "jp"
+                | "romaji"
+                | "korean"
+                | "ko"
+                | "hangul"
+                | "romaja"
+        )
+    {
+        let _ = engine.pop_syllable();
+    } else {
+        let _ = engine.pop_component();
+    }
+}
 
 fn sync_korean_layout_from_raw(raw: &serde_json::Value) {
     let is_kr_dubeolsik = raw
@@ -719,6 +950,12 @@ fn cleanup_instance_side_tables(inst_key: usize, comp_key: usize) {
     }
     clear_western_leading_sigil(inst_key);
     clear_western_undo_pins(inst_key);
+    clear_shift_hold_state(inst_key);
+    if let Some(mtx) = INSTANCE_MODE_SWITCH_KEY_OVERRIDE.get() {
+        if let Ok(mut map) = mtx.lock() {
+            map.remove(&inst_key);
+        }
+    }
     set_tab_range_popup_active(inst_key, false);
     remove_composition_epoch(comp_key);
 }
@@ -728,6 +965,7 @@ fn apply_config_to_engine(eng: &mut RuhiEngine, cfg: &RuhiConfig) {
     eng.last_keyboard_mode = cfg.last_keyboard_mode.clone();
     eng.korean
         .set_dubeolsik_mode(KOREAN_LAYOUT_DUBEOLSIK.load(std::sync::atomic::Ordering::Relaxed));
+    eng.set_backspace_mode(current_backspace_mode());
     eng.set_enabled_keyboard_modes(cfg.enabled_keyboard_modes.clone());
     eng.set_western_languages(&cfg.western_languages);
     eng.backtick_inline_mode = cfg.backtick_inline_mode.clone();
@@ -1415,6 +1653,8 @@ pub fn load_ruhi_config(paths: &RuhiPaths) -> RuhiConfig {
                     );
                     if let Ok(raw) = serde_json::from_str::<serde_json::Value>(content) {
                         sync_korean_layout_from_raw(&raw);
+                        sync_mode_switch_key_from_raw(&raw);
+                        sync_backspace_mode_from_raw(&raw);
                         let env_default =
                             ruhi::router::neural_reranker::NeuralRerankerConfig::default();
                         let enabled = raw
@@ -2156,8 +2396,10 @@ impl ITfLangBarItemButton_Impl for RuhiLangBarItemButton_Impl {
                             "關於 RuhI 如喜 (&A)",
                         ),
                     };
+                    let ms_key = current_mode_switch_key();
+                    let ms_hint = crate::candidate_window::mode_switch_hotkey_hint_i18n(ms_key, ui_lang);
                     if show_english_item {
-                        let en_hotkey = if is_direct_en_caps { "CapsLock" } else { "Ctrl/Shift + CapsLock" };
+                        let en_hotkey = if is_direct_en_caps { ms_hint } else { "Ctrl/Shift + CapsLock" };
                         let en_lbl = if is_en_active {
                             format!("✓ {}\t{}", en_base_lbl, en_hotkey)
                         } else {
@@ -2168,7 +2410,7 @@ impl ITfLangBarItemButton_Impl for RuhiLangBarItemButton_Impl {
                     }
 
                     let has_multiple_modes = normalized_enabled.is_empty() || normalized_enabled.len() >= 2;
-                    if !is_direct_en_caps && !is_none_caps && has_multiple_modes {
+                    if !is_direct_en_caps && (!is_none_caps || ms_key == "shift") && has_multiple_modes {
                         if let Some(last_code) = crate::candidate_window::resolve_mru_toggle_target(
                             &cfg.keyboard_mode,
                             &cfg.last_keyboard_mode,
@@ -2176,7 +2418,7 @@ impl ITfLangBarItemButton_Impl for RuhiLangBarItemButton_Impl {
                         ) {
                             let (cur_badge, _) = crate::candidate_window::get_mode_badge_and_name_i18n(&cfg.keyboard_mode, false, ui_lang);
                             let (last_badge, _) = crate::candidate_window::get_mode_badge_and_name_i18n(&last_code, false, ui_lang);
-                            let mru_lbl = format!("   {} ({} ⇄ {})\tCapsLock", mru_prefix, cur_badge, last_badge);
+                            let mru_lbl = format!("   {} ({} ⇄ {})\t{}", mru_prefix, cur_badge, last_badge, ms_hint);
                             let mru_wide: Vec<u16> = mru_lbl.encode_utf16().collect();
                             let _ = menu.AddMenuItem(2008, 0, null_bmp, null_bmp, &mru_wide, std::ptr::null_mut());
                         }
@@ -2801,6 +3043,7 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                 // 當前視窗失去焦點時，立即隱藏輸入座，絕不在背景凍結殘留！
                 bump_composition_focus_epoch(&self.composition, None);
                 clear_western_leading_sigil(self.western_instance_key());
+                clear_shift_hold_state(self.western_instance_key());
                 self.hide_candidate_window();
                 set_last_caret_pos(CARET_UNPROBED, CARET_UNPROBED);
             }
@@ -2808,18 +3051,25 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
         })).unwrap_or_else(|_| Err(E_FAIL.into()))
     }
 
-    fn OnTestKeyDown(&self, pic: Option<&ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
+    fn OnTestKeyDown(&self, pic: Option<&ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             clear_tested_pwd_token();
             let vk = wparam.0 as u32;
+            let is_ctrl = unsafe { ((GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0) || ((GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0) };
+            let is_alt = unsafe { ((GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0) || ((GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0) };
+            let is_win = is_win_modifier_down();
+            record_shift_key_down_at(
+                self.western_instance_key(),
+                vk,
+                lparam,
+                is_ctrl || is_alt || is_win,
+                std::time::Instant::now(),
+            );
             if is_passthrough_non_typing_vk(vk) {
                 return Ok(BOOL::from(false));
             }
 
-            let is_ctrl = unsafe { ((GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0) || ((GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0) };
-            let is_alt = unsafe { ((GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0) || ((GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0) };
             let is_shift = unsafe { ((GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0) || ((GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0) };
-            let is_win = is_win_modifier_down();
             let is_altgr = !is_win && is_ctrl && is_alt && is_rmenu_down();
             let maybe_sym_hk = vk == 0xBC && is_ctrl && is_alt && !is_shift && !is_win;
 
@@ -3049,7 +3299,8 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                     .config
                     .lock()
                     .map(|c| c.capslock_switch == "none")
-                    .unwrap_or(false);
+                    .unwrap_or(false)
+                    || self.effective_mode_switch_key() == "shift";
                 let is_single_mode = self
                     .engine
                     .lock()
@@ -5177,13 +5428,7 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                         }
                         true
                     } else if engine.fsm.has_pending() || !engine.fsm.syllables.is_empty() || engine.is_latin_mode || !engine.raw_ascii_buffer.is_empty() {
-                        if is_ctrl {
-                            let _ = engine.pop_word();
-                        } else if is_shift {
-                            let _ = engine.pop_syllable();
-                        } else {
-                            let _ = engine.pop_component();
-                        }
+                        dispatch_engine_backspace(&mut engine, is_ctrl, is_shift);
                         true
                     } else {
                         false
@@ -5746,14 +5991,40 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
         })).unwrap_or_else(|_| Ok(BOOL::from(false)))
     }
 
-    fn OnTestKeyUp(&self, _pic: Option<&ITfContext>, _wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
+    fn OnTestKeyUp(&self, _pic: Option<&ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            Ok(BOOL::from(false))
+            let vk = wparam.0 as u32;
+            if shift_side_id(vk, lparam).is_none() {
+                return Ok(BOOL::from(false));
+            }
+            self.ensure_instance_upgraded();
+            self.check_reload_config();
+            let has_multiple_modes = self
+                .engine
+                .lock()
+                .map(|e| e.get_full_cycle_modes().len() > 1)
+                .unwrap_or(false);
+            let mode_sw = self.effective_mode_switch_key();
+            Ok(BOOL::from(test_shift_key_up_at(
+                self.western_instance_key(),
+                vk,
+                lparam,
+                mode_sw,
+                has_multiple_modes,
+                std::time::Instant::now(),
+            )))
         })).unwrap_or_else(|_| Ok(BOOL::from(false)))
     }
 
-    fn OnKeyUp(&self, _pic: Option<&ITfContext>, _wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
+    fn OnKeyUp(&self, pic: Option<&ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let vk = wparam.0 as u32;
+            if take_armed_shift_key_up(self.western_instance_key(), vk, lparam) {
+                if let Some(ctx) = pic {
+                    self.switch_keyboard_mode_action(ctx, "last_two")?;
+                    return Ok(BOOL::from(true));
+                }
+            }
             Ok(BOOL::from(false))
         })).unwrap_or_else(|_| Ok(BOOL::from(false)))
     }
@@ -5899,7 +6170,8 @@ impl RuhiTextService_Impl {
             .config
             .lock()
             .map(|c| c.capslock_switch == "none")
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || self.effective_mode_switch_key() == "shift";
         let is_caps_effective = capslock_none && is_caps_on;
         let is_numlock_on = unsafe { (GetKeyState(VK_NUMLOCK.0 as i32) as u16 & 0x0001) != 0 };
         let hkl = unsafe { GetKeyboardLayout(0) };
@@ -6072,7 +6344,8 @@ impl RuhiTextService_Impl {
                 .config
                 .lock()
                 .map(|c| c.capslock_switch == "none")
-                .unwrap_or(false);
+                .unwrap_or(false)
+                || self.effective_mode_switch_key() == "shift";
             let is_single_mode = self
                 .engine
                 .lock()
@@ -7188,6 +7461,33 @@ impl RuhiTextService_Impl {
 
     fn western_instance_key(&self) -> usize {
         std::sync::Arc::as_ptr(&self.client_id) as usize
+    }
+
+    fn effective_mode_switch_key(&self) -> &'static str {
+        if let Some(mtx) = INSTANCE_MODE_SWITCH_KEY_OVERRIDE.get() {
+            if let Ok(map) = mtx.lock() {
+                if let Some(&v) = map.get(&self.western_instance_key()) {
+                    return v;
+                }
+            }
+        }
+        current_mode_switch_key()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_instance_mode_switch_key_override(&self, val: Option<&str>) {
+        let mtx = INSTANCE_MODE_SWITCH_KEY_OVERRIDE
+            .get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+        if let Ok(mut map) = mtx.lock() {
+            match val {
+                Some(v) => {
+                    map.insert(self.western_instance_key(), normalize_mode_switch_key(v));
+                }
+                None => {
+                    map.remove(&self.western_instance_key());
+                }
+            }
+        }
     }
 
     fn set_last_western_autocorrect(&self, rollback: Option<WesternSpaceRollback>) {
@@ -9976,11 +10276,17 @@ impl RuhiTextService_Impl {
                 .unwrap_or(false);
             let kr_dubeolsik_desired =
                 KOREAN_LAYOUT_DUBEOLSIK.load(std::sync::atomic::Ordering::Relaxed);
-            let needs_kr_layout_sync = self
+            let bs_mode_desired = current_backspace_mode();
+            let (needs_kr_layout_sync, needs_bs_mode_sync) = self
                 .engine
                 .lock()
-                .map(|e| e.korean.is_dubeolsik_mode() != kr_dubeolsik_desired)
-                .unwrap_or(false);
+                .map(|e| {
+                    (
+                        e.korean.is_dubeolsik_mode() != kr_dubeolsik_desired,
+                        e.backspace_mode() != bs_mode_desired,
+                    )
+                })
+                .unwrap_or((false, false));
             if needs_instance_sync {
                 if let Ok(mut eng) = self.engine.lock() {
                     apply_config_to_engine(&mut eng, &new_cfg);
@@ -9994,9 +10300,14 @@ impl RuhiTextService_Impl {
                     *cfg_guard = new_cfg;
                 }
                 notify_langbar_mode_update();
-            } else if needs_kr_layout_sync {
+            } else if needs_kr_layout_sync || needs_bs_mode_sync {
                 if let Ok(mut eng) = self.engine.lock() {
-                    eng.korean.set_dubeolsik_mode(kr_dubeolsik_desired);
+                    if needs_kr_layout_sync {
+                        eng.korean.set_dubeolsik_mode(kr_dubeolsik_desired);
+                    }
+                    if needs_bs_mode_sync {
+                        eng.set_backspace_mode(bs_mode_desired);
+                    }
                 }
             }
         }
@@ -12780,5 +13091,203 @@ mod tests {
         check_ji3("standard", false);
         check_ji3("auto", true);
         check_ji3("auto", false);
+    }
+
+    #[test]
+    fn test_mode_switch_key_shift_hold_tap_taint_repeat_and_caps_passthrough_261216() {
+        let svc = make_p1_t4_test_svc("hsu");
+        let inst = svc.western_instance_key();
+        let t0 = std::time::Instant::now();
+        let lp_lshift = LPARAM((0x2A << 16) as isize);
+        let lp_rshift = LPARAM((0x36 << 16) as isize);
+
+        // 1. capslock_and_long_shift：100ms 短按不觸發
+        clear_shift_hold_state(inst);
+        record_shift_key_down_at(inst, 0x10, lp_lshift, false, t0);
+        assert!(
+            !test_shift_key_up_at(
+                inst,
+                0x10,
+                lp_lshift,
+                "capslock_and_long_shift",
+                true,
+                t0 + std::time::Duration::from_millis(100),
+            ),
+            "capslock_and_long_shift 下短按 Shift (100ms) 不得觸發切換"
+        );
+        assert!(!take_armed_shift_key_up(inst, 0x10, lp_lshift));
+
+        // 2. 長按自動重複 KeyDown 不得重設 down_at，滿 350ms 放開時精準觸發且單次放開不重複觸發
+        record_shift_key_down_at(inst, 0x10, lp_rshift, false, t0);
+        record_shift_key_down_at(
+            inst,
+            0xA1,
+            lp_rshift,
+            false,
+            t0 + std::time::Duration::from_millis(260),
+        );
+        assert!(
+            test_shift_key_up_at(
+                inst,
+                0x10,
+                lp_rshift,
+                "capslock_and_long_shift",
+                true,
+                t0 + std::time::Duration::from_millis(SHIFT_LONG_PRESS_MS),
+            ),
+            "長按 Shift 滿 350ms 且含重複 KeyDown 時應觸發切換"
+        );
+        assert!(take_armed_shift_key_up(inst, 0x10, lp_rshift));
+        assert!(!take_armed_shift_key_up(inst, 0x10, lp_rshift), "不得重複觸發第二次");
+
+        // 3. 期間夾雜其他鍵、對側 Shift 或 Ctrl 修飾鍵 -> 標記 tainted，放開不得觸發
+        record_shift_key_down_at(inst, 0xA0, lp_lshift, false, t0);
+        record_shift_key_down_at(inst, 0x41, LPARAM(0), false, t0 + std::time::Duration::from_millis(40));
+        assert!(
+            !test_shift_key_up_at(
+                inst,
+                0xA0,
+                lp_lshift,
+                "capslock_and_long_shift",
+                true,
+                t0 + std::time::Duration::from_millis(500),
+            ),
+            "長按期間夾雜輸入鍵不得觸發模式切換"
+        );
+
+        record_shift_key_down_at(inst, 0xA0, lp_lshift, false, t0);
+        record_shift_key_down_at(inst, 0xA1, lp_rshift, false, t0 + std::time::Duration::from_millis(50));
+        assert!(!test_shift_key_up_at(
+            inst,
+            0xA0,
+            lp_lshift,
+            "capslock_and_long_shift",
+            true,
+            t0 + std::time::Duration::from_millis(450),
+        ));
+
+        record_shift_key_down_at(inst, 0xA0, lp_lshift, true, t0);
+        assert!(!test_shift_key_up_at(
+            inst,
+            0xA0,
+            lp_lshift,
+            "shift",
+            true,
+            t0 + std::time::Duration::from_millis(30),
+        ));
+
+        // 4. capslock 模式：即使長按 500ms 亦不得觸發
+        record_shift_key_down_at(inst, 0xA0, lp_lshift, false, t0);
+        assert!(!test_shift_key_up_at(
+            inst,
+            0xA0,
+            lp_lshift,
+            "capslock",
+            true,
+            t0 + std::time::Duration::from_millis(500),
+        ));
+
+        // 5. shift 模式：短按立即觸發，且單按 CapsLock 直接放行並保留原生大寫鎖定效果
+        record_shift_key_down_at(inst, 0xA0, lp_lshift, false, t0);
+        assert!(test_shift_key_up_at(
+            inst,
+            0xA0,
+            lp_lshift,
+            "shift",
+            true,
+            t0 + std::time::Duration::from_millis(40),
+        ));
+        assert!(take_armed_shift_key_up(inst, 0xA0, lp_lshift));
+
+        {
+            let mut cfg = svc.config.lock().unwrap();
+            cfg.capslock_switch = "chinese_english".to_string();
+        }
+        svc.set_instance_mode_switch_key_override(Some("shift"));
+        assert!(
+            !svc.evaluate_test_key_down_with_mods(0x14, false, false, false, false, false, false),
+            "mode_switch_key=shift 時單按 CapsLock 必須放行還原系統原生大小寫鎖定"
+        );
+        assert!(
+            svc.evaluate_test_key_down_with_mods(0x14, true, false, false, false, false, false),
+            "mode_switch_key=shift 時 Ctrl+CapsLock 仍可循環切換模式"
+        );
+        {
+            let mut eng = svc.engine.lock().unwrap();
+            eng.set_keyboard_mode("english");
+        }
+        let trans_caps = svc.translate_vk_in_english_mode(0x41, false, false, true, false);
+        assert_eq!(
+            trans_caps,
+            EnglishVkTranslation::Text("A".to_string()),
+            "mode_switch_key=shift 下系統 CapsLock 亮起應正常輸出大寫"
+        );
+        svc.set_instance_mode_switch_key_override(None);
+
+        assert_eq!(normalize_mode_switch_key("caps_only"), "capslock");
+        assert_eq!(normalize_mode_switch_key("short_shift"), "shift");
+        assert_eq!(normalize_mode_switch_key("unknown"), "capslock_and_long_shift");
+    }
+
+    #[test]
+    fn test_backspace_mode_three_tier_char_phonetic_dispatch_261216() {
+        let _guard = TEST_KR_LAYOUT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let mut eng = RuhiEngine::new();
+        eng.enable_mixed_english = false;
+        eng.transitions.disabled_rules.insert("neural_reranker".to_string());
+        eng.set_keyboard_mode("standard");
+
+        // 1. three_tier：BackSpace 刪注音（未完成字時）與已完成字退回注音、Shift+BackSpace 刪整字、Ctrl+BackSpace 刪整詞
+        eng.set_backspace_mode("three_tier");
+        for ch in "ji3u3".chars() {
+            let _ = eng.process_key(ch);
+        }
+        assert_eq!(eng.get_display_text(), "我以");
+        dispatch_engine_backspace(&mut eng, false, false);
+        assert_eq!(eng.fsm.syllables.len(), 1);
+        assert!(eng.fsm.has_pending(), "three_tier 單按 BackSpace 應退回前字注音符號");
+        dispatch_engine_backspace(&mut eng, false, true);
+        assert_eq!(eng.get_display_text(), "我");
+        assert!(!eng.fsm.has_pending(), "three_tier Shift+BackSpace 應清除未完成注音並保留前字");
+
+        // 2. char（酷音刪字）：已完成字單按 BackSpace 直接刪整字；未完成注音先退符號；Shift+BackSpace 退符號
+        eng.reset_buffer();
+        eng.set_backspace_mode("char");
+        for ch in "ji3u3".chars() {
+            let _ = eng.process_key(ch);
+        }
+        assert_eq!(eng.get_display_text(), "我以");
+        dispatch_engine_backspace(&mut eng, false, false);
+        assert_eq!(eng.get_display_text(), "我");
+        assert!(!eng.fsm.has_pending(), "char 模式已完成字單按 BackSpace 應直接刪整字");
+        dispatch_engine_backspace(&mut eng, false, true);
+        assert!(eng.fsm.has_pending(), "char 模式 Shift+BackSpace 應退回注音符號供微調");
+
+        // 3. phonetic（GBoard）：BackSpace 與 Shift+BackSpace 皆退注音符號
+        eng.reset_buffer();
+        eng.set_backspace_mode("phonetic");
+        for ch in "ji3".chars() {
+            let _ = eng.process_key(ch);
+        }
+        dispatch_engine_backspace(&mut eng, false, true);
+        assert!(eng.fsm.has_pending(), "phonetic 模式 Shift+BackSpace 應退回注音符號");
+
+        // 4. Ctrl+BackSpace 於三種模式下皆執行刪詞（整詞／最後一個分詞段）
+        for mode in ["three_tier", "char", "phonetic"] {
+            eng.reset_buffer();
+            eng.set_backspace_mode(mode);
+            for ch in "ji3u3".chars() {
+                let _ = eng.process_key(ch);
+            }
+            let before_len = eng.fsm.syllables.len();
+            dispatch_engine_backspace(&mut eng, true, false);
+            assert!(
+                eng.fsm.syllables.len() < before_len && !eng.fsm.has_pending(),
+                "mode={mode}: Ctrl+BackSpace 應至少刪除最後一個詞段且不殘留未完成注音"
+            );
+        }
+
+        // 5. 確認 COM ABI Hash 未發生任何變動
+        assert_eq!(compute_layer_a_abi_hash(), 4856998415342727162u64);
     }
 }

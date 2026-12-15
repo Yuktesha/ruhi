@@ -352,6 +352,9 @@ mod win_server {
     const ERROR_PIPE_CONNECTED: u32 = 535;
     const ERROR_ALREADY_EXISTS: u32 = 183;
     const SDDL_REVISION_1: u32 = 1;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const OPEN_EXISTING: u32 = 3;
 
     #[repr(C)]
     struct SecurityAttributes {
@@ -366,6 +369,15 @@ mod win_server {
             lpMutexAttributes: *const c_void,
             bInitialOwner: i32,
             lpName: *const u16,
+        ) -> isize;
+        fn CreateFileW(
+            lpFileName: *const u16,
+            dwDesiredAccess: u32,
+            dwShareMode: u32,
+            lpSecurityAttributes: *const c_void,
+            dwCreationDisposition: u32,
+            dwFlagsAndAttributes: u32,
+            hTemplateFile: isize,
         ) -> isize;
         fn CreateNamedPipeW(
             lpName: *const u16,
@@ -482,11 +494,24 @@ mod win_server {
         r2l_model: Option<&RlnmModel>,
         pool: &RlnmThreadPool,
         once: bool,
+        idle_timeout_secs: u64,
     ) -> Result<(), String> {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
         let _singleton_guard = if !once {
-            let mut mname: Vec<u16> = "Local\\RuhI_NeuralReranker_Singleton_v1"
-                .encode_utf16()
-                .collect();
+            let singleton_name = if pipe_name == DEFAULT_PIPE_NAME {
+                "Local\\RuhI_NeuralReranker_Singleton_v1".to_string()
+            } else {
+                let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+                for b in pipe_name.as_bytes() {
+                    h ^= *b as u64;
+                    h = h.wrapping_mul(0x1000_0000_01b3);
+                }
+                format!("Local\\RuhI_NeuralReranker_Pipe_{:016x}", h)
+            };
+            let mut mname: Vec<u16> = singleton_name.encode_utf16().collect();
             mname.push(0);
             let h_mtx = unsafe { CreateMutexW(core::ptr::null(), 1, mname.as_ptr()) };
             if h_mtx == 0 {
@@ -557,11 +582,12 @@ mod win_server {
             "l2r-only"
         };
         println!(
-            "[ruhi_reranker] 已就緒: pipe={}, mode={}, workers={}, vocab={}",
+            "[ruhi_reranker] 已就緒: pipe={}, mode={}, workers={}, vocab={}, idle_timeout={}s",
             pipe_name,
             mode_str,
             total_workers,
-            model.cfg.vocab_size
+            model.cfg.vocab_size,
+            if once { 0 } else { idle_timeout_secs }
         );
 
         let h_pipe = unsafe {
@@ -581,10 +607,79 @@ mod win_server {
         }
         let _pipe_guard = HandleGuard(h_pipe);
 
+        let start_ts = Instant::now();
+        let last_activity_ms = Arc::new(AtomicU64::new(0));
+        let shutdown_flag = Arc::new(AtomicBool::new(false));
+        let stop_watchdog = Arc::new(AtomicBool::new(false));
+
+        let watchdog_handle = if !once && idle_timeout_secs > 0 {
+            let last_act_w = Arc::clone(&last_activity_ms);
+            let shutdown_w = Arc::clone(&shutdown_flag);
+            let stop_w = Arc::clone(&stop_watchdog);
+            let wide_pipe_w = wide_pipe.clone();
+            let timeout_ms = idle_timeout_secs.saturating_mul(1000);
+            Some(std::thread::spawn(move || {
+                while !stop_w.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(250));
+                    if stop_w.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let now_ms = start_ts.elapsed().as_millis() as u64;
+                    let elapsed = now_ms.saturating_sub(last_act_w.load(Ordering::Relaxed));
+                    if elapsed >= timeout_ms {
+                        shutdown_w.store(true, Ordering::SeqCst);
+                        while !stop_w.load(Ordering::Relaxed) {
+                            let h_wake = unsafe {
+                                CreateFileW(
+                                    wide_pipe_w.as_ptr(),
+                                    GENERIC_READ | GENERIC_WRITE,
+                                    0,
+                                    core::ptr::null(),
+                                    OPEN_EXISTING,
+                                    0,
+                                    0,
+                                )
+                            };
+                            if h_wake != 0 && h_wake != INVALID_HANDLE_VALUE {
+                                unsafe {
+                                    CloseHandle(h_wake);
+                                }
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                        break;
+                    }
+                }
+            }))
+        } else {
+            None
+        };
+
         loop {
+            if shutdown_flag.load(Ordering::SeqCst) {
+                println!(
+                    "[ruhi_reranker] 閒置逾時 ({}s)，自動安全退場。",
+                    idle_timeout_secs
+                );
+                break;
+            }
             let connected = unsafe { ConnectNamedPipe(h_pipe, core::ptr::null_mut()) } != 0
                 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
+            if shutdown_flag.load(Ordering::SeqCst) {
+                if connected {
+                    unsafe {
+                        DisconnectNamedPipe(h_pipe);
+                    }
+                }
+                println!(
+                    "[ruhi_reranker] 閒置逾時 ({}s)，自動安全退場。",
+                    idle_timeout_secs
+                );
+                break;
+            }
             if connected {
+                last_activity_ms.store(start_ts.elapsed().as_millis() as u64, Ordering::Relaxed);
                 let mut len_buf = [0u8; 4];
                 if read_exact_pipe(h_pipe, &mut len_buf) {
                     let plen = u32::from_le_bytes(len_buf) as usize;
@@ -612,10 +707,15 @@ mod win_server {
                 unsafe {
                     DisconnectNamedPipe(h_pipe);
                 }
+                last_activity_ms.store(start_ts.elapsed().as_millis() as u64, Ordering::Relaxed);
                 if once {
                     break;
                 }
             }
+        }
+        stop_watchdog.store(true, Ordering::Relaxed);
+        if let Some(handle) = watchdog_handle {
+            let _ = handle.join();
         }
         Ok(())
     }
@@ -898,6 +998,7 @@ fn main() {
         r2l_model.as_ref(),
         &pool,
         do_once,
+        idle_timeout_secs,
     ) {
         eprintln!("[錯誤] Named Pipe 服務失敗: {}", e);
         std::process::exit(1);

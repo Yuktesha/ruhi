@@ -3956,6 +3956,72 @@ pub fn save_shift_down_mode(mode: &str) {
     broadcast_tray_update();
 }
 
+pub(crate) fn mode_switch_hotkey_hint_i18n(mode_switch_key: &str, ui_lang: &str) -> &'static str {
+    match crate::service::normalize_mode_switch_key(mode_switch_key) {
+        "shift" => match ui_lang {
+            "en-US" => "Tap Shift",
+            "ja-JP" => "Shift 単押し",
+            "ko-KR" => "Shift 단독",
+            _ => "單按 Shift",
+        },
+        "capslock" => "CapsLock",
+        _ => match ui_lang {
+            "en-US" => "CapsLock / Hold Shift",
+            "ja-JP" => "CapsLock／Shift 長押し",
+            "ko-KR" => "CapsLock / Shift 길게",
+            _ => "CapsLock／長按 Shift",
+        },
+    }
+}
+
+pub fn save_mode_switch_key(mode_switch_key: &str) {
+    let norm = crate::service::normalize_mode_switch_key(mode_switch_key);
+    let paths = crate::service::RuhiPaths::resolve();
+    let mut flat_targets = vec![
+        paths.config.clone(),
+        paths.sandbox_dir.join("scripts").join("config.json"),
+        paths.sandbox_dir.join("dist").join("config.json"),
+    ];
+    flat_targets.dedup();
+    for cfg_path in &flat_targets {
+        if cfg_path.exists() {
+            if let Ok(content) = std::fs::read_to_string(cfg_path) {
+                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(content.trim_start_matches('\u{feff}')) {
+                    val["mode_switch_key"] = serde_json::Value::from(norm);
+                    if let Ok(new_content) = serde_json::to_string_pretty(&val) {
+                        let _ = std::fs::write(cfg_path, new_content);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut studio_targets = vec![
+        paths.sandbox_dir.join("settings_config.json"),
+        paths.sandbox_dir.join("scripts").join("settings_config.json"),
+        paths.sandbox_dir.join("dist").join("settings_config.json"),
+    ];
+    studio_targets.dedup();
+    for st_path in &studio_targets {
+        if st_path.exists() {
+            if let Ok(content) = std::fs::read_to_string(st_path) {
+                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(content.trim_start_matches('\u{feff}')) {
+                    if let Some(kb) = val.get_mut("keyboard").and_then(|v| v.as_object_mut()) {
+                        kb.insert("mode_switch_key".to_string(), serde_json::Value::from(norm));
+                        if let Ok(new_content) = serde_json::to_string_pretty(&val) {
+                            let _ = std::fs::write(st_path, new_content);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    crate::service::set_mode_switch_key_runtime(norm);
+    crate::service::invalidate_config_cache();
+    broadcast_tray_update();
+}
+
 pub fn save_capslock_switch_mode(capslock_switch: &str) {
     let paths = crate::service::RuhiPaths::resolve();
     let mut flat_targets = vec![
@@ -4728,14 +4794,16 @@ pub unsafe fn show_taskbar_ri_menu(pt_opt: Option<POINT>) {
             }
             let is_direct_en_caps = latest_cfg.capslock_switch == "english_direct";
             let is_none_caps = latest_cfg.capslock_switch == "none";
+            let ms_key = crate::service::current_mode_switch_key();
+            let ms_hint = mode_switch_hotkey_hint_i18n(ms_key, menu_ui_lang);
             if show_english_item {
                 let en_label = match menu_ui_lang {
-                    "en-US" => if is_direct_en_caps { "Pan-European / Roman (EU)\tCapsLock" } else { "Pan-European / Roman (EU)\tCtrl/Shift + CapsLock" },
-                    "ja-JP" => if is_direct_en_caps { "汎欧州／ローマ字モード (欧)\tCapsLock" } else { "汎欧州／ローマ字モード (欧)\tCtrl/Shift + CapsLock" },
-                    "ko-KR" => if is_direct_en_caps { "범유럽 / 로마자 모드 (EU)\tCapsLock" } else { "범유럽 / 로마자 모드 (EU)\tCtrl/Shift + CapsLock" },
-                    _ => if is_direct_en_caps { "泛歐／羅馬字模式 (歐)\tCapsLock" } else { "泛歐／羅馬字模式 (歐)\tCtrl/Shift + CapsLock" },
+                    "en-US" => if is_direct_en_caps { format!("Pan-European / Roman (EU)\t{}", ms_hint) } else { "Pan-European / Roman (EU)\tCtrl/Shift + CapsLock".to_string() },
+                    "ja-JP" => if is_direct_en_caps { format!("汎欧州／ローマ字モード (欧)\t{}", ms_hint) } else { "汎欧州／ローマ字モード (欧)\tCtrl/Shift + CapsLock".to_string() },
+                    "ko-KR" => if is_direct_en_caps { format!("범유럽 / 로마자 모드 (EU)\t{}", ms_hint) } else { "범유럽 / 로마자 모드 (EU)\tCtrl/Shift + CapsLock".to_string() },
+                    _ => if is_direct_en_caps { format!("泛歐／羅馬字模式 (歐)\t{}", ms_hint) } else { "泛歐／羅馬字模式 (歐)\tCtrl/Shift + CapsLock".to_string() },
                 };
-                append_themed_menu_item(hmenu, &mut menu_ctx, 2006, en_label, is_en_active, None);
+                append_themed_menu_item(hmenu, &mut menu_ctx, 2006, &en_label, is_en_active, None);
             }
 
             let (cur_badge, _) = get_mode_badge_and_name_i18n(&latest_cfg.keyboard_mode, false, menu_ui_lang);
@@ -4746,14 +4814,14 @@ pub unsafe fn show_taskbar_ri_menu(pt_opt: Option<POINT>) {
             );
 
             let has_multiple_modes = normalized_enabled.is_empty() || normalized_enabled.len() >= 2;
-            if !is_direct_en_caps && !is_none_caps && has_multiple_modes {
+            if !is_direct_en_caps && (!is_none_caps || ms_key == "shift") && has_multiple_modes {
                 if let Some(ref last_code) = last_code_opt {
                     let (last_badge, _) = get_mode_badge_and_name_i18n(last_code, false, menu_ui_lang);
                     let mru_label = match menu_ui_lang {
-                        "en-US" => format!("Quick Toggle Last Two Modes ({} ⇄ {})\tCapsLock", cur_badge, last_badge),
-                        "ja-JP" => format!("直近 2 モードの高速切替 ({} ⇄ {})\tCapsLock", cur_badge, last_badge),
-                        "ko-KR" => format!("최근 두 입력 모드 빠른 전환 ({} ⇄ {})\tCapsLock", cur_badge, last_badge),
-                        _ => format!("最後兩種輸入模式快速切換 ({} ⇄ {})\tCapsLock", cur_badge, last_badge),
+                        "en-US" => format!("Quick Toggle Last Two Modes ({} ⇄ {})\t{}", cur_badge, last_badge, ms_hint),
+                        "ja-JP" => format!("直近 2 モードの高速切替 ({} ⇄ {})\t{}", cur_badge, last_badge, ms_hint),
+                        "ko-KR" => format!("최근 두 입력 모드 빠른 전환 ({} ⇄ {})\t{}", cur_badge, last_badge, ms_hint),
+                        _ => format!("最後兩種輸入模式快速切換 ({} ⇄ {})\t{}", cur_badge, last_badge, ms_hint),
                     };
                     append_themed_menu_item(hmenu, &mut menu_ctx, 2008, &mru_label, false, None);
                 }
@@ -4825,6 +4893,41 @@ pub unsafe fn show_taskbar_ri_menu(pt_opt: Option<POINT>) {
                     },
                 };
                 append_themed_menu_item(hmenu, &mut menu_ctx, 0, sub_title, false, Some(caps_cfg_menu));
+            }
+
+            // 中英／模式切換觸發鍵子選單 (2021 / 2022 / 2023)
+            if let Ok(ms_menu) = CreatePopupMenu() {
+                let (opt_both, opt_caps, opt_shift, ms_title) = match menu_ui_lang {
+                    "en-US" => (
+                        "CapsLock + Hold Shift (350ms)\tRecommended (RDP/VNC safe)",
+                        "CapsLock Only\tNever trigger on Shift",
+                        "Tap Shift\tPassthrough OS CapsLock",
+                        format!("Mode Switch Trigger: {}...", ms_hint),
+                    ),
+                    "ja-JP" => (
+                        "CapsLock ＋ Shift 長押し (350ms)\t推奨 (リモートデスクトップ対応)",
+                        "CapsLock のみ\tShift では切り替えない",
+                        "Shift 単押し\tシステム CapsLock を維持",
+                        format!("モード切替トリガー：{}...", ms_hint),
+                    ),
+                    "ko-KR" => (
+                        "CapsLock + Shift 길게 누르기 (350ms)\t권장 (원격 데스크톱 호환)",
+                        "CapsLock 단독\tShift로 전환 안 함",
+                        "Shift 단독\t시스템 CapsLock 유지",
+                        format!("모드 전환 트리거: {}...", ms_hint),
+                    ),
+                    _ => (
+                        "CapsLock ＋ 長按 Shift (350ms)\t推薦（相容遠端桌面）",
+                        "僅 CapsLock\t單按或長按 Shift 皆不觸發",
+                        "單按 Shift\t放行系統原生大小寫鎖定 CapsLock",
+                        format!("模式切換觸發鍵：{}...", ms_hint),
+                    ),
+                };
+                append_themed_menu_item(ms_menu, &mut menu_ctx, 2021, opt_both, ms_key == "capslock_and_long_shift", None);
+                append_themed_menu_item(ms_menu, &mut menu_ctx, 2022, opt_caps, ms_key == "capslock", None);
+                append_themed_menu_item(ms_menu, &mut menu_ctx, 2023, opt_shift, ms_key == "shift", None);
+                apply_themed_menu_info(ms_menu, bg_brush);
+                append_themed_menu_item(hmenu, &mut menu_ctx, 0, &ms_title, false, Some(ms_menu));
             }
 
             append_themed_menu_separator(hmenu, &mut menu_ctx);
@@ -4945,6 +5048,12 @@ pub unsafe fn show_taskbar_ri_menu(pt_opt: Option<POINT>) {
                 save_capslock_switch_mode("chinese_english");
             } else if cmd_id == 2014 {
                 save_capslock_switch_mode("none");
+            } else if cmd_id == 2021 {
+                save_mode_switch_key("capslock_and_long_shift");
+            } else if cmd_id == 2022 {
+                save_mode_switch_key("capslock");
+            } else if cmd_id == 2023 {
+                save_mode_switch_key("shift");
             }
             if let Some(m) = mode_code_from_menu_cmd_id(cmd_id as u32) {
                 save_keyboard_mode(m);
