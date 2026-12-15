@@ -181,6 +181,15 @@ fi
 if [ -f "$ROOT/assets/ruhi_48.png" ]; then
     install -Dm644 "$ROOT/assets/ruhi_48.png" "$STAGE_DIR/icons/ruhi_48.png"
 fi
+if [ -f "$ROOT/assets/ruhi-settings.svg" ]; then
+    install -Dm644 "$ROOT/assets/ruhi-settings.svg" "$STAGE_DIR/icons/ruhi-settings.svg"
+fi
+if [ -f "$ROOT/assets/ruhi-settings.png" ]; then
+    install -Dm644 "$ROOT/assets/ruhi-settings.png" "$STAGE_DIR/icons/ruhi-settings.png"
+fi
+if [ -f "$ROOT/assets/ruhi-settings_48.png" ]; then
+    install -Dm644 "$ROOT/assets/ruhi-settings_48.png" "$STAGE_DIR/icons/ruhi-settings_48.png"
+fi
 
 if [ "$HAS_FCITX5" -eq 1 ]; then
     mkdir -p "$STAGE_DIR/fcitx5/addon" "$STAGE_DIR/fcitx5/inputmethod"
@@ -208,7 +217,8 @@ Name[zh_TW]=如喜偏好設定中心
 Comment=Configure RuhI Input Method appearance, keyboard, and lexicon
 Comment[zh_TW]=設定如喜輸入法之外觀、字體、鍵盤切換與自訂詞庫
 Exec=ruhi-settings
-Icon=ruhi
+Icon=ruhi-settings
+StartupWMClass=ruhi-settings
 Terminal=false
 Categories=Settings;Utility;
 EOF
@@ -346,6 +356,15 @@ if [ "$MODE" = "system" ]; then
     if [ -f "$PKG_DIR/icons/ruhi_48.png" ]; then
         $SUDO install -Dm644 "$PKG_DIR/icons/ruhi_48.png" "/usr/share/icons/hicolor/48x48/apps/ruhi.png"
     fi
+    if [ -f "$PKG_DIR/icons/ruhi-settings.svg" ]; then
+        $SUDO install -Dm644 "$PKG_DIR/icons/ruhi-settings.svg" "/usr/share/icons/hicolor/scalable/apps/ruhi-settings.svg"
+    fi
+    if [ -f "$PKG_DIR/icons/ruhi-settings.png" ]; then
+        $SUDO install -Dm644 "$PKG_DIR/icons/ruhi-settings.png" "/usr/share/icons/hicolor/128x128/apps/ruhi-settings.png"
+    fi
+    if [ -f "$PKG_DIR/icons/ruhi-settings_48.png" ]; then
+        $SUDO install -Dm644 "$PKG_DIR/icons/ruhi-settings_48.png" "/usr/share/icons/hicolor/48x48/apps/ruhi-settings.png"
+    fi
     $SUDO mkdir -p "/usr/share/ruhi/data"
     $SUDO cp -a "$PKG_DIR/data/." "/usr/share/ruhi/data/"
 
@@ -386,6 +405,15 @@ else
     fi
     if [ -f "$PKG_DIR/icons/ruhi_48.png" ]; then
         install -Dm644 "$PKG_DIR/icons/ruhi_48.png" "$HOME/.local/share/icons/hicolor/48x48/apps/ruhi.png"
+    fi
+    if [ -f "$PKG_DIR/icons/ruhi-settings.svg" ]; then
+        install -Dm644 "$PKG_DIR/icons/ruhi-settings.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/ruhi-settings.svg"
+    fi
+    if [ -f "$PKG_DIR/icons/ruhi-settings.png" ]; then
+        install -Dm644 "$PKG_DIR/icons/ruhi-settings.png" "$HOME/.local/share/icons/hicolor/128x128/apps/ruhi-settings.png"
+    fi
+    if [ -f "$PKG_DIR/icons/ruhi-settings_48.png" ]; then
+        install -Dm644 "$PKG_DIR/icons/ruhi-settings_48.png" "$HOME/.local/share/icons/hicolor/48x48/apps/ruhi-settings.png"
     fi
     mkdir -p "$HOME/.local/share/ruhi/data"
     cp -a "$PKG_DIR/data/." "$HOME/.local/share/ruhi/data/"
@@ -479,6 +507,9 @@ if [ "$MODE" = "system" ]; then
         "/usr/share/icons/hicolor/scalable/apps/ruhi.svg" \
         "/usr/share/icons/hicolor/128x128/apps/ruhi.png" \
         "/usr/share/icons/hicolor/48x48/apps/ruhi.png" \
+        "/usr/share/icons/hicolor/scalable/apps/ruhi-settings.svg" \
+        "/usr/share/icons/hicolor/128x128/apps/ruhi-settings.png" \
+        "/usr/share/icons/hicolor/48x48/apps/ruhi-settings.png" \
         "/usr/share/icons/hicolor/scalable/apps/fcitx-ruhi.svg" \
         "/usr/share/icons/hicolor/128x128/apps/fcitx-ruhi.png"
     $SUDO rm -rf "/usr/share/ruhi"
@@ -497,6 +528,9 @@ else
         "$HOME/.local/share/icons/hicolor/scalable/apps/ruhi.svg" \
         "$HOME/.local/share/icons/hicolor/128x128/apps/ruhi.png" \
         "$HOME/.local/share/icons/hicolor/48x48/apps/ruhi.png" \
+        "$HOME/.local/share/icons/hicolor/scalable/apps/ruhi-settings.svg" \
+        "$HOME/.local/share/icons/hicolor/128x128/apps/ruhi-settings.png" \
+        "$HOME/.local/share/icons/hicolor/48x48/apps/ruhi-settings.png" \
         "$HOME/.local/share/icons/hicolor/scalable/apps/fcitx-ruhi.svg" \
         "$HOME/.local/share/icons/hicolor/128x128/apps/fcitx-ruhi.png"
     if [ -f "/usr/share/ibus/component/ruhi.xml" ] && grep -q "$HOME/.local/libexec/ibus-engine-ruhi" "/usr/share/ibus/component/ruhi.xml" 2>/dev/null; then
@@ -617,6 +651,15 @@ EOF
     if [ -f "$STAGE_DIR/icons/ruhi_48.png" ]; then
         install -Dm644 "$STAGE_DIR/icons/ruhi_48.png" "$DEB_STAGE/usr/share/icons/hicolor/48x48/apps/ruhi.png"
     fi
+    if [ -f "$STAGE_DIR/icons/ruhi-settings.svg" ]; then
+        install -Dm644 "$STAGE_DIR/icons/ruhi-settings.svg" "$DEB_STAGE/usr/share/icons/hicolor/scalable/apps/ruhi-settings.svg"
+    fi
+    if [ -f "$STAGE_DIR/icons/ruhi-settings.png" ]; then
+        install -Dm644 "$STAGE_DIR/icons/ruhi-settings.png" "$DEB_STAGE/usr/share/icons/hicolor/128x128/apps/ruhi-settings.png"
+    fi
+    if [ -f "$STAGE_DIR/icons/ruhi-settings_48.png" ]; then
+        install -Dm644 "$STAGE_DIR/icons/ruhi-settings_48.png" "$DEB_STAGE/usr/share/icons/hicolor/48x48/apps/ruhi-settings.png"
+    fi
     cp -a "$STAGE_DIR/data/." "$DEB_STAGE/usr/share/ruhi/data/"
     copy_deb_docs "$DEB_STAGE/usr/share/doc/ibus-ruhi"
 
@@ -692,6 +735,15 @@ EOF
         fi
         if [ -f "$STAGE_DIR/icons/ruhi_48.png" ]; then
             install -Dm644 "$STAGE_DIR/icons/ruhi_48.png" "$DEB_STAGE/usr/share/icons/hicolor/48x48/apps/ruhi.png"
+        fi
+        if [ -f "$STAGE_DIR/icons/ruhi-settings.svg" ]; then
+            install -Dm644 "$STAGE_DIR/icons/ruhi-settings.svg" "$DEB_STAGE/usr/share/icons/hicolor/scalable/apps/ruhi-settings.svg"
+        fi
+        if [ -f "$STAGE_DIR/icons/ruhi-settings.png" ]; then
+            install -Dm644 "$STAGE_DIR/icons/ruhi-settings.png" "$DEB_STAGE/usr/share/icons/hicolor/128x128/apps/ruhi-settings.png"
+        fi
+        if [ -f "$STAGE_DIR/icons/ruhi-settings_48.png" ]; then
+            install -Dm644 "$STAGE_DIR/icons/ruhi-settings_48.png" "$DEB_STAGE/usr/share/icons/hicolor/48x48/apps/ruhi-settings.png"
         fi
         cp -a "$STAGE_DIR/data/." "$DEB_STAGE/usr/share/ruhi/data/"
         copy_deb_docs "$DEB_STAGE/usr/share/doc/fcitx5-ruhi"

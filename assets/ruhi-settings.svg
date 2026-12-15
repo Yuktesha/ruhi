@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- RI Brand Mark -->
+  <g transform="translate(8, 8) scale(0.0008)" fill-rule="evenodd">
+    <path fill="#F58634" d="M39996.74 3.26c22091.39,0 40000,17908.61 40000,40000l0 -40000 40000 0 0 120000 -40000 0 -80000 0 0 -80000c0,-22091.39 17908.61,-40000 40000,-40000zm40000 40000c0,22091.39 -17908.61,40000 -40000,40000l40000 40000 0 -80000z"/>
+  </g>
+  <!-- Settings Gear Badge (Bottom-Right) -->
+  <circle cx="98" cy="98" r="24" fill="#1E222A" stroke="#E6C98F" stroke-width="3"/>
+  <g transform="translate(98, 98)">
+    <rect x="-3" y="-14.5" width="6" height="29" rx="1.5" fill="#F6F3EC"/>
+    <rect x="-3" y="-14.5" width="6" height="29" rx="1.5" fill="#F6F3EC" transform="rotate(45)"/>
+    <rect x="-3" y="-14.5" width="6" height="29" rx="1.5" fill="#F6F3EC" transform="rotate(90)"/>
+    <rect x="-3" y="-14.5" width="6" height="29" rx="1.5" fill="#F6F3EC" transform="rotate(135)"/>
+    <circle cx="0" cy="0" r="10.2" fill="#F6F3EC"/>
+    <circle cx="0" cy="0" r="5.0" fill="#1E222A"/>
+    <circle cx="0" cy="0" r="2.6" fill="#F58634"/>
+  </g>
+</svg>

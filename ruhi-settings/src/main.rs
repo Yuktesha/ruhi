@@ -5092,6 +5092,49 @@ static UNIX_EGUI_CTX: std::sync::OnceLock<std::sync::Mutex<Option<egui::Context>
     std::sync::OnceLock::new();
 
 #[cfg(unix)]
+#[derive(Clone, Debug)]
+struct UnixLiveWindowState {
+    is_focused: bool,
+    is_minimized: bool,
+    current_category_wire: &'static str,
+    has_unsaved_edit: bool,
+}
+
+#[cfg(unix)]
+impl Default for UnixLiveWindowState {
+    fn default() -> Self {
+        Self {
+            is_focused: true,
+            is_minimized: false,
+            current_category_wire: "Appearance",
+            has_unsaved_edit: false,
+        }
+    }
+}
+
+#[cfg(unix)]
+static UNIX_LIVE_STATE: std::sync::OnceLock<std::sync::Mutex<UnixLiveWindowState>> =
+    std::sync::OnceLock::new();
+
+#[cfg(unix)]
+fn build_unix_socket_reply(live: &UnixLiveWindowState) -> (bool, String) {
+    let should_handoff = (!live.is_focused || live.is_minimized) && !live.has_unsaved_edit;
+    let reply = if should_handoff {
+        json!({
+            "action": "handoff",
+            "tab": live.current_category_wire,
+        })
+        .to_string()
+    } else {
+        json!({
+            "action": "stay",
+        })
+        .to_string()
+    };
+    (should_handoff, reply)
+}
+
+#[cfg(unix)]
 fn unix_settings_socket_path() -> PathBuf {
     if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
         if !dir.is_empty() {
@@ -5216,6 +5259,16 @@ impl eframe::App for RuhiStudioApp {
         let (is_minimized, is_focused) = ctx.input(|i| {
             (i.viewport().minimized.unwrap_or(false), i.focused)
         });
+        #[cfg(unix)]
+        if let Ok(mut live) = UNIX_LIVE_STATE
+            .get_or_init(|| std::sync::Mutex::new(UnixLiveWindowState::default()))
+            .lock()
+        {
+            live.is_focused = is_focused;
+            live.is_minimized = is_minimized;
+            live.current_category_wire = studio_category_wire_name(self.current_category);
+            live.has_unsaved_edit = self.user_dict_editing_idx.is_some();
+        }
         let poll_interval_ms = if is_minimized || !is_focused { 1500 } else { 750 };
         if self.last_wakeup_check.elapsed() >= std::time::Duration::from_millis(poll_interval_ms)
         {
@@ -6109,7 +6162,7 @@ fn main() {
         return;
     }
 
-    let initial_cat = if !focus_arg.trim().is_empty() {
+    let mut initial_cat = if !focus_arg.trim().is_empty() {
         parse_studio_category_arg(&tab_arg).unwrap_or(StudioCategory::UserDict)
     } else {
         parse_studio_category_arg(&tab_arg).unwrap_or(StudioCategory::Appearance)
@@ -6156,7 +6209,7 @@ fn main() {
         }
     }
 
-    // Linux / macOS 單一實體檢查與即時喚醒（透過 Unix Domain Socket）
+    // Linux / macOS 單一實體檢查、即時喚醒與 Wayland 接力置頂（透過 Unix Domain Socket）
     #[cfg(unix)]
     let _unix_sock_guard: Option<UnixSettingsSocketGuard> = {
         use std::io::{BufRead, BufReader, Write};
@@ -6166,12 +6219,43 @@ fn main() {
         let sock_path = unix_settings_socket_path();
         if let Ok(mut stream) = UnixStream::connect(&sock_path) {
             let payload = build_wakeup_payload(initial_cat, &focus_arg);
-            let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(500)));
+            let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(800)));
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(800)));
             let _ = stream.write_all(payload.as_bytes());
             let _ = stream.write_all(b"\n");
             let _ = stream.flush();
-            write_wakeup_signal_files(&root, &payload);
-            return;
+
+            let mut reply_line = String::new();
+            let mut reader = BufReader::new(&stream);
+            let _ = reader.read_line(&mut reply_line);
+            let reply_val = serde_json::from_str::<Value>(reply_line.trim()).ok();
+            let is_handoff = reply_val
+                .as_ref()
+                .and_then(|v| v.get("action"))
+                .and_then(Value::as_str)
+                == Some("handoff");
+
+            if is_handoff {
+                if tab_arg.trim().is_empty() && focus_arg.trim().is_empty() {
+                    if let Some(tab_str) = reply_val
+                        .as_ref()
+                        .and_then(|v| v.get("tab"))
+                        .and_then(Value::as_str)
+                    {
+                        if let Some(cat) = parse_studio_category_arg(tab_str) {
+                            initial_cat = cat;
+                        }
+                    }
+                }
+                let deadline =
+                    std::time::Instant::now() + std::time::Duration::from_millis(1500);
+                while sock_path.exists() && std::time::Instant::now() < deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+            } else {
+                write_wakeup_signal_files(&root, &payload);
+                return;
+            }
         }
 
         if let Some(parent) = sock_path.parent() {
@@ -6185,6 +6269,7 @@ fn main() {
         match UnixListener::bind(&sock_path) {
             Ok(listener) => {
                 let _ = std::fs::set_permissions(&sock_path, PermissionsExt::from_mode(0o600));
+                let sock_path_listener = sock_path.clone();
                 std::thread::spawn(move || {
                     for conn in listener.incoming() {
                         let Ok(stream) = conn else {
@@ -6192,6 +6277,9 @@ fn main() {
                         };
                         let _ = stream
                             .set_read_timeout(Some(std::time::Duration::from_millis(300)));
+                        let _ = stream
+                            .set_write_timeout(Some(std::time::Duration::from_millis(500)));
+                        let mut writer_opt = stream.try_clone().ok();
                         let mut line = String::new();
                         let mut reader = BufReader::new(stream);
                         let _ = reader.read_line(&mut line);
@@ -6202,6 +6290,36 @@ fn main() {
                                 .unwrap_or(1);
                             json!({ "ts": ts_ms })
                         });
+
+                        let live_snapshot = UNIX_LIVE_STATE
+                            .get_or_init(|| std::sync::Mutex::new(UnixLiveWindowState::default()))
+                            .lock()
+                            .map(|g| g.clone())
+                            .unwrap_or_default();
+                        let (should_handoff, reply_str) =
+                            build_unix_socket_reply(&live_snapshot);
+
+                        if let Some(ref mut writer) = writer_opt {
+                            let _ = writer.write_all(reply_str.as_bytes());
+                            let _ = writer.write_all(b"\n");
+                            let _ = writer.flush();
+                        }
+
+                        if should_handoff {
+                            let _ = std::fs::remove_file(&sock_path_listener);
+                            if let Ok(ctx_guard) = UNIX_EGUI_CTX
+                                .get_or_init(|| std::sync::Mutex::new(None))
+                                .lock()
+                            {
+                                if let Some(ctx) = ctx_guard.as_ref() {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                    ctx.request_repaint();
+                                }
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(60));
+                            std::process::exit(0);
+                        }
+
                         if let Ok(mut q) = UNIX_WAKEUP_QUEUE
                             .get_or_init(|| std::sync::Mutex::new(None))
                             .lock()
@@ -6231,6 +6349,7 @@ fn main() {
     }
 
     let mut viewport = egui::ViewportBuilder::default()
+        .with_app_id("ruhi-settings")
         .with_title("RuhI（如喜）輸入法 — 現代化偏好設定中心")
         .with_inner_size([980.0, 680.0])
         .with_min_inner_size([720.0, 520.0]);
@@ -6355,5 +6474,90 @@ mod studio_logo_tests {
         reader.read_line(&mut line).unwrap();
         h.join().unwrap();
         assert_eq!(line.trim(), payload);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_unix_handoff_protocol_roundtrip() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::{UnixListener, UnixStream};
+
+        let stay_state = super::UnixLiveWindowState {
+            is_focused: true,
+            is_minimized: false,
+            current_category_wire: "Appearance",
+            has_unsaved_edit: false,
+        };
+        let (should_handoff_stay, stay_json) = super::build_unix_socket_reply(&stay_state);
+        assert!(!should_handoff_stay);
+        let stay_parsed: super::Value = serde_json::from_str(&stay_json).unwrap();
+        assert_eq!(stay_parsed["action"], "stay");
+
+        let unsaved_bg_state = super::UnixLiveWindowState {
+            is_focused: false,
+            is_minimized: false,
+            current_category_wire: "UserDict",
+            has_unsaved_edit: true,
+        };
+        let (should_handoff_unsaved, _) = super::build_unix_socket_reply(&unsaved_bg_state);
+        assert!(!should_handoff_unsaved);
+
+        let bg_state = super::UnixLiveWindowState {
+            is_focused: false,
+            is_minimized: false,
+            current_category_wire: "KeyboardHotkeysPunct",
+            has_unsaved_edit: false,
+        };
+        let (should_handoff_bg, bg_json) = super::build_unix_socket_reply(&bg_state);
+        assert!(should_handoff_bg);
+        let bg_parsed: super::Value = serde_json::from_str(&bg_json).unwrap();
+        assert_eq!(bg_parsed["action"], "handoff");
+        assert_eq!(bg_parsed["tab"], "KeyboardHotkeysPunct");
+
+        let min_state = super::UnixLiveWindowState {
+            is_focused: true,
+            is_minimized: true,
+            current_category_wire: "AppearanceCandidateDesk",
+            has_unsaved_edit: false,
+        };
+        let (should_handoff_min, min_json) = super::build_unix_socket_reply(&min_state);
+        assert!(should_handoff_min);
+
+        let test_sock = std::env::temp_dir().join(format!(
+            "ruhi_settings_handoff_test_{}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&test_sock);
+        let _guard = super::UnixSettingsSocketGuard(test_sock.clone());
+        let listener = UnixListener::bind(&test_sock).unwrap();
+
+        let payload = super::build_wakeup_payload(super::StudioCategory::Appearance, "");
+        let sock_client = test_sock.clone();
+        let payload_send = payload.clone();
+        let h = std::thread::spawn(move || {
+            let mut stream = UnixStream::connect(&sock_client).unwrap();
+            stream.write_all(payload_send.as_bytes()).unwrap();
+            stream.write_all(b"\n").unwrap();
+            stream.flush().unwrap();
+            let mut reply = String::new();
+            let mut reader = BufReader::new(&stream);
+            reader.read_line(&mut reply).unwrap();
+            reply
+        });
+
+        let (conn, _) = listener.accept().unwrap();
+        let mut writer = conn.try_clone().unwrap();
+        let mut line = String::new();
+        let mut reader = BufReader::new(conn);
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), payload);
+        writer.write_all(min_json.as_bytes()).unwrap();
+        writer.write_all(b"\n").unwrap();
+        writer.flush().unwrap();
+
+        let client_reply = h.join().unwrap();
+        let parsed_reply: super::Value = serde_json::from_str(client_reply.trim()).unwrap();
+        assert_eq!(parsed_reply["action"], "handoff");
+        assert_eq!(parsed_reply["tab"], "AppearanceCandidateDesk");
     }
 }
