@@ -2869,6 +2869,41 @@ impl RuhiStudioApp {
             }
 
             ui.add_space(8.0);
+            ui.label(egui::RichText::new("中英／模式切換觸發鍵：").strong());
+            if two_tier_radio(
+                ui,
+                &mut self.settings.keyboard.mode_switch_key,
+                "capslock_and_long_shift".to_string(),
+                "Caps Lock ＋ 長按 Shift（預設推薦）",
+                "單按 Caps Lock 立即切換；若於 VNC 等遠端桌面無法傳遞 Caps Lock，按住左／右 Shift 約 0.35 秒且不搭配其他鍵後放開，亦可穩定切換中英文。",
+                &palette,
+            ) {
+                key_changed = true;
+            }
+            ui.add_space(2.0);
+            if two_tier_radio(
+                ui,
+                &mut self.settings.keyboard.mode_switch_key,
+                "capslock".to_string(),
+                "僅使用 Caps Lock",
+                "傳統如喜模式，僅由 Caps Lock 切換中英文／輸入模式，單按或長按 Shift 皆不觸發切換。",
+                &palette,
+            ) {
+                key_changed = true;
+            }
+            ui.add_space(2.0);
+            if two_tier_radio(
+                ui,
+                &mut self.settings.keyboard.mode_switch_key,
+                "shift".to_string(),
+                "單按 Shift（Rime／酷音習慣）",
+                "短按左／右 Shift 且未搭配其他鍵，放開時立即切換中英文；Caps Lock 交還系統原生大小寫鎖定（Ctrl+CapsLock 仍可循環多模式）。",
+                &palette,
+            ) {
+                key_changed = true;
+            }
+
+            ui.add_space(8.0);
             ui.label(egui::RichText::new("Caps Lock 按鍵切換行為：").strong());
             if ui
                 .radio_value(
@@ -2930,6 +2965,42 @@ impl RuhiStudioApp {
                 )
                 .changed()
             {
+                key_changed = true;
+            }
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("倒退鍵（BackSpace）刪除模式：").strong());
+            if two_tier_radio(
+                ui,
+                &mut self.settings.keyboard.backspace_mode,
+                "three_tier".to_string(),
+                "如喜三段式刪除（預設推薦）",
+                "BackSpace 逐一退回注音符號、Shift+BackSpace 一次刪除一整字、Ctrl+BackSpace 一次刪除一整詞。",
+                &palette,
+            ) {
+                key_changed = true;
+            }
+            ui.add_space(2.0);
+            if two_tier_radio(
+                ui,
+                &mut self.settings.keyboard.backspace_mode,
+                "char".to_string(),
+                "BackSpace 直接刪字（新酷音／自然等模式）",
+                "輸入未完成注音時先退一個注音符號；對已組出之中文字單按 BackSpace 直接刪一整字（Shift+BackSpace 退注音符號、Ctrl+BackSpace 刪整詞）。",
+                &palette,
+            ) {
+                key_changed = true;
+            }
+            ui.add_space(2.0);
+            if two_tier_radio(
+                ui,
+                &mut self.settings.keyboard.backspace_mode,
+                "phonetic".to_string(),
+                "BackSpace 逐碼刪注音（GBoard 等模式）",
+                "BackSpace 與 Shift+BackSpace 皆逐一退回注音符號，適合純注音回退微調手感（Ctrl+BackSpace 仍可刪整詞）。",
+                &palette,
+            ) {
                 key_changed = true;
             }
             if key_changed {

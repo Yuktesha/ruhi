@@ -17,7 +17,7 @@
             <language>zh_TW</language>
             <license>Apache-2.0</license>
             <author>RuhOS Community</author>
-            <icon>/usr/share/icons/hicolor/scalable/apps/ruhi.svg</icon>
+            <icon>/usr/share/icons/hicolor/128x128/apps/ruhi.png</icon>
             <layout>us</layout>
             <version>0.9.26.12.14</version>
             <rank>99</rank>

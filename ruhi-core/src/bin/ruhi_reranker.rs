@@ -627,7 +627,16 @@ mod unix_server {
     use std::io::{Read, Write};
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::{UnixListener, UnixStream};
-    use std::time::Duration;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    fn epoch_secs() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    }
 
     struct SocketGuard(PathBuf);
     impl Drop for SocketGuard {
@@ -642,6 +651,7 @@ mod unix_server {
         r2l_model: Option<&RlnmModel>,
         pool: &RlnmThreadPool,
         once: bool,
+        idle_timeout_secs: u64,
     ) -> Result<(), String> {
         let sock_path = ruhi::router::neural_reranker::resolve_unix_socket_path(pipe_name);
         if !once && UnixStream::connect(&sock_path).is_ok() {
@@ -685,17 +695,54 @@ mod unix_server {
             "l2r-only"
         };
         println!(
-            "[ruhi_reranker] 已就緒: socket={}, mode={}, workers={}, vocab={}",
+            "[ruhi_reranker] 已就緒: socket={}, mode={}, workers={}, vocab={}, idle_timeout={}s",
             sock_path.display(),
             mode_str,
             total_workers,
-            model.cfg.vocab_size
+            model.cfg.vocab_size,
+            if once { 0 } else { idle_timeout_secs }
         );
 
+        let last_activity = Arc::new(AtomicU64::new(epoch_secs()));
+        let shutdown_flag = Arc::new(AtomicBool::new(false));
+        let stop_watchdog = Arc::new(AtomicBool::new(false));
+
+        let watchdog_handle = if !once && idle_timeout_secs > 0 {
+            let last_act_w = Arc::clone(&last_activity);
+            let shutdown_w = Arc::clone(&shutdown_flag);
+            let stop_w = Arc::clone(&stop_watchdog);
+            let sock_w = sock_path.clone();
+            Some(std::thread::spawn(move || {
+                let poll_secs = idle_timeout_secs.min(15).max(1);
+                while !stop_w.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_secs(poll_secs));
+                    if stop_w.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let elapsed = epoch_secs().saturating_sub(last_act_w.load(Ordering::Relaxed));
+                    if elapsed >= idle_timeout_secs {
+                        shutdown_w.store(true, Ordering::SeqCst);
+                        let _ = UnixStream::connect(&sock_w);
+                        break;
+                    }
+                }
+            }))
+        } else {
+            None
+        };
+
         for conn in listener.incoming() {
+            if shutdown_flag.load(Ordering::SeqCst) {
+                println!(
+                    "[ruhi_reranker] 閒置逾時 ({}s)，自動安全退場。",
+                    idle_timeout_secs
+                );
+                break;
+            }
             let Ok(mut stream) = conn else {
                 continue;
             };
+            last_activity.store(epoch_secs(), Ordering::Relaxed);
             let _ = stream.set_read_timeout(Some(Duration::from_millis(1000)));
             let _ = stream.set_write_timeout(Some(Duration::from_millis(1000)));
 
@@ -723,9 +770,15 @@ mod unix_server {
                     }
                 }
             }
+            last_activity.store(epoch_secs(), Ordering::Relaxed);
             if once {
                 break;
             }
+        }
+
+        stop_watchdog.store(true, Ordering::Relaxed);
+        if let Some(handle) = watchdog_handle {
+            let _ = handle.join();
         }
         Ok(())
     }
@@ -739,6 +792,7 @@ fn main() {
     let mut pipe_name = DEFAULT_PIPE_NAME.to_string();
     let mut threads: Option<usize> = None;
     let mut max_trie_nodes_override: Option<usize> = None;
+    let mut idle_timeout_secs: u64 = 1800;
     let mut do_bench = false;
     let mut do_once = false;
 
@@ -767,6 +821,12 @@ fn main() {
             }
             "--max-trie-nodes" if i + 1 < args.len() => {
                 max_trie_nodes_override = args[i + 1].parse::<usize>().ok();
+                i += 2;
+            }
+            "--idle-timeout" if i + 1 < args.len() => {
+                if let Ok(v) = args[i + 1].parse::<u64>() {
+                    idle_timeout_secs = v;
+                }
                 i += 2;
             }
             "--bench" => {
@@ -850,6 +910,7 @@ fn main() {
         r2l_model.as_ref(),
         &pool,
         do_once,
+        idle_timeout_secs,
     ) {
         eprintln!("[錯誤] Unix Socket 服務失敗: {}", e);
         std::process::exit(1);
@@ -857,7 +918,7 @@ fn main() {
 
     #[cfg(all(not(target_os = "windows"), any(not(unix), target_os = "android")))]
     {
-        let _ = (pipe_name, do_once);
+        let _ = (pipe_name, do_once, idle_timeout_secs);
         eprintln!("[提示] 目前 IPC 守護服務僅支援 Windows / Linux / macOS；可使用 --bench 執行本機推論測試。");
     }
 }

@@ -99,4 +99,5 @@
 ## 五、後續演進方向（`v0.9.9.12.6` 跨平台對齊暨 `v0.9.9.13.N` 演進規劃）
 
 1. **Windows `v0.9.9.12.6` 暨跨平台後續釋出**：`v0.9.9.12.6` 已整合第 11 種輸入模式 `[拼] 漢語／通用拼音`，Android（[`ruhi-android/`](../ruhi-android/) ＋ [`ruhi-android-jni/`](../ruhi-android-jni/)）、Linux（[`ruhi-linux/`](../ruhi-linux/)）、macOS（[`ruhi-macos/`](../ruhi-macos/)）與 [`ruhi-session/`](../ruhi-session/) 同步對齊版號；後續規劃於 `0.9.9.13.N` 系列持續推進各平台實機打包與語音／擴充生態。
+2. **Linux IBus 實測改善與 Windows 介面／設定對齊交接（`2026-12-16`）**：Linux 端已實作 `mode_switch_key`（CapsLock ＋ 長按 Shift／純 CapsLock／單按 Shift）、`backspace_mode`（三段式／酷音刪字／GBoard 逐注音）、螢幕尺寸自動預設字級、輸入座 `⚙` 按鈕、128×128／48×48 PNG 圖示、IBus 防孤立與 `ruhi_reranker` Unix 閒置退場；Windows TSF 端接手對齊清單詳見 [`RUHI_WINDOWS_PARITY_HANDOVER_20261216.md`](RUHI_WINDOWS_PARITY_HANDOVER_20261216.md)。
 3. **社群擴充套件生態系（P2-4）與下一代模型（`C8+`）**：基於 [`extensions.rs`](../ruhi-core/src/extensions.rs) 持續擴展台語白話字／客語羅馬字等擴充套件；在維持 `35 ms` 側車延遲上限與不退步閘門之前提下，評估更長跨句脈絡與高技術文件比例語料。

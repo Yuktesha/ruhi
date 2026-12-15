@@ -111,6 +111,14 @@ fn default_capslock_switch() -> String {
     "english_direct".to_string()
 }
 
+fn default_mode_switch_key() -> String {
+    "capslock_and_long_shift".to_string()
+}
+
+fn default_backspace_mode() -> String {
+    "three_tier".to_string()
+}
+
 fn normalize_space_behavior(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "commit" | "confirm" | "auto_commit" => "commit".to_string(),
@@ -196,8 +204,14 @@ pub struct RuhiSessionConfig {
     pub mixed_english_min_len: usize,
     #[serde(default = "default_capslock_switch")]
     pub capslock_switch: String,
+    #[serde(default = "default_mode_switch_key")]
+    pub mode_switch_key: String,
+    #[serde(default = "default_backspace_mode")]
+    pub backspace_mode: String,
     #[serde(default)]
     pub fullwidth_mode: bool,
+    #[serde(default)]
+    pub auto_live_headcode_candidates: bool,
 }
 
 pub type AndroidConfig = RuhiSessionConfig;
@@ -234,7 +248,10 @@ impl Default for RuhiSessionConfig {
             mixed_english_mode: default_mixed_english_mode(),
             mixed_english_min_len: default_mixed_english_min_len(),
             capslock_switch: default_capslock_switch(),
+            mode_switch_key: default_mode_switch_key(),
+            backspace_mode: default_backspace_mode(),
             fullwidth_mode: false,
+            auto_live_headcode_candidates: false,
         }
     }
 }
@@ -322,9 +339,13 @@ pub struct RuhiSession {
     mounted_extensions_key: usize,
     neural_reranker_configured: bool,
     korean_dubeolsik_enabled: bool,
+    backspace_mode: String,
     deleted_words: HashSet<String>,
     last_status_message: String,
     last_recompute_rescue: Option<SessionEditorSnapshot>,
+    auto_live_headcode_candidates: bool,
+    live_hc_active: bool,
+    live_hc_candidates: Vec<String>,
 }
 
 pub type AndroidEngineSession = RuhiSession;
@@ -407,6 +428,9 @@ impl RuhiSession {
             self.engine
                 .korean
                 .set_dubeolsik_mode(self.korean_dubeolsik_enabled);
+        }
+        if self.engine.backspace_mode() != self.backspace_mode {
+            self.engine.set_backspace_mode(&self.backspace_mode);
         }
         self.ensure_extensions_mounted();
     }
@@ -502,6 +526,7 @@ impl RuhiSession {
         let q_cycle_max = config.q_cycle_max.clamp(1, 20);
         let mount_extensions = config.mount_extensions;
         let korean_dubeolsik_enabled = is_korean_dubeolsik_layout(&config.korean_layout);
+        let backspace_mode = ruhi::engine::RuhiEngine::normalize_backspace_mode(&config.backspace_mode);
         engine.fullwidth_mode = config.fullwidth_mode;
         let mut session = Self {
             engine,
@@ -538,9 +563,13 @@ impl RuhiSession {
             mounted_extensions_key: 0,
             neural_reranker_configured: false,
             korean_dubeolsik_enabled,
+            backspace_mode,
             deleted_words: initial_deleted_words,
             last_status_message: String::new(),
             last_recompute_rescue: None,
+            auto_live_headcode_candidates: config.auto_live_headcode_candidates,
+            live_hc_active: false,
+            live_hc_candidates: Vec::new(),
         };
         session.apply_config_internal(config, false);
 
@@ -593,6 +622,9 @@ impl RuhiSession {
             "boundary_cut" => "boundary_cut".to_string(),
             _ => "associative".to_string(),
         };
+        self.backspace_mode =
+            ruhi::engine::RuhiEngine::normalize_backspace_mode(&config.backspace_mode);
+        self.engine.set_backspace_mode(&self.backspace_mode);
         self.engine.tilde_toggle_mode = if config.tilde_toggle_mode.trim().is_empty() {
             default_tilde_mode()
         } else {
@@ -622,6 +654,10 @@ impl RuhiSession {
             ruhi::router::ClassicalRegisterMode::from_config_str(&config.classical_mode),
         );
         self.korean_dubeolsik_enabled = is_korean_dubeolsik_layout(&config.korean_layout);
+        self.auto_live_headcode_candidates = config.auto_live_headcode_candidates;
+        if !self.auto_live_headcode_candidates {
+            self.clear_live_hc();
+        }
         self.engine
             .korean
             .set_dubeolsik_mode(self.korean_dubeolsik_enabled);
@@ -710,8 +746,33 @@ impl RuhiSession {
 
     pub fn apply_config(&mut self, config: RuhiSessionConfig) -> RuhiSessionSnapshot {
         self.apply_config_internal(config, true);
+        self.clear_live_hc();
         let resp = self.engine.build_response("apply_config", "");
         self.snapshot_from_response(&resp)
+    }
+
+    fn clear_live_hc(&mut self) {
+        self.live_hc_active = false;
+        self.live_hc_candidates.clear();
+    }
+
+    fn refresh_live_hc(&mut self) {
+        if !self.auto_live_headcode_candidates
+            || self.pending_cand_active
+            || self.engine.mode != EngineMode::Normal
+            || self.engine.inline_longkan_active
+        {
+            self.clear_live_hc();
+            return;
+        }
+        if let Some((_, cands)) = self.engine.peek_live_headcode_candidates() {
+            if !cands.is_empty() {
+                self.live_hc_active = true;
+                self.live_hc_candidates = cands;
+                return;
+            }
+        }
+        self.clear_live_hc();
     }
 
     fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
@@ -2308,6 +2369,7 @@ impl RuhiSession {
         self.q_press_count = 0;
         self.q_last_char_idx = None;
         self.clear_pending_candidates();
+        self.clear_live_hc();
         self.fed_left_ctx_signature.clear();
         self.last_recompute_rescue = None;
         out
@@ -2377,6 +2439,7 @@ impl RuhiSession {
             resp.committed_chunk.clear();
             resp.action = "update_preedit".to_string();
         }
+        self.refresh_live_hc();
         self.snapshot_from_response(&resp)
     }
 
@@ -3401,6 +3464,7 @@ impl RuhiSession {
     pub fn process_key_str(&mut self, key_str: &str) -> RuhiSessionSnapshot {
         self.ensure_runtime_bindings();
         self.last_status_message.clear();
+        self.clear_live_hc();
         if key_str != "q" && key_str != "Q" {
             self.q_press_count = 0;
             self.q_last_char_idx = None;
@@ -4294,6 +4358,7 @@ impl RuhiSession {
     pub fn paste_text(&mut self, raw_text: &str) -> RuhiSessionSnapshot {
         self.ensure_runtime_bindings();
         self.last_recompute_rescue = None;
+        self.clear_live_hc();
         let normalized = raw_text.replace("\r\n", "\n").replace('\r', "\n");
         if normalized.is_empty() {
             return self.get_state();
@@ -4316,6 +4381,7 @@ impl RuhiSession {
     pub fn toggle_mode(&mut self) -> RuhiSessionSnapshot {
         self.ensure_runtime_bindings();
         self.last_recompute_rescue = None;
+        self.clear_live_hc();
         self.consolidate_engine_to_pending();
         let _ = self.engine.toggle_last_two_keyboard_modes();
         let resp = self.engine.build_response("switch_keyboard_mode", "");
@@ -4325,6 +4391,7 @@ impl RuhiSession {
     pub fn cycle_mode(&mut self, forward: bool) -> RuhiSessionSnapshot {
         self.ensure_runtime_bindings();
         self.last_recompute_rescue = None;
+        self.clear_live_hc();
         self.consolidate_engine_to_pending();
         let _ = self.engine.cycle_keyboard_mode_step(forward);
         let resp = self.engine.build_response("cycle_mode", "");
@@ -4333,6 +4400,7 @@ impl RuhiSession {
 
     pub fn set_keyboard_mode(&mut self, mode: &str) -> RuhiSessionSnapshot {
         self.ensure_runtime_bindings();
+        self.clear_live_hc();
         let raw_low = mode.trim().to_ascii_lowercase();
         if matches!(raw_low.as_str(), "korean_2set" | "dubeolsik" | "2set" | "ko_2set") {
             self.korean_dubeolsik_enabled = true;
@@ -4383,6 +4451,7 @@ impl RuhiSession {
         if text.is_empty() {
             return self.get_state();
         }
+        self.clear_live_hc();
         if !self.has_buffer() {
             let resp = self.engine.build_response("commit_direct", text);
             return self.snapshot_from_response(&resp);
@@ -4405,6 +4474,31 @@ impl RuhiSession {
             if self.apply_pending_candidate(index) {
                 let resp = self.engine.build_response("update_candidate", "");
                 return self.snapshot_from_response(&resp);
+            }
+            let resp = self.engine.build_response("none", "");
+            return self.snapshot_from_response(&resp);
+        }
+        if self.engine.mode == EngineMode::Normal
+            && !self.engine.inline_longkan_active
+            && self.live_hc_active
+            && index < self.live_hc_candidates.len()
+        {
+            let target_word = self.live_hc_candidates[index].clone();
+            self.clear_live_hc();
+            let up_resp = self.engine.open_up_arrow_candidates();
+            if !up_resp.candidates.is_empty() {
+                let resolved_idx = up_resp
+                    .candidates
+                    .iter()
+                    .position(|w| w == &target_word)
+                    .unwrap_or(index)
+                    .min(up_resp.candidates.len() - 1);
+                if self.engine.select_candidate(resolved_idx).is_some() {
+                    self.engine.mode = EngineMode::Normal;
+                    self.engine.current_candidates.clear();
+                    let resp = self.engine.build_response("update_candidate", "");
+                    return self.snapshot_from_response(&resp);
+                }
             }
             let resp = self.engine.build_response("none", "");
             return self.snapshot_from_response(&resp);
@@ -4439,6 +4533,7 @@ impl RuhiSession {
 
     pub fn commit_all(&mut self) -> RuhiSessionSnapshot {
         self.last_status_message.clear();
+        self.clear_live_hc();
         let committed = self.flush_pending_text();
         let action = if committed.is_empty() {
             "none"
@@ -4465,6 +4560,7 @@ impl RuhiSession {
         self.q_press_count = 0;
         self.q_last_char_idx = None;
         self.clear_pending_candidates();
+        self.clear_live_hc();
         self.fed_left_ctx_signature.clear();
         self.last_recompute_rescue = None;
         self.engine.flush_user_cache_lm();
@@ -4481,6 +4577,7 @@ impl RuhiSession {
     }
 
     pub fn set_cursor_position(&mut self, char_pos: usize) -> RuhiSessionSnapshot {
+        self.clear_live_hc();
         if self.is_popup_candidate_modal_active() {
             self.clear_pending_candidates();
             self.engine.mode = EngineMode::Normal;
@@ -4520,7 +4617,13 @@ impl RuhiSession {
         };
 
         let pending_cand_on = self.pending_cand_active && !self.pending_cand_list.is_empty();
+        let live_hc_on = !pending_cand_on
+            && self.engine.mode == EngineMode::Normal
+            && !self.engine.inline_longkan_active
+            && self.live_hc_active
+            && !self.live_hc_candidates.is_empty();
         let show_candidates = pending_cand_on
+            || live_hc_on
             || ((self.engine.mode != EngineMode::Normal
                 || self.engine.inline_longkan_active
                 || resp.action == "cycle_candidate")
@@ -4553,6 +4656,8 @@ impl RuhiSession {
 
         let candidates = if pending_cand_on {
             self.pending_cand_list.clone()
+        } else if live_hc_on {
+            self.live_hc_candidates.clone()
         } else if show_candidates {
             resp.candidates.clone()
         } else {
@@ -4560,6 +4665,8 @@ impl RuhiSession {
         };
         let candidate_idx = if pending_cand_on {
             self.pending_cand_idx
+        } else if live_hc_on {
+            0
         } else {
             resp.candidate_idx
         };
@@ -6297,5 +6404,82 @@ pub(crate) mod tests {
         let redo1 = sess2.process_key_str("Ctrl+Y");
         assert_eq!(redo1.action, "redo");
         assert_eq!(redo1.composed, "一如喜啊");
+    }
+
+    #[test]
+    fn test_auto_live_headcode_candidates_passive_strip_and_selection() {
+        let _guard = lock_test_runtime();
+        let Some(data_dir) = repo_data_dir() else {
+            return;
+        };
+
+        // 1. 預設關閉時不主動展開
+        let default_sess = make_session();
+        let mut s_off = default_sess;
+        let r_off = type_chars(&mut s_off, "in");
+        assert!(!r_off.show_candidates, "預設桌面模式不得主動展開頭碼候選列");
+
+        // 2. 啟用 auto_live_headcode_candidates（手機軟鍵盤模式）：打 `in` (許氏) 直接列出「愛你」
+        let mut cfg = AndroidConfig::default();
+        cfg.auto_live_headcode_candidates = true;
+        cfg.chinese_keyboard_mode = "hsu".to_string();
+        cfg.initial_keyboard_mode = "hsu".to_string();
+        let mut sess = RuhiSession::new(&data_dir, cfg);
+
+        let r_in = type_chars(&mut sess, "in");
+        assert!(r_in.show_candidates, "許氏打 `in` 應主動顯示即時頭碼候選列: {:?}", r_in);
+        assert!(!r_in.quick_select_active, "被動頭碼列不得開啟快選攔截鍵");
+        assert!(r_in.candidates.iter().any(|w| w == "愛你"), "候選列應含「愛你」: {:?}", r_in.candidates);
+
+        // 點選「愛你」應直接替換成「愛你」
+        let idx = r_in.candidates.iter().position(|w| w == "愛你").unwrap();
+        let picked = sess.select_candidate(idx);
+        assert_eq!(picked.composed, "愛你");
+        assert!(!picked.show_candidates);
+
+        // 若不點選繼續輸入韻母／聲調（如 `in` + `d` = `ㄞㄋㄉ`? 或 `nh` + `f` = `你好` 聲調），應流暢繼續組字不被攔截
+        let _ = sess.reset();
+        let r_nh = type_chars(&mut sess, "nh");
+        assert!(r_nh.candidates.iter().any(|w| w == "你好"));
+        let r_cont = sess.process_key_str("a"); // `ㄋㄏ` + `a` -> normal continuation
+        assert!(!r_cont.composed.is_empty());
+
+        // 3. 標準大千：`9s` (ㄞㄋ) 主動顯示「愛你」，`18` (ㄅㄚ) 不誤顯示
+        let mut std_cfg = AndroidConfig::default();
+        std_cfg.auto_live_headcode_candidates = true;
+        std_cfg.chinese_keyboard_mode = "standard".to_string();
+        std_cfg.initial_keyboard_mode = "standard".to_string();
+        let mut std_sess = RuhiSession::new(&data_dir, std_cfg);
+        let r_9s = type_chars(&mut std_sess, "9s");
+        assert!(r_9s.show_candidates, "大千打 `9s` 應顯示頭碼聯想列");
+        assert!(r_9s.candidates.iter().any(|w| w == "愛你"), "大千 `9s` 候選應含「愛你」: {:?}", r_9s.candidates);
+        let idx_std = r_9s.candidates.iter().position(|w| w == "愛你").unwrap();
+        assert_eq!(std_sess.select_candidate(idx_std).composed, "愛你");
+
+        let _ = std_sess.reset();
+        let r_ba = type_chars(&mut std_sess, "18");
+        assert!(!r_ba.show_candidates, "大千正常單音節 `18` (ㄅㄚ) 不應顯示頭碼列");
+    }
+
+    #[test]
+    fn test_session_backspace_mode_char_chewing_parity() {
+        let _guard = lock_test_runtime();
+        let dir = repo_data_dir().expect("repo ruhi_lexicon/data directory must exist for tests");
+        let tmp_dir = new_temp_user_dir("backspace_char");
+        let mut cfg = AndroidConfig::default();
+        cfg.chinese_keyboard_mode = "standard".to_string();
+        cfg.initial_keyboard_mode = "standard".to_string();
+        cfg.backspace_mode = "char".to_string();
+        let mut sess = RuhiSession::new(&dir, cfg);
+        isolate_session_user_dir(&mut sess, &tmp_dir);
+
+        let s1 = type_chars(&mut sess, "bj6vu3");
+        assert_eq!(s1.composed, "如喜");
+
+        let s2 = sess.process_key_str("BackSpace");
+        assert_eq!(s2.composed, "如", "char 模式單按 BackSpace 應整字刪除「喜」");
+
+        let s3 = sess.process_key_str("Shift+BackSpace");
+        assert_eq!(s3.composed, "ㄖㄨ", "char 模式 Shift+BackSpace 應退回注音符號");
     }
 }

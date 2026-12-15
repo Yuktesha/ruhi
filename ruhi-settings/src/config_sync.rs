@@ -109,6 +109,8 @@ pub struct KeyboardSettings {
     pub enabled_keyboard_modes: Vec<String>,
     pub space_behavior: String,
     pub capslock_switch: String,
+    #[serde(default = "default_mode_switch_key")]
+    pub mode_switch_key: String,
     pub candidate_keys: String,
     pub backspace_mode: String,
     pub enable_mixed_english: bool,
@@ -216,6 +218,26 @@ fn default_tilde_toggle_mode() -> String {
     "punct".to_string()
 }
 
+fn default_mode_switch_key() -> String {
+    "capslock_and_long_shift".to_string()
+}
+
+pub fn normalize_mode_switch_key(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "capslock" | "caps" | "caps_lock" => "capslock".to_string(),
+        "shift" | "shift_tap" | "single_shift" => "shift".to_string(),
+        _ => "capslock_and_long_shift".to_string(),
+    }
+}
+
+pub fn normalize_backspace_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "char" | "chewing" | "syllable" => "char".to_string(),
+        "phonetic" | "gboard" | "bopomofo" => "phonetic".to_string(),
+        _ => "three_tier".to_string(),
+    }
+}
+
 pub fn default_mixed_typing_modes() -> Vec<String> {
     vec![
         "standard".to_string(),
@@ -236,8 +258,9 @@ impl Default for KeyboardSettings {
             ],
             space_behavior: "commit_first".to_string(),
             capslock_switch: "capital_lock".to_string(),
+            mode_switch_key: default_mode_switch_key(),
             candidate_keys: "123456789".to_string(),
-            backspace_mode: "component".to_string(),
+            backspace_mode: "three_tier".to_string(),
             enable_mixed_english: true,
             mixed_english_mode: "contextual_stream".to_string(),
             mixed_english_min_len: 4,
@@ -786,11 +809,16 @@ fn merge_settings_from_value(settings: &mut RuhiSettings, val: &Value) {
         if let Some(v) = kb.get("capslock_switch").and_then(Value::as_str) {
             settings.keyboard.capslock_switch = v.to_string();
         }
+        if let Some(v) = kb.get("mode_switch_key").and_then(Value::as_str) {
+            settings.keyboard.mode_switch_key = normalize_mode_switch_key(v);
+        }
         if let Some(v) = kb.get("candidate_keys").and_then(Value::as_str) {
             settings.keyboard.candidate_keys = v.to_string();
         }
         if let Some(v) = kb.get("backspace_mode").and_then(Value::as_str) {
-            settings.keyboard.backspace_mode = v.to_string();
+            settings.keyboard.backspace_mode = normalize_backspace_mode(v);
+        } else {
+            settings.keyboard.backspace_mode = normalize_backspace_mode(&settings.keyboard.backspace_mode);
         }
         if let Some(arr) = kb.get("mixed_typing_modes").and_then(Value::as_array) {
             settings.keyboard.mixed_typing_modes = arr
@@ -1042,6 +1070,12 @@ fn sync_from_flat_map(settings: &mut RuhiSettings, map: &Map<String, Value>) {
     }
     if let Some(v) = map.get("capslock_switch").and_then(Value::as_str) {
         settings.keyboard.capslock_switch = v.to_string();
+    }
+    if let Some(v) = map.get("mode_switch_key").and_then(Value::as_str) {
+        settings.keyboard.mode_switch_key = normalize_mode_switch_key(v);
+    }
+    if let Some(v) = map.get("backspace_mode").and_then(Value::as_str) {
+        settings.keyboard.backspace_mode = normalize_backspace_mode(v);
     }
     if let Some(v) = map.get("punctuation_commit_mode").and_then(Value::as_str) {
         settings.keyboard.punctuation_commit_mode = v.to_string();
@@ -1351,6 +1385,14 @@ pub fn save_settings(root: &Path, settings: &mut RuhiSettings) -> Result<(), Str
         map.insert(
             "capslock_switch".to_string(),
             json!(settings.keyboard.capslock_switch),
+        );
+        map.insert(
+            "mode_switch_key".to_string(),
+            json!(normalize_mode_switch_key(&settings.keyboard.mode_switch_key)),
+        );
+        map.insert(
+            "backspace_mode".to_string(),
+            json!(normalize_backspace_mode(&settings.keyboard.backspace_mode)),
         );
         map.insert(
             "punctuation_commit_mode".to_string(),
@@ -1937,6 +1979,60 @@ mod tests {
                 .and_then(|a| a.get("telemetry_consent")),
             Some(&json!(true))
         );
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_mode_switch_key_and_backspace_mode_roundtrip() {
+        assert_eq!(normalize_mode_switch_key("caps"), "capslock");
+        assert_eq!(normalize_mode_switch_key("shift"), "shift");
+        assert_eq!(
+            normalize_mode_switch_key("unknown"),
+            "capslock_and_long_shift"
+        );
+        assert_eq!(normalize_backspace_mode("component"), "three_tier");
+        assert_eq!(normalize_backspace_mode("chewing"), "char");
+        assert_eq!(normalize_backspace_mode("gboard"), "phonetic");
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "ruhi_settings_switch_bs_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+
+        fs::write(
+            tmp_dir.join("settings_config.json"),
+            serde_json::to_string_pretty(&json!({
+                "keyboard": {
+                    "backspace_mode": "component"
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut loaded = load_settings(&tmp_dir);
+        assert_eq!(loaded.keyboard.backspace_mode, "three_tier");
+        assert_eq!(
+            loaded.keyboard.mode_switch_key,
+            "capslock_and_long_shift"
+        );
+
+        loaded.keyboard.mode_switch_key = "shift".to_string();
+        loaded.keyboard.backspace_mode = "char".to_string();
+        save_settings(&tmp_dir, &mut loaded).unwrap();
+
+        let saved_flat: Value =
+            serde_json::from_str(&fs::read_to_string(tmp_dir.join("config.json")).unwrap())
+                .unwrap();
+        assert_eq!(saved_flat.get("mode_switch_key"), Some(&json!("shift")));
+        assert_eq!(saved_flat.get("backspace_mode"), Some(&json!("char")));
+
+        let reloaded = load_settings(&tmp_dir);
+        assert_eq!(reloaded.keyboard.mode_switch_key, "shift");
+        assert_eq!(reloaded.keyboard.backspace_mode, "char");
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

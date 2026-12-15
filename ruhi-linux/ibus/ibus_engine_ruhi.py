@@ -123,6 +123,10 @@ def _load_user_config_dict(data_dir: str, user_data_dir: str) -> dict[str, Any]:
     if "mount_extensions" not in cfg:
         cfg["mount_extensions"] = True
 
+    cfg["mode_switch_key"] = normalize_mode_switch_key(cfg.get("mode_switch_key"))
+    if not str(cfg.get("backspace_mode") or "").strip():
+        cfg["backspace_mode"] = "three_tier"
+
     reranker_bin: Optional[Path] = None
     for cand in (
         Path.home() / ".local" / "bin" / "ruhi_reranker",
@@ -162,6 +166,57 @@ def _detect_dark_theme(theme_pref: str) -> bool:
         return "dark" in out
     except Exception:
         return True
+
+
+LONG_SHIFT_HOLD_SEC = 0.35
+
+
+def normalize_mode_switch_key(raw: Any) -> str:
+    val = str(raw or "").strip().lower()
+    if val in ("capslock", "caps", "caps_lock"):
+        return "capslock"
+    if val in ("shift", "shift_tap", "single_shift"):
+        return "shift"
+    return "capslock_and_long_shift"
+
+
+def evaluate_shift_release(mode_switch_key: str, held_sec: float, tainted: bool) -> bool:
+    if tainted:
+        return False
+    mode = normalize_mode_switch_key(mode_switch_key)
+    if mode == "shift":
+        return True
+    if mode == "capslock_and_long_shift":
+        return held_sec >= LONG_SHIFT_HOLD_SEC
+    return False
+
+
+def compute_auto_desk_defaults(mon_w: int, mon_h: int) -> tuple[int, int, int]:
+    """Compute comfortable (font_size, candidate_font_size, max_composition_chars)
+    from GTK logical monitor geometry (gw, gh).
+    """
+    h = max(600, int(mon_h))
+    w = max(800, int(mon_w))
+    font_size = max(22, min(50, int(round(h * 0.024))))
+    cand_size = max(16, min(32, int(round(font_size * 0.72))))
+    max_chars = 18 if w <= 1366 else (22 if w <= 1920 else 25)
+    return (font_size, cand_size, max_chars)
+
+
+def _arm_linux_parent_death_signal() -> None:
+    """Ask the Linux kernel to send SIGTERM if our parent (ibus-daemon) dies."""
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        pr_set_pdeathsig = 1
+        libc.prctl(pr_set_pdeathsig, signal.SIGTERM, 0, 0, 0)
+        if os.getppid() == 1:
+            raise SystemExit(0)
+    except SystemExit:
+        raise
+    except Exception as exc:
+        log.debug("Failed to arm PR_SET_PDEATHSIG: %s", exc)
 
 
 class RuhiSessionBridge:
@@ -453,15 +508,9 @@ class RuhiInputDeskWindow:
 
     def __init__(self, cfg: dict[str, Any]) -> None:
         self.cfg = cfg
-        self.display_mode = str(cfg.get("input_display_mode", "smart_auto")).strip().lower()
-        self.font_size = max(18, min(88, int(cfg.get("font_size", 50))))
-        self.cand_font_size = max(14, min(64, int(cfg.get("candidate_font_size", 30))))
-        self.desk_opacity = max(35, min(100, int(cfg.get("desk_opacity", 80))))
-        self.max_comp_chars = max(10, min(60, int(cfg.get("max_composition_chars", 25))))
-        self.orientation = str(cfg.get("orientation", "horizontal")).strip().lower()
-        self.is_dark = _detect_dark_theme(str(cfg.get("theme", "system")))
-
         self._on_select_cb: Optional[Callable[[int], None]] = None
+        self._on_action_cb: Optional[Callable[[str], None]] = None
+        self._on_open_settings_cb: Optional[Callable[[], None]] = None
         self._caret: tuple[int, int, int, int] = (0, 0, 0, 0)
         self._has_valid_caret: bool = False
         self._last_logged_caret: tuple[int, int, int, int] = (-1, -1, -1, -1)
@@ -473,6 +522,8 @@ class RuhiInputDeskWindow:
         self._caret_byte_idx: Optional[int] = None
         self._insert_mode: bool = True
         self._css_provider: Optional[Any] = None
+        self._logged_auto_font: bool = False
+        self._resolve_appearance_defaults(cfg)
 
         self.win = Gtk.Window(type=Gtk.WindowType.POPUP)
         self.win.set_decorated(False)
@@ -559,18 +610,6 @@ class RuhiInputDeskWindow:
         self.ins_label.get_style_context().add_class("ruhi-ins")
         self.ins_label.set_halign(Gtk.Align.START)
 
-        self._on_action_cb: Optional[Callable[[str], None]] = None
-
-        self.lock_btn = Gtk.Button(label="鎖定")
-        self.lock_btn.set_can_focus(False)
-        self.lock_btn.set_focus_on_click(False)
-        self.lock_btn.set_relief(Gtk.ReliefStyle.NONE)
-        self.lock_btn.get_style_context().add_class("ruhi-action-btn")
-        self.lock_btn.set_tooltip_text(
-            "鎖定輸入座既有字詞，後續插字不會重算改動（快速鍵：Ctrl+L）"
-        )
-        self.lock_btn.connect("clicked", lambda _b: self._emit_action("Ctrl+L"))
-
         self.rescue_btn = Gtk.Button(label="救援")
         self.rescue_btn.set_can_focus(False)
         self.rescue_btn.set_focus_on_click(False)
@@ -581,6 +620,17 @@ class RuhiInputDeskWindow:
         )
         self.rescue_btn.connect("clicked", lambda _b: self._emit_action("Ctrl+Z"))
 
+        self.settings_btn = Gtk.Button(label="⚙")
+        self.settings_btn.set_can_focus(False)
+        self.settings_btn.set_focus_on_click(False)
+        self.settings_btn.set_relief(Gtk.ReliefStyle.NONE)
+        self.settings_btn.get_style_context().add_class("ruhi-action-btn")
+        self.settings_btn.get_style_context().add_class("ruhi-settings-btn")
+        self.settings_btn.set_tooltip_text(
+            "開啟如喜偏好設定中心（外觀、字體、鍵盤切換與自訂詞庫）"
+        )
+        self.settings_btn.connect("clicked", lambda _b: self._emit_open_settings())
+
         self.meta_label = Gtk.Label(label="")
         self.meta_label.get_style_context().add_class("ruhi-meta")
         self.meta_label.set_halign(Gtk.Align.END)
@@ -590,19 +640,64 @@ class RuhiInputDeskWindow:
         status_box.pack_start(self.ins_label, False, False, 0)
         status_box.pack_start(self.lock_btn, False, False, 0)
         status_box.pack_start(self.rescue_btn, False, False, 0)
+        # pack_end places the first packed widget furthest right
+        status_box.pack_end(self.settings_btn, False, False, 0)
         status_box.pack_end(self.meta_label, True, True, 0)
         self.status_ev.add(status_box)
         self.card.pack_start(self.status_ev, False, False, 0)
 
-    def apply_config(self, cfg: dict[str, Any]) -> None:
-        self.cfg = cfg
+    def _resolve_appearance_defaults(self, cfg: dict[str, Any]) -> None:
         self.display_mode = str(cfg.get("input_display_mode", "smart_auto")).strip().lower()
-        self.font_size = max(18, min(88, int(cfg.get("font_size", 50))))
-        self.cand_font_size = max(14, min(64, int(cfg.get("candidate_font_size", 30))))
+        _gx, _gy, gw, gh = self._get_monitor_geometry()
+        auto_font, auto_cand, auto_max_chars = compute_auto_desk_defaults(gw, gh)
+
+        used_auto = False
+        raw_font = cfg.get("font_size")
+        if raw_font is not None:
+            self.font_size = max(18, min(88, int(raw_font)))
+        else:
+            self.font_size = auto_font
+            used_auto = True
+
+        raw_cand = cfg.get("candidate_font_size")
+        if raw_cand is not None:
+            self.cand_font_size = max(14, min(64, int(raw_cand)))
+        else:
+            self.cand_font_size = auto_cand
+            used_auto = True
+
+        raw_max_chars = cfg.get("max_composition_chars")
+        if raw_max_chars is not None:
+            self.max_comp_chars = max(10, min(60, int(raw_max_chars)))
+        else:
+            self.max_comp_chars = auto_max_chars
+            used_auto = True
+
+        if used_auto and not self._logged_auto_font:
+            self._logged_auto_font = True
+            log.info(
+                "Auto-detected desk defaults for monitor %dx%d: font=%d cand=%d max_chars=%d",
+                gw,
+                gh,
+                self.font_size,
+                self.cand_font_size,
+                self.max_comp_chars,
+            )
+
         self.desk_opacity = max(35, min(100, int(cfg.get("desk_opacity", 80))))
-        self.max_comp_chars = max(10, min(60, int(cfg.get("max_composition_chars", 25))))
         self.orientation = str(cfg.get("orientation", "horizontal")).strip().lower()
         self.is_dark = _detect_dark_theme(str(cfg.get("theme", "system")))
+
+    def set_open_settings_cb(self, cb: Optional[Callable[[], None]]) -> None:
+        self._on_open_settings_cb = cb
+
+    def _emit_open_settings(self) -> None:
+        if self._on_open_settings_cb is not None:
+            self._on_open_settings_cb()
+
+    def apply_config(self, cfg: dict[str, Any]) -> None:
+        self.cfg = cfg
+        self._resolve_appearance_defaults(cfg)
         if hasattr(self, "cand_box"):
             cand_orient = (
                 Gtk.Orientation.VERTICAL
@@ -732,6 +827,9 @@ class RuhiInputDeskWindow:
             background-color: {cand_active_bg};
             color: {cand_active_fg};
             border-color: {border};
+        }}
+        .ruhi-settings-btn {{
+            padding: 1px 7px;
         }}
         .ruhi-meta {{
             color: {meta_fg};
@@ -920,13 +1018,21 @@ class RuhiInputDeskWindow:
         badge_text = f"如喜 · {mode_badge}{'·全形' if fullwidth_mode else ''}"
         self.badge_label.set_text(badge_text)
         self.ins_label.hide()
-        self.meta_label.set_text("CapsLock 切換 · Shift+Space 全半形")
+        mode_sw = normalize_mode_switch_key(self.cfg.get("mode_switch_key"))
+        if mode_sw == "shift":
+            hint = "單按 Shift 切換 · Shift+Space 全半形"
+        elif mode_sw == "capslock":
+            hint = "CapsLock 切換 · Shift+Space 全半形"
+        else:
+            hint = "CapsLock／長按 Shift 切換 · Shift+Space 全半形"
+        self.meta_label.set_text(hint)
         self.win.show()
         self.card.show()
         self.status_ev.show_all()
         self.ins_label.hide()
         self.lock_btn.hide()
         self.rescue_btn.hide()
+        self.settings_btn.show()
         self._schedule_layout()
         self._toast_timer_id = GLib.timeout_add(1200, self._on_toast_timeout)
 
@@ -1053,6 +1159,7 @@ class RuhiInputDeskWindow:
         else:
             self.lock_btn.hide()
             self.rescue_btn.hide()
+        self.settings_btn.show()
 
         self.card.show()
         self.win.show()
@@ -1291,6 +1398,9 @@ class RuhiIBusEngine(IBus.Engine):
         self._page_start: int = 0
         self._last_snap: Optional[dict[str, Any]] = None
         self._last_cfg_check_mono: float = 0.0
+        self._shift_press_mono: Optional[float] = None
+        self._shift_keyval: Optional[int] = None
+        self._shift_tainted: bool = False
 
         self._prop_list = IBus.PropList()
         self._mode_prop = IBus.Property(
@@ -1373,6 +1483,8 @@ class RuhiIBusEngine(IBus.Engine):
                     self._desk = get_shared_desk(self._bridge.config_dict)
                     if self._desk is None:
                         self._use_floating_desk = False
+                    else:
+                        self._desk.set_open_settings_cb(self._open_settings)
                 snap = self._bridge.get_state()
                 if snap:
                     self._sync_cached_state(snap)
@@ -1398,8 +1510,11 @@ class RuhiIBusEngine(IBus.Engine):
         self._use_floating_desk = GTK_AVAILABLE and (mode_cfg != "inline_underline")
         if self._desk is not None:
             self._desk.apply_config(bridge.config_dict)
+            self._desk.set_open_settings_cb(self._open_settings)
         elif self._use_floating_desk and GTK_AVAILABLE:
             self._desk = get_shared_desk(bridge.config_dict)
+            if self._desk is not None:
+                self._desk.set_open_settings_cb(self._open_settings)
         self._sync_cached_state(snap)
         self._refresh_status_props()
 
@@ -1416,8 +1531,17 @@ class RuhiIBusEngine(IBus.Engine):
     def _refresh_status_props(self) -> None:
         sym = f"{self._mode_badge}·全" if self._fullwidth_mode else self._mode_badge
         self._mode_prop.set_symbol(IBus.Text.new_from_string(sym))
+        mode_sw = "capslock_and_long_shift"
+        if self._bridge is not None:
+            mode_sw = normalize_mode_switch_key(self._bridge.config_dict.get("mode_switch_key"))
+        if mode_sw == "shift":
+            switch_hint = "單按 Shift 切換"
+        elif mode_sw == "capslock":
+            switch_hint = "CapsLock 切換"
+        else:
+            switch_hint = "CapsLock／長按 Shift 切換"
         self._mode_prop.set_label(
-            IBus.Text.new_from_string(f"如喜模式：{sym}（CapsLock 切換）")
+            IBus.Text.new_from_string(f"如喜模式：{sym}（{switch_hint}）")
         )
         self._desk_prop.set_state(
             IBus.PropState.CHECKED if self._use_floating_desk else IBus.PropState.UNCHECKED
@@ -1567,7 +1691,13 @@ class RuhiIBusEngine(IBus.Engine):
                 self._apply_snapshot(snap)
         self._refresh_status_props()
 
+    def _clear_shift_tap_state(self) -> None:
+        self._shift_press_mono = None
+        self._shift_keyval = None
+        self._shift_tainted = False
+
     def do_disable(self) -> None:
+        self._clear_shift_tap_state()
         self._clear_ui()
 
     def do_focus_in(self) -> None:
@@ -1581,6 +1711,7 @@ class RuhiIBusEngine(IBus.Engine):
         self._refresh_status_props()
 
     def do_focus_out(self) -> None:
+        self._clear_shift_tap_state()
         self._clear_ui()
 
     def do_reset(self) -> None:
@@ -1602,18 +1733,23 @@ class RuhiIBusEngine(IBus.Engine):
             self._use_floating_desk = not self._use_floating_desk
             if self._use_floating_desk and self._desk is None:
                 self._desk = get_shared_desk(bridge.config_dict)
+            if self._desk is not None:
+                self._desk.set_open_settings_cb(self._open_settings)
             self._clear_ui()
             self._apply_snapshot(bridge.get_state())
             self._refresh_status_props()
         elif prop_name == "OpenSettings":
-            exe = self._find_settings_executable()
-            if exe:
-                try:
-                    subprocess.Popen([exe], start_new_session=True)
-                except Exception as exc:
-                    log.warning("Failed to launch %s: %s", exe, exc)
-            else:
-                log.warning("ruhi-settings binary not found")
+            self._open_settings()
+
+    def _open_settings(self) -> None:
+        exe = self._find_settings_executable()
+        if exe:
+            try:
+                subprocess.Popen([exe], start_new_session=True)
+            except Exception as exc:
+                log.warning("Failed to launch %s: %s", exe, exc)
+        else:
+            log.warning("ruhi-settings binary not found")
 
     @staticmethod
     def _find_settings_executable() -> Optional[str]:
@@ -1646,9 +1782,7 @@ class RuhiIBusEngine(IBus.Engine):
             self._apply_snapshot(bridge.process_key("PageDown"))
 
     def do_process_key_event(self, keyval: int, keycode: int, state: int) -> bool:
-        if state & IBus.ModifierType.RELEASE_MASK:
-            return False
-
+        is_release = bool(state & IBus.ModifierType.RELEASE_MASK)
         has_ctrl = bool(state & IBus.ModifierType.CONTROL_MASK)
         has_shift = bool(state & IBus.ModifierType.SHIFT_MASK)
         has_alt = bool(state & IBus.ModifierType.MOD1_MASK)
@@ -1662,6 +1796,50 @@ class RuhiIBusEngine(IBus.Engine):
         )
         has_lock = bool(state & IBus.ModifierType.LOCK_MASK)
 
+        is_shift_key = keyval in (IBus.KEY_Shift_L, IBus.KEY_Shift_R)
+        if is_shift_key:
+            if not is_release:
+                if has_ctrl or has_alt or has_super:
+                    self._shift_tainted = True
+                elif self._shift_press_mono is None:
+                    self._shift_press_mono = time.monotonic()
+                    self._shift_keyval = keyval
+                    self._shift_tainted = False
+                elif self._shift_keyval != keyval:
+                    self._shift_tainted = True
+                return False
+
+            press_t = self._shift_press_mono
+            orig_kv = self._shift_keyval
+            tainted = self._shift_tainted
+            self._clear_shift_tap_state()
+            if (
+                press_t is not None
+                and orig_kv == keyval
+                and not has_ctrl
+                and not has_alt
+                and not has_super
+            ):
+                bridge = self._ensure_bridge()
+                if bridge:
+                    self._maybe_reload_config(force=False)
+                    mode_sw = normalize_mode_switch_key(
+                        bridge.config_dict.get("mode_switch_key")
+                    )
+                    held_sec = time.monotonic() - press_t
+                    if evaluate_shift_release(mode_sw, held_sec, tainted):
+                        snap = bridge.toggle_mode()
+                        if snap:
+                            self._apply_snapshot(snap, is_mode_toggle=True)
+                            return True
+            return False
+
+        if is_release:
+            return False
+
+        if self._shift_press_mono is not None:
+            self._shift_tainted = True
+
         if has_alt or has_super:
             return False
 
@@ -1670,14 +1848,17 @@ class RuhiIBusEngine(IBus.Engine):
             return False
         self._maybe_reload_config(force=False)
 
+        mode_sw = normalize_mode_switch_key(bridge.config_dict.get("mode_switch_key"))
+        capslock_cfg = (
+            str(bridge.config_dict.get("capslock_switch", "english_direct"))
+            .strip()
+            .lower()
+        )
+        capslock_managed = mode_sw != "shift" and capslock_cfg != "none"
+
         # CapsLock switches Chinese <-> English / cycles enabled modes
         if keyval == IBus.KEY_Caps_Lock:
-            capslock_cfg = (
-                str(bridge.config_dict.get("capslock_switch", "english_direct"))
-                .strip()
-                .lower()
-            )
-            if not has_ctrl and not has_shift and capslock_cfg == "none":
+            if not has_ctrl and not has_shift and not capslock_managed:
                 return False
             if has_ctrl and not has_shift:
                 snap = bridge.cycle_mode(True)
@@ -1702,9 +1883,9 @@ class RuhiIBusEngine(IBus.Engine):
                 return True
             return False
 
-        # Neutralize stray XKB CapsLock state so CapsLock works cleanly as a mode toggle
+        # Neutralize stray XKB CapsLock state only when RuhI manages CapsLock
         eff_keyval = keyval
-        if has_lock:
+        if has_lock and capslock_managed:
             if 0x41 <= eff_keyval <= 0x5A and not has_shift:
                 eff_keyval += 32
             elif 0x61 <= eff_keyval <= 0x7A and has_shift:
@@ -1798,7 +1979,7 @@ class RuhiIBusEngine(IBus.Engine):
         committed = snap.get("committed_chunk", "")
 
         if action == "none" and not has_buf_after and not committed:
-            if has_lock and not has_ctrl and 0x21 <= eff_keyval <= 0x7E:
+            if has_lock and capslock_managed and not has_ctrl and 0x21 <= eff_keyval <= 0x7E:
                 self.commit_text(IBus.Text.new_from_string(chr(eff_keyval)))
                 return True
             return False
@@ -1811,6 +1992,9 @@ class RuhiIBusApp:
     @staticmethod
     def _resolve_icon_path() -> str:
         candidates = [
+            Path.home() / ".local" / "share" / "icons" / "hicolor" / "128x128" / "apps" / "ruhi.png",
+            Path("/usr/share/icons/hicolor/128x128/apps/ruhi.png"),
+            Path(__file__).resolve().parents[2] / "assets" / "ruhi.png",
             Path.home() / ".local" / "share" / "icons" / "hicolor" / "scalable" / "apps" / "ruhi.svg",
             Path("/usr/share/icons/hicolor/scalable/apps/ruhi.svg"),
             Path(__file__).resolve().parents[2] / "LOGO.svg",
@@ -1821,6 +2005,9 @@ class RuhiIBusApp:
         return "ruhi"
 
     def __init__(self, exec_by_ibus: bool) -> None:
+        self._bus_watchdog_id: Optional[int] = None
+        if exec_by_ibus:
+            _arm_linux_parent_death_signal()
         self._bus_setup(exec_by_ibus)
 
     def _bus_setup(self, exec_by_ibus: bool) -> None:
@@ -1859,11 +2046,29 @@ class RuhiIBusApp:
             self.bus.register_component(comp)
 
     def _on_disconnected(self, _bus: IBus.Bus) -> None:
+        log.info("IBus bus disconnected signal received; quitting engine")
         self._quit()
+
+    def _check_bus_alive(self) -> bool:
+        try:
+            if not self.bus.is_connected():
+                log.warning("IBus bus is no longer connected; exiting engine")
+                self._bus_watchdog_id = None
+                self._quit()
+                return False
+        except Exception as exc:
+            log.warning("IBus bus watchdog error (%s); exiting engine", exc)
+            self._bus_watchdog_id = None
+            self._quit()
+            return False
+        return True
 
     def run(self) -> None:
         signal.signal(signal.SIGTERM, lambda *_: self._quit())
         signal.signal(signal.SIGINT, lambda *_: self._quit())
+        if hasattr(signal, "SIGHUP"):
+            signal.signal(signal.SIGHUP, lambda *_: self._quit())
+        self._bus_watchdog_id = GLib.timeout_add_seconds(5, self._check_bus_alive)
         try:
             if self.use_gtk_loop:
                 Gtk.main()
@@ -1873,6 +2078,12 @@ class RuhiIBusApp:
             close_shared_resources()
 
     def _quit(self) -> None:
+        if self._bus_watchdog_id is not None:
+            try:
+                GLib.source_remove(self._bus_watchdog_id)
+            except Exception:
+                pass
+            self._bus_watchdog_id = None
         close_shared_resources()
         if self.use_gtk_loop:
             if Gtk.main_level() > 0:
@@ -1882,6 +2093,24 @@ class RuhiIBusApp:
 
 
 def _self_test() -> int:
+    # 1. Auto desk font scaling assertions across 768p / 1080p / 1440p / 2160p
+    assert compute_auto_desk_defaults(1366, 768) == (22, 16, 18)
+    assert compute_auto_desk_defaults(1920, 1080) == (26, 19, 22)
+    assert compute_auto_desk_defaults(2560, 1440) == (35, 25, 25)
+    assert compute_auto_desk_defaults(3840, 2160) == (50, 32, 25)
+
+    # 2. Mode switch key normalization & Shift release evaluator assertions
+    assert normalize_mode_switch_key(None) == "capslock_and_long_shift"
+    assert normalize_mode_switch_key("caps") == "capslock"
+    assert normalize_mode_switch_key("shift") == "shift"
+    assert not evaluate_shift_release("capslock", 0.50, False)
+    assert evaluate_shift_release("shift", 0.05, False)
+    assert not evaluate_shift_release("shift", 0.05, True)
+    assert not evaluate_shift_release("capslock_and_long_shift", 0.15, False)
+    assert evaluate_shift_release("capslock_and_long_shift", 0.36, False)
+    assert not evaluate_shift_release("capslock_and_long_shift", 0.50, True)
+
+    # 3. Session C-ABI typing + commit sanity check
     bridge = get_shared_bridge()
     try:
         st0 = bridge.get_state()

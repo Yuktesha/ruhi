@@ -1,0 +1,96 @@
+# 如喜（RuhI）Windows TSF 介面與功能對齊 Linux 交接文件（2026-12-16）
+
+> **交接目的**：Ubuntu（Linux）端已依使用者實測回饋完成 6 項功能與介面強化（含中英切換觸發鍵三段設定、倒退鍵三段刪除模式、懸浮輸入座動態字級自適應、輸入座設定按鈕、PNG 圖示相容、以及背景常駐與斷線防護）。本文件整理 Windows 端（`ruhi-tsf`、`ruhi_reranker.exe`、`ruhi-settings.exe`）須對齊實作之精準規格、檔案位置與驗證守門清單，確保雙平台體感與 `config.json` 設定完全同步。
+
+---
+
+## 一、已完成之跨平台共用底座（Linux 端本次已提交）
+
+以下模組於 Windows 端拉取最新本機 Commit 後即可直接共用，無須重複開發：
+
+1. **純 Rust 核心引擎（[`ruhi-core/src/engine.rs`](../ruhi-core/src/engine.rs)）**：
+   - 新增 `RuhiEngine::normalize_backspace_mode(&str)`、`RuhiEngine::backspace_mode(&self)`、`RuhiEngine::set_backspace_mode(&mut self, &str)`。
+   - **已採用 `OnceLock` 旁表（`BACKSPACE_MODE_STORE`，以 `symbol_tree_key()` 索引）維持 `size_of::<RuhiEngine>()` 零變動**，並在 `Drop` 時自動清理。
+   - `process_key_str` 已完整支援三種模式：
+     - `"three_tier"`（預設，相容舊值 `"component"`）：`BackSpace` 刪注音符號、`Shift+BackSpace` 刪整字、`Ctrl+BackSpace` 刪整詞。
+     - `"char"`（新酷音／自然等模式）：未完成注音時 `BackSpace` 刪注音符號；已完成字時 `BackSpace` 直接刪整字（含句末與句中游標）；`Shift+BackSpace` 退注音符號；`Ctrl+BackSpace` 刪整詞。
+     - `"phonetic"`（GBoard 等模式）：`BackSpace` 與 `Shift+BackSpace` 皆逐一退回注音符號；`Ctrl+BackSpace` 刪整詞。
+2. **跨平台會話核心（[`ruhi-session/src/session.rs`](../ruhi-session/src/session.rs)）**：
+   - `RuhiSessionConfig` 已新增 `mode_switch_key`（預設 `"capslock_and_long_shift"`）與 `backspace_mode`（預設 `"three_tier"`），並於 `apply_config_internal` 與 `ensure_runtime_bindings` 同步至 `RuhiEngine`。
+3. **偏好設定同步與原生設定介面（[`ruhi-settings/src/config_sync.rs`](../ruhi-settings/src/config_sync.rs)、[`ruhi-settings/src/main.rs`](../ruhi-settings/src/main.rs)）**：
+   - `KeyboardSettings` 已新增 `mode_switch_key` 並正規化 `backspace_mode`，同步讀寫 `settings_config.json` 與扁平化 `config.json`。
+   - 鍵盤設定頁已加入兩組 `two_tier_radio` 選項：「中英／模式切換觸發鍵」與「倒退鍵（BackSpace）刪除模式」。
+4. **Linux IBus 前端與圖資（已完工）**：
+   - [`ibus_engine_ruhi.py`](../ruhi-linux/ibus/ibus_engine_ruhi.py)、[`ruhi.xml`](../ruhi-linux/ibus/ruhi.xml)、[`install_ibus_ruhi.sh`](../ruhi-linux/ibus/install_ibus_ruhi.sh)、[`package_linux.sh`](../scripts/package_linux.sh)、[`assets/ruhi.png`](../assets/ruhi.png)（128×128）、[`assets/ruhi_48.png`](../assets/ruhi_48.png)（48×48）。
+
+---
+
+## 二、COM ABI 零變動紅線（Windows 實作前必讀）
+
+[`ruhi-tsf/src/service.rs`](../ruhi-tsf/src/service.rs#L769-L832) 之 `compute_layer_a_abi_hash()` 雜湊了 `size_of::<RuhiTextService>()`、`size_of::<RuhiConfig>()` 與 `size_of::<RuhiEngine>()`（`LAYER_B_ABI_EPOCH = 2`）。
+
+- **嚴禁**直接在 `RuhiTextService` 或 `RuhiConfig` 結構體新增欄位，否則會改變 COM ABI Hash 並破壞 `scripts/hot_reload.ps1` 免登出熱重載。
+- **正確做法**：於 `ruhi-tsf` 內採用 `OnceLock`／`Atomic*` 旁表（以 `self` 指標位址或設定檔路徑快取索引）讀取 `config.json` 中之 `mode_switch_key`、`backspace_mode` 與追蹤 Shift 長按狀態。
+
+---
+
+## 三、Windows 端對齊任務清單（依優先順序）
+
+### 任務 1：中英／模式切換觸發鍵（`mode_switch_key`）
+
+- **設定鍵名與語意**（已由 `ruhi-settings` 寫入 `config.json`）：
+  - `"capslock_and_long_shift"`（**預設推薦**）：單按 `Caps Lock` 立即切換；若按住左／右 `Shift` 達 **`350 ms`** 且期間未按任何其他鍵，放開時切換輸入模式（徹底解決遠端桌面 / VNC 抓不到 CapsLock 的問題）。
+  - `"capslock"`：僅使用 `Caps Lock` 切換，單按或長按 `Shift` 皆不觸發。
+  - `"shift"`：短按左／右 `Shift` 且未搭配其他鍵，放開時立即切換中英文（相容 Rime／酷音習慣）；此時 `Caps Lock` 單按**交還系統原生大小寫鎖定**（`Ctrl+CapsLock` 仍可依多模式設定循環切換）。
+- **Windows 端實作位置**：
+  1. [`ruhi-tsf/src/service.rs`](../ruhi-tsf/src/service.rs)：
+     - 於旁表讀取並快取 `config.json` 的 `mode_switch_key`（在 `invalidate_config_cache()` 時同步刷新）。
+     - **Shift 按下／放開追蹤**：目前 [`OnTestKeyUp` / `OnKeyUp`](../ruhi-tsf/src/service.rs#L5749-L5759) 皆直接回傳 `false`。請在 `OnTestKeyDown`／`OnKeyDown` 追蹤 `VK_SHIFT` / `VK_LSHIFT` / `VK_RSHIFT` 首次按下時間戳（`Instant`），只要期間有任意非 Shift 鍵、另一側 Shift 或 Ctrl/Alt/Win 按下即標記 `tainted = true`；於 `OnTestKeyUp`／`OnKeyUp` 偵測對應 Shift 放開且未 `tainted` 時，依 `mode_switch_key` 判斷（`"shift"` 直接觸發，`"capslock_and_long_shift"` 須 `elapsed >= 350ms`）呼叫 `switch_keyboard_mode_action(ctx, "last_two")` 並顯示模式膠囊 `show_mode_toast`（註：留意 TSF 鍵盤事件是否於 `OnTestKeyDown` 已消耗或交由 `OnKeyUp` 處理，避免單次放開觸發兩次）。
+     - **`VK_CAPITAL` 與大寫狀態處理**：參考 [`service.rs` L3044–3074](../ruhi-tsf/src/service.rs#L3044-L3074) 及 [`service.rs` L5898–5903](../ruhi-tsf/src/service.rs#L5898-L5903) 之 `is_caps_effective`：當 `mode_switch_key == "shift"` 時，視同「單按 CapsLock 不接管（交還原生大小寫鎖定）」，且輸入英文／大小寫時尊重系統實際 CapsLock 狀態。
+  2. [`ruhi-tsf/src/candidate_window.rs`](../ruhi-tsf/src/candidate_window.rs)：
+     - 檢查 `show_mode_toast` 與工作列右鍵選單 [`show_taskbar_ri_menu`](../ruhi-tsf/src/candidate_window.rs#L4685-L4790) 中的熱鍵說明文字，依目前 `mode_switch_key` 動態顯示（例如 `CapsLock／長按 Shift`、`單按 Shift`、`CapsLock`），並可視需要於右鍵選單加入切換觸發鍵子選單。
+
+### 任務 2：倒退鍵刪除模式（`backspace_mode`）串通
+
+- **設定鍵名與語意**：`"three_tier"`（預設，相容舊值 `"component"`）／`"char"`（新酷音／自然刪整字）／`"phonetic"`（GBoard 純逐碼刪注音）。
+- **Windows 端實作位置**：
+  - [`ruhi-tsf/src/service.rs`](../ruhi-tsf/src/service.rs#L5179-L5188)：
+    1. 設定載入／熱重載時自 `config.json` 讀取 `backspace_mode`，呼叫 `engine.set_backspace_mode(&bs_mode)`。
+    2. 檢查 `VK_BACK` 處理區（L5179–5188）：目前仍硬寫 `if is_ctrl { pop_word() } else if is_shift { pop_syllable() } else { pop_component() }`。請對齊 `engine.backspace_mode()`：
+       - 若為 `"char"`：在 `!is_ctrl && !is_shift` 且 `!engine.fsm.has_pending() && !engine.is_latin_mode` 時呼叫 `engine.pop_syllable()`（對已完成字直接刪整字，未完成注音先退注音符號）；而 `is_shift && !is_ctrl` 時改呼叫 `engine.pop_component()`（提供退注音微調逃生口）。
+       - 若為 `"phonetic"`：在 `!is_ctrl`（含 `BackSpace` 與 `Shift+BackSpace`）皆呼叫 `engine.pop_component()`。
+       - 若為 `"three_tier"`：維持原本三段分派；三種模式下 `Ctrl+BackSpace` 一律呼叫 `engine.pop_word()`。
+    3. 同步確認 `pending_compose`（已整合段）之 `BackSpace` 行為與上述一致（在 `pending_compose` 階段皆已為完成字元，原逐字刪除即與酷音一致）。
+
+### 任務 3：首次啟動預設字級與高解析度／DPI 自適應檢核
+
+- **Linux 端參考基準**：[`ibus_engine_ruhi.py` `compute_auto_desk_defaults`](../ruhi-linux/ibus/ibus_engine_ruhi.py#L192-L202) 僅在 `config.json` 尚未出現 `font_size`／`candidate_font_size`／`max_composition_chars` 時依螢幕邏輯解析度換算（如 1080p 給 `26/19/22`，原生未縮放 4K 給 `50/32/25`）；一旦使用者修改並存檔後即完全尊重使用者數值。
+- **Windows 端檢核位置**：
+  - [`ruhi-tsf/src/service.rs` L1007–1008](../ruhi-tsf/src/service.rs#L1007-L1008)（目前預設 `font_size = 32`、`candidate_font_size = 24` 並於 [`candidate_window.rs`](../ruhi-tsf/src/candidate_window.rs) 乘以 `dpi_scale`）與 [`installer/ruhi_setup.iss`](../installer/ruhi_setup.iss) 初次安裝寫入的預設 `config.json`／`settings_config.json`。
+  - 確認 1080p（100% DPI）與 4K（150%／200%／100% DPI）首次安裝開啟輸入座的預設顯示大小是否與 Linux 端一致舒服，且絕不覆蓋已自訂數值的使用者。
+
+### 任務 4：懸浮輸入座狀態列功能與提示對齊
+
+- Linux 懸浮輸入座底部狀態列現包含：`如喜·徽章`、`插入/覆蓋`、`鎖定 (Ctrl+L)`、`救援 (Ctrl+Z)`、右側提示字與最右端 `⚙` 設定按鈕。
+- Windows [`candidate_window.rs`](../ruhi-tsf/src/candidate_window.rs#L3653-L3725) 已有 `⚙` 按鈕、`調校▾` 即時外觀調校列與模式／全半形指標。請確認：
+  - 是否在 Windows 狀態列補上 `鎖定`／`救援` 快速點擊按鈕（或確認現有熱鍵提示／右鍵選單與 Linux 一致）。
+  - 狀態列提示文字中若提及中英切換熱鍵，需依 `mode_switch_key` 同步切換。
+
+### 任務 5：`ruhi_reranker.exe` Windows Named Pipe 閒置自動退場對齊
+
+- Linux Unix Socket 服務（[`ruhi-core/src/bin/ruhi_reranker.rs`](../ruhi-core/src/bin/ruhi_reranker.rs#L650-L760)）已加入 `--idle-timeout <secs>`（預設 `1800` 秒 = 30 分鐘；`0` 停用），閒置逾時後自動結束並清理 Socket 檔。
+- **Windows 端待補齊**：[`win_server::serve_pipe`](../ruhi-core/src/bin/ruhi_reranker.rs#L584-L620) 目前 `ConnectNamedPipe` 為同步阻塞等待，尚未使用 `idle_timeout_secs`。建議於 Windows 端補齊相同 `--idle-timeout` 行為（例如以 watchdog 執行緒偵測逾時後設置停止旗標並透過 Dummy Client Connect 喚醒 `ConnectNamedPipe` 或改用 Overlapped I/O `WaitForSingleObject`），讓雙平台行為完全一致。
+
+### 任務 6：重新編譯並打包 Windows 版 `ruhi-settings.exe` 與 `ruhi_tsf.dll`
+
+- `ruhi-settings` 跨平台程式碼已完成（於 Linux 通過 24 項單元測試），切換回 Windows 拉取後重新編譯 `ruhi-settings.exe` 即可直接呈現新增設定選項。
+
+---
+
+## 四、Windows 端交付前強制驗證清單
+
+1. `cargo test --release --manifest-path C:\ATGprjs\ruhi\ruhi-core\Cargo.toml --lib`（確認通過且 `test_array_collision_audit_and_auto_handover_delivery_261019` 零碰撞）。
+2. `cargo test --release --manifest-path C:\ATGprjs\ruhi\ruhi-tsf\Cargo.toml`（補齊 `mode_switch_key` 含 Shift 長按／短按、`backspace_mode` 三模式切換、以及零 COM ABI Hash 變動單元測試）。
+3. `cargo test --release --manifest-path C:\ATGprjs\ruhi\ruhi-settings\Cargo.toml` 與 `cargo build --release --manifest-path C:\ATGprjs\ruhi\ruhi-settings\Cargo.toml`。
+4. 實測 `ruhi_reranker.exe --idle-timeout 1` Named Pipe 閒置退場。
+5. `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& { Get-Command -Syntax C:\ATGprjs\ruhi\scripts\hot_reload.ps1 }"` 通過後執行 `scripts/hot_reload.ps1` 完成免登出熱重載實機驗證。

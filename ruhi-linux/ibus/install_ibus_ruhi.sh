@@ -9,6 +9,7 @@ TMP_XML="$(mktemp)"
 trap 'rm -f "${TMP_XML}"' EXIT
 sed \
   -e "s|/usr/libexec/ibus-engine-ruhi|${HOME}/.local/libexec/ibus-engine-ruhi|g" \
+  -e "s|/usr/share/icons/hicolor/128x128/apps/ruhi.png|${REPO_ROOT}/assets/ruhi.png|g" \
   -e "s|/usr/share/icons/hicolor/scalable/apps/ruhi.svg|${REPO_ROOT}/LOGO.svg|g" \
   "${SCRIPT_DIR}/ruhi.xml" > "${TMP_XML}"
 sudo cp "${TMP_XML}" /usr/share/ibus/component/ruhi.xml
