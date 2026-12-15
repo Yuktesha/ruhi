@@ -519,6 +519,7 @@ pub struct RuhiStudioApp {
     pub slider_text_buffers: std::collections::HashMap<String, String>,
     pub last_wakeup_check: std::time::Instant,
     pub last_wakeup_ts: u64,
+    pub raise_pulse_frames: u8,
     pub last_config_mtime: Option<std::time::SystemTime>,
     pub cli_lang_override: Option<String>,
     pub studio_logo_dark_tex: Option<egui::TextureHandle>,
@@ -681,6 +682,7 @@ impl RuhiStudioApp {
             slider_text_buffers: std::collections::HashMap::new(),
             last_wakeup_check: std::time::Instant::now(),
             last_wakeup_ts,
+            raise_pulse_frames: 0,
             last_config_mtime,
             cli_lang_override,
             studio_logo_dark_tex: None,
@@ -5081,9 +5083,133 @@ impl RuhiStudioApp {
 
 }
 
+#[cfg(unix)]
+static UNIX_WAKEUP_QUEUE: std::sync::OnceLock<std::sync::Mutex<Option<Value>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(unix)]
+static UNIX_EGUI_CTX: std::sync::OnceLock<std::sync::Mutex<Option<egui::Context>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(unix)]
+fn unix_settings_socket_path() -> PathBuf {
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+        if !dir.is_empty() {
+            let p = PathBuf::from(dir);
+            if p.is_dir() {
+                return p.join("ruhi_settings_single_instance.sock");
+            }
+        }
+    }
+    std::env::temp_dir().join("ruhi_settings_single_instance.sock")
+}
+
+#[cfg(unix)]
+struct UnixSettingsSocketGuard(PathBuf);
+
+#[cfg(unix)]
+impl Drop for UnixSettingsSocketGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+impl RuhiStudioApp {
+    fn apply_wakeup_payload(&mut self, ctx: &egui::Context, val: &Value) {
+        self.settings = load_settings(&self.root_dir);
+        let eff = self.effective_ui_lang();
+        self.shell.set_language(Self::to_shell_i18n_lang(eff));
+        if let Some(tab) = val
+            .get("tab")
+            .or_else(|| val.get("category"))
+            .and_then(Value::as_str)
+        {
+            if let Some(cat) = parse_studio_category_arg(tab) {
+                self.select_category(cat);
+                if cat.is_appearance_group() {
+                    self.appearance_tree_expanded = true;
+                } else if cat.is_keyboard_group() {
+                    self.keyboard_tree_expanded = true;
+                }
+            } else if tab == "SemanticTuner" {
+                self.select_category(StudioCategory::Appearance);
+            }
+        }
+        if let Some(focus_word) = val.get("focus").and_then(Value::as_str) {
+            let trimmed = focus_word.trim();
+            if !trimmed.is_empty() {
+                self.select_category(StudioCategory::UserDict);
+                self.focus_user_dict_word(trimmed);
+            }
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+            egui::WindowLevel::AlwaysOnTop,
+        ));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.raise_pulse_frames = 3;
+        ctx.request_repaint();
+        #[cfg(target_os = "windows")]
+        unsafe {
+            if let Some(hwnd) = find_any_settings_window_win32() {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{
+                    BringWindowToTop, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
+                    SW_SHOW,
+                };
+                if IsIconic(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                } else {
+                    ShowWindow(hwnd, SW_SHOW);
+                }
+                let _ = BringWindowToTop(hwnd);
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+    }
+}
+
 impl eframe::App for RuhiStudioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.shell.begin_frame(ctx);
+
+        #[cfg(unix)]
+        if let Ok(mut slot) = UNIX_EGUI_CTX
+            .get_or_init(|| std::sync::Mutex::new(None))
+            .lock()
+        {
+            if slot.is_none() {
+                *slot = Some(ctx.clone());
+            }
+        }
+
+        if self.raise_pulse_frames > 0 {
+            self.raise_pulse_frames -= 1;
+            if self.raise_pulse_frames == 0 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+                    egui::WindowLevel::Normal,
+                ));
+            } else {
+                ctx.request_repaint();
+            }
+        }
+
+        #[cfg(unix)]
+        if let Some(val) = UNIX_WAKEUP_QUEUE
+            .get_or_init(|| std::sync::Mutex::new(None))
+            .lock()
+            .ok()
+            .and_then(|mut q| q.take())
+        {
+            if let Some(ts) = val
+                .get("ts")
+                .or_else(|| val.get("timestamp"))
+                .and_then(Value::as_u64)
+            {
+                self.last_wakeup_ts = self.last_wakeup_ts.max(ts);
+            }
+            self.apply_wakeup_payload(ctx, &val);
+        }
 
         // 定期檢查單一實體喚醒訊號 (settings_wakeup.json / studio_wakeup.json) 與外部組態變更 (config.json)
         // 視窗最小化或未聚焦時拉長輪詢間隔並降低重繪頻率，消除閒置 250ms 連續喚醒耗電。
@@ -5121,51 +5247,7 @@ impl eframe::App for RuhiStudioApp {
             }
             if let Some((ts, val)) = newest_val {
                 self.last_wakeup_ts = ts;
-                self.settings = load_settings(&self.root_dir);
-                let eff = self.effective_ui_lang();
-                self.shell.set_language(Self::to_shell_i18n_lang(eff));
-                if let Some(tab) = val
-                    .get("tab")
-                    .or_else(|| val.get("category"))
-                    .and_then(Value::as_str)
-                {
-                    if let Some(cat) = parse_studio_category_arg(tab) {
-                        self.select_category(cat);
-                        if cat.is_appearance_group() {
-                            self.appearance_tree_expanded = true;
-                        } else if cat.is_keyboard_group() {
-                            self.keyboard_tree_expanded = true;
-                        }
-                    } else if tab == "SemanticTuner" {
-                        self.select_category(StudioCategory::Appearance);
-                    }
-                }
-                if let Some(focus_word) = val.get("focus").and_then(Value::as_str) {
-                    let trimmed = focus_word.trim();
-                    if !trimmed.is_empty() {
-                        self.select_category(StudioCategory::UserDict);
-                        self.focus_user_dict_word(trimmed);
-                    }
-                }
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                #[cfg(target_os = "windows")]
-                unsafe {
-                    if let Some(hwnd) = find_any_settings_window_win32() {
-                        use windows_sys::Win32::UI::WindowsAndMessaging::{
-                            BringWindowToTop, IsIconic, SetForegroundWindow, ShowWindow,
-                            SW_RESTORE, SW_SHOW,
-                        };
-                        if IsIconic(hwnd) != 0 {
-                            ShowWindow(hwnd, SW_RESTORE);
-                        } else {
-                            ShowWindow(hwnd, SW_SHOW);
-                        }
-                        let _ = BringWindowToTop(hwnd);
-                        let _ = SetForegroundWindow(hwnd);
-                    }
-                }
+                self.apply_wakeup_payload(ctx, &val);
             }
 
             if let Ok(meta) = std::fs::metadata(self.root_dir.join("config.json")) {
@@ -5912,6 +5994,40 @@ fn studio_category_wire_name(cat: StudioCategory) -> &'static str {
     }
 }
 
+fn build_wakeup_payload(initial_cat: StudioCategory, focus_arg: &str) -> String {
+    let wire_cat = studio_category_wire_name(initial_cat);
+    let ts_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(1);
+    let mut wakeup_map = serde_json::Map::new();
+    wakeup_map.insert("ts".to_string(), json!(ts_ms));
+    wakeup_map.insert("timestamp".to_string(), json!(ts_ms));
+    wakeup_map.insert("tab".to_string(), json!(wire_cat));
+    wakeup_map.insert("category".to_string(), json!(wire_cat));
+    if !focus_arg.trim().is_empty() {
+        wakeup_map.insert("focus".to_string(), json!(focus_arg.trim()));
+    }
+    Value::Object(wakeup_map).to_string()
+}
+
+fn write_wakeup_signal_files(root: &std::path::Path, payload: &str) {
+    for p in &[
+        root.join("settings_wakeup.json"),
+        root.join("studio_wakeup.json"),
+        root.join("dist").join("settings_wakeup.json"),
+        root.join("dist").join("studio_wakeup.json"),
+        root.join("scripts").join("settings_wakeup.json"),
+        root.join("scripts").join("studio_wakeup.json"),
+    ] {
+        if let Some(parent) = p.parent() {
+            if parent.is_dir() {
+                let _ = std::fs::write(p, payload);
+            }
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
@@ -6020,34 +6136,8 @@ fn main() {
         let already_running = unsafe { windows_sys::Win32::Foundation::GetLastError() == ERROR_ALREADY_EXISTS };
 
         if already_running {
-            let wire_cat = studio_category_wire_name(initial_cat);
-            let ts_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(1);
-            let mut wakeup_map = serde_json::Map::new();
-            wakeup_map.insert("ts".to_string(), json!(ts_ms));
-            wakeup_map.insert("timestamp".to_string(), json!(ts_ms));
-            wakeup_map.insert("tab".to_string(), json!(wire_cat));
-            wakeup_map.insert("category".to_string(), json!(wire_cat));
-            if !focus_arg.trim().is_empty() {
-                wakeup_map.insert("focus".to_string(), json!(focus_arg.trim()));
-            }
-            let payload = Value::Object(wakeup_map).to_string();
-            for p in &[
-                root.join("settings_wakeup.json"),
-                root.join("studio_wakeup.json"),
-                root.join("dist").join("settings_wakeup.json"),
-                root.join("dist").join("studio_wakeup.json"),
-                root.join("scripts").join("settings_wakeup.json"),
-                root.join("scripts").join("studio_wakeup.json"),
-            ] {
-                if let Some(parent) = p.parent() {
-                    if parent.is_dir() {
-                        let _ = std::fs::write(p, &payload);
-                    }
-                }
-            }
+            let payload = build_wakeup_payload(initial_cat, &focus_arg);
+            write_wakeup_signal_files(&root, &payload);
             unsafe {
                 if let Some(hwnd) = find_any_settings_window_win32() {
                     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -6065,6 +6155,74 @@ fn main() {
             return;
         }
     }
+
+    // Linux / macOS 單一實體檢查與即時喚醒（透過 Unix Domain Socket）
+    #[cfg(unix)]
+    let _unix_sock_guard: Option<UnixSettingsSocketGuard> = {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::{UnixListener, UnixStream};
+
+        let sock_path = unix_settings_socket_path();
+        if let Ok(mut stream) = UnixStream::connect(&sock_path) {
+            let payload = build_wakeup_payload(initial_cat, &focus_arg);
+            let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(500)));
+            let _ = stream.write_all(payload.as_bytes());
+            let _ = stream.write_all(b"\n");
+            let _ = stream.flush();
+            write_wakeup_signal_files(&root, &payload);
+            return;
+        }
+
+        if let Some(parent) = sock_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
+        if sock_path.exists() {
+            let _ = std::fs::remove_file(&sock_path);
+        }
+        match UnixListener::bind(&sock_path) {
+            Ok(listener) => {
+                let _ = std::fs::set_permissions(&sock_path, PermissionsExt::from_mode(0o600));
+                std::thread::spawn(move || {
+                    for conn in listener.incoming() {
+                        let Ok(stream) = conn else {
+                            continue;
+                        };
+                        let _ = stream
+                            .set_read_timeout(Some(std::time::Duration::from_millis(300)));
+                        let mut line = String::new();
+                        let mut reader = BufReader::new(stream);
+                        let _ = reader.read_line(&mut line);
+                        let val = serde_json::from_str::<Value>(line.trim()).unwrap_or_else(|_| {
+                            let ts_ms = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_millis() as u64)
+                                .unwrap_or(1);
+                            json!({ "ts": ts_ms })
+                        });
+                        if let Ok(mut q) = UNIX_WAKEUP_QUEUE
+                            .get_or_init(|| std::sync::Mutex::new(None))
+                            .lock()
+                        {
+                            *q = Some(val);
+                        }
+                        if let Ok(ctx_guard) = UNIX_EGUI_CTX
+                            .get_or_init(|| std::sync::Mutex::new(None))
+                            .lock()
+                        {
+                            if let Some(ctx) = ctx_guard.as_ref() {
+                                ctx.request_repaint();
+                            }
+                        }
+                    }
+                });
+                Some(UnixSettingsSocketGuard(sock_path))
+            }
+            Err(_) => None,
+        }
+    };
 
     let lang_opt = if lang_arg.is_empty() { None } else { Some(lang_arg) };
     let mut app = RuhiStudioApp::new_with_lang(initial_cat, lang_opt);
@@ -6154,5 +6312,48 @@ mod studio_logo_tests {
             .chunks_exact(4)
             .filter(|px| px[3] == 0)
             .all(|px| px == [0, 0, 0, 0]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_unix_single_instance_socket_wakeup_roundtrip() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::{UnixListener, UnixStream};
+
+        let resolved_sock = super::unix_settings_socket_path();
+        assert!(resolved_sock
+            .to_string_lossy()
+            .ends_with("ruhi_settings_single_instance.sock"));
+
+        let payload = super::build_wakeup_payload(super::StudioCategory::KeyboardHotkeysPunct, "");
+        let parsed_payload: super::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(
+            parsed_payload.get("tab").and_then(|v| v.as_str()),
+            Some("KeyboardHotkeysPunct")
+        );
+
+        let test_sock = std::env::temp_dir().join(format!(
+            "ruhi_settings_wakeup_test_{}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&test_sock);
+        let _guard = super::UnixSettingsSocketGuard(test_sock.clone());
+        let listener = UnixListener::bind(&test_sock).unwrap();
+
+        let sock_client = test_sock.clone();
+        let payload_send = payload.clone();
+        let h = std::thread::spawn(move || {
+            let mut stream = UnixStream::connect(&sock_client).unwrap();
+            stream.write_all(payload_send.as_bytes()).unwrap();
+            stream.write_all(b"\n").unwrap();
+            stream.flush().unwrap();
+        });
+
+        let (conn, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        let mut reader = BufReader::new(conn);
+        reader.read_line(&mut line).unwrap();
+        h.join().unwrap();
+        assert_eq!(line.trim(), payload);
     }
 }

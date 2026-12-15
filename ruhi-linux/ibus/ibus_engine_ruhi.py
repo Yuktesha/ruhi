@@ -203,6 +203,14 @@ def compute_auto_desk_defaults(mon_w: int, mon_h: int) -> tuple[int, int, int]:
     return (font_size, cand_size, max_chars)
 
 
+def compute_effective_max_comp_chars(mon_w: int, font_size: int, max_comp_chars: int) -> int:
+    """Cap per-line char count against full monitor width (popup shifts left near the right edge)."""
+    avail_px = max(320, int(mon_w) - 96)
+    usable_px = max(240, avail_px - 60)
+    fit_chars = int(usable_px / max(1.0, float(font_size) * 1.02))
+    return max(4, min(int(max_comp_chars), fit_chars))
+
+
 def _arm_linux_parent_death_signal() -> None:
     """Ask the Linux kernel to send SIGTERM if our parent (ibus-daemon) dies."""
     if not sys.platform.startswith("linux"):
@@ -904,18 +912,9 @@ class RuhiInputDeskWindow:
         return (geo.x, geo.y, geo.width, geo.height)
 
     def _effective_max_comp_chars(self) -> int:
-        """Shorten per-line char count automatically if caret is near the right screen edge."""
-        gx, _gy, gw, _gh = self._get_monitor_geometry()
-        follow = self.display_mode != "floating_fixed" and self._custom_pos is None and self._has_valid_caret
-        if follow:
-            anchor_x = max(gx + 8, min(self._caret[0], gx + gw - 260))
-            avail_px = (gx + gw - 16) - anchor_x
-        else:
-            avail_px = gw - 96
-        # Reserve card horizontal padding (44px) + slight safety margin (16px)
-        usable_px = max(240, avail_px - 60)
-        fit_chars = int(usable_px / max(1.0, self.font_size * 1.02))
-        return max(4, min(self.max_comp_chars, fit_chars))
+        """Cap per-line char count against monitor width; near right edge the desk slides left."""
+        _gx, _gy, gw, _gh = self._get_monitor_geometry()
+        return compute_effective_max_comp_chars(gw, self.font_size, self.max_comp_chars)
 
     def _cancel_toast_timer(self) -> None:
         if self._toast_timer_id is not None:
@@ -2108,6 +2107,8 @@ def _self_test() -> int:
     assert compute_auto_desk_defaults(1920, 1080) == (26, 19, 22)
     assert compute_auto_desk_defaults(2560, 1440) == (35, 25, 25)
     assert compute_auto_desk_defaults(3840, 2160) == (50, 32, 25)
+    assert compute_effective_max_comp_chars(3072, 64, 15) == 15
+    assert compute_effective_max_comp_chars(1366, 64, 25) == 18
 
     # 2. Mode switch key normalization & Shift release evaluator assertions
     assert normalize_mode_switch_key(None) == "capslock_and_long_shift"
