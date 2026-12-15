@@ -656,35 +656,338 @@ pub fn apply_palette_to_egui(ctx: &egui::Context, palette: &SemanticPalette, ui_
     ctx.set_style(style);
 }
 
-/// 為 `egui::Context` 掛載系統正體中文、注音符號、康熙部首與符號字型（Microsoft JhengHei / Segoe UI Symbol）
 #[cfg(feature = "ui")]
-pub fn configure_cjk_fonts(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
+fn has_supported_egui_font_extension(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|ext| matches!(ext.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc"))
+        .unwrap_or(false)
+}
 
-    let candidate_cjk_paths = [
+#[cfg(feature = "ui")]
+fn is_supported_egui_font_file(path: &std::path::Path) -> bool {
+    has_supported_egui_font_extension(path) && path.is_file()
+}
+
+#[cfg(feature = "ui")]
+fn parse_fc_output_line(line: &str) -> Option<(std::path::PathBuf, u32)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (file_part, idx_part) = match trimmed.rsplit_once('\t') {
+        Some((f, idx)) => (f.trim(), Some(idx.trim())),
+        None => (trimmed, None),
+    };
+    if file_part.is_empty() {
+        return None;
+    }
+    let path = std::path::PathBuf::from(file_part);
+    if !is_supported_egui_font_file(&path) {
+        return None;
+    }
+    let index = idx_part
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0);
+    Some((path, index))
+}
+
+#[cfg(all(feature = "ui", unix, not(target_os = "macos")))]
+fn query_fontconfig_font(patterns: &[&str]) -> Option<(std::path::PathBuf, u32)> {
+    for pat in patterns {
+        if let Ok(out) = std::process::Command::new("fc-match")
+            .arg("-f")
+            .arg("%{file}\t%{index}\n")
+            .arg(pat)
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                if let Some(first_line) = text.lines().next() {
+                    if let Some(found) = parse_fc_output_line(first_line) {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(first_pat) = patterns.first() {
+        if let Ok(out) = std::process::Command::new("fc-list")
+            .arg(first_pat)
+            .arg("-f")
+            .arg("%{file}\t%{index}\n")
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let mut best: Option<(i32, std::path::PathBuf, u32)> = None;
+                for line in text.lines() {
+                    if let Some((path, idx)) = parse_fc_output_line(line) {
+                        let name_low = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .map(|s| s.to_ascii_lowercase())
+                            .unwrap_or_default();
+                        let mut score = 10;
+                        if name_low.contains("regular") {
+                            score += 5;
+                        } else if name_low.contains("bold") || name_low.contains("light") {
+                            score -= 2;
+                        }
+                        if best.as_ref().map_or(true, |(bs, _, _)| score > *bs) {
+                            best = Some((score, path, idx));
+                        }
+                    }
+                }
+                if let Some((_, path, idx)) = best {
+                    return Some((path, idx));
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(feature = "ui")]
+fn score_cjk_font_filename(file_name_lower: &str) -> i32 {
+    const HIGH_PRIORITY: [&str; 15] = [
+        "notosanscjk",
+        "notosanstc",
+        "sourcehansans",
+        "jf-openhuninn",
+        "genyogothic",
+        "gensengothic",
+        "taipeisans",
+        "wqy-zenhei",
+        "wqy-microhei",
+        "droidsansfallback",
+        "uming",
+        "ukai",
+        "msjh",
+        "pingfang",
+        "sarasa",
+    ];
+    const MED_PRIORITY: [&str; 13] = [
+        "notoserifcjk",
+        "notoseriftc",
+        "cjk",
+        "hant",
+        "hans",
+        "zh",
+        "tc",
+        "ming",
+        "hei",
+        "kai",
+        "song",
+        "gothic",
+        "zenhei",
+    ];
+
+    let mut score = 0;
+    for (i, kw) in HIGH_PRIORITY.iter().enumerate() {
+        if file_name_lower.contains(kw) {
+            score = score.max(100 - i as i32);
+        }
+    }
+    if score == 0 {
+        for (i, kw) in MED_PRIORITY.iter().enumerate() {
+            if file_name_lower.contains(kw) {
+                score = score.max(50 - i as i32);
+            }
+        }
+    }
+    if score == 0 {
+        return 0;
+    }
+    if file_name_lower.contains("regular") || file_name_lower.contains("medium") {
+        score += 10;
+    }
+    for pen in ["bold", "black", "thin", "light", "italic", "oblique", "mono"] {
+        if file_name_lower.contains(pen) {
+            score -= 8;
+        }
+    }
+    score.max(1)
+}
+
+#[cfg(feature = "ui")]
+fn scan_dirs_for_best_cjk_font(roots: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
+    const MAX_DEPTH: usize = 4;
+    const MAX_ENTRIES: usize = 2000;
+
+    let mut visited = 0usize;
+    let mut best: Option<(i32, std::path::PathBuf)> = None;
+    let mut stack: Vec<(std::path::PathBuf, usize)> = Vec::new();
+    for root in roots.iter().rev() {
+        if root.is_dir() {
+            stack.push((root.clone(), 0));
+        }
+    }
+
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            visited += 1;
+            if visited > MAX_ENTRIES {
+                return best.map(|(_, p)| p);
+            }
+            let path = entry.path();
+            if path.is_dir() {
+                if depth < MAX_DEPTH {
+                    stack.push((path, depth + 1));
+                }
+            } else if has_supported_egui_font_extension(&path) {
+                let name_low = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_default();
+                let sc = score_cjk_font_filename(&name_low);
+                if sc > 0 && best.as_ref().map_or(true, |(bs, _)| sc > *bs) {
+                    best = Some((sc, path));
+                }
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+#[cfg(feature = "ui")]
+fn collect_unix_font_roots() -> Vec<std::path::PathBuf> {
+    let mut roots = Vec::new();
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+        let trimmed = xdg.trim();
+        if !trimmed.is_empty() {
+            roots.push(std::path::PathBuf::from(trimmed).join("fonts"));
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            let hp = std::path::PathBuf::from(trimmed);
+            roots.push(hp.join(".local").join("share").join("fonts"));
+            roots.push(hp.join(".fonts"));
+        }
+    }
+    roots.push(std::path::PathBuf::from("/usr/local/share/fonts"));
+    roots.push(std::path::PathBuf::from("/usr/share/fonts"));
+    roots
+}
+
+#[cfg(feature = "ui")]
+fn resolve_font_from_candidates(
+    env_vars: &[&str],
+    fc_patterns: &[&str],
+    static_paths: &[&str],
+    scan_cjk: bool,
+) -> Option<(std::path::PathBuf, u32)> {
+    for var_name in env_vars {
+        if let Ok(val) = std::env::var(var_name) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                let p = std::path::PathBuf::from(trimmed);
+                if is_supported_egui_font_file(&p) {
+                    return Some((p, 0));
+                }
+            }
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if !fc_patterns.is_empty() {
+        if let Some(found) = query_fontconfig_font(fc_patterns) {
+            return Some(found);
+        }
+    }
+    #[cfg(any(not(unix), target_os = "macos"))]
+    let _ = fc_patterns;
+
+    for p_str in static_paths {
+        let p = std::path::PathBuf::from(p_str);
+        if is_supported_egui_font_file(&p) {
+            return Some((p, 0));
+        }
+    }
+
+    if scan_cjk {
+        #[cfg(unix)]
+        {
+            let roots = collect_unix_font_roots();
+            if let Some(p) = scan_dirs_for_best_cjk_font(&roots) {
+                return Some((p, 0));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(feature = "ui")]
+fn resolve_cjk_font_path_and_index() -> Option<(std::path::PathBuf, u32)> {
+    const CJK_STATIC_PATHS: &[&str] = &[
         "C:\\Windows\\Fonts\\msjh.ttc",
         "C:\\Windows\\Fonts\\msjh.ttf",
         "C:\\Windows\\Fonts\\mingliu.ttc",
         "/System/Library/Fonts/PingFang.ttc",
+        // Debian / Ubuntu
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
         "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
         "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+        // RHEL / CentOS / Rocky / Fedora
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJKTC-Regular.otf",
+        "/usr/share/fonts/google-noto-cjk/NotoSerifCJK-Regular.ttc",
+        "/usr/share/fonts/google-noto-sans-cjk-ttc/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/wqy-zenhei/wqy-zenhei.ttc",
+        "/usr/share/fonts/wqy-microhei/wqy-microhei.ttc",
+        "/usr/share/fonts/cjkuni-uming/uming.ttc",
+        // Arch / openSUSE
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Medium.ttc",
+        "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc",
     ];
+    resolve_font_from_candidates(
+        &["RUHI_CJK_FONT", "ATG_CJK_FONT"],
+        &[
+            "sans-serif:lang=zh-tw",
+            ":lang=zh-tw",
+            "sans-serif:lang=zh",
+            ":lang=zh",
+        ],
+        CJK_STATIC_PATHS,
+        true,
+    )
+}
 
-    for path in candidate_cjk_paths {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts.font_data.insert(
-                "atg_cjk".to_owned(),
-                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
-            );
+#[cfg(feature = "ui")]
+fn load_font_data_from_path(path: &std::path::Path, index: u32) -> Option<egui::FontData> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut fd = egui::FontData::from_owned(bytes);
+    fd.index = index;
+    Some(fd)
+}
+
+/// 為 `egui::Context` 掛載系統正體中文、注音符號、康熙部首與符號字型（跨發行版自適應）
+#[cfg(feature = "ui")]
+pub fn configure_cjk_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+
+    if let Some((path, idx)) = resolve_cjk_font_path_and_index() {
+        if let Some(fd) = load_font_data_from_path(&path, idx) {
+            fonts
+                .font_data
+                .insert("atg_cjk".to_owned(), std::sync::Arc::new(fd));
             if let Some(vec) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
                 vec.insert(0, "atg_cjk".to_owned());
             }
             if let Some(vec) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
                 vec.push("atg_cjk".to_owned());
             }
-            break;
         }
     }
 
@@ -695,21 +998,23 @@ pub fn configure_cjk_fonts(ctx: &egui::Context) {
         "C:\\Windows\\Fonts\\calibri.ttf",
         "/System/Library/Fonts/Supplemental/Arial.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
     ];
-    for path in candidate_latin_ext_paths {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts.font_data.insert(
-                "atg_latin_ext".to_owned(),
-                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
-            );
+    if let Some((path, idx)) =
+        resolve_font_from_candidates(&[], &["sans-serif"], &candidate_latin_ext_paths, false)
+    {
+        if let Some(fd) = load_font_data_from_path(&path, idx) {
+            fonts
+                .font_data
+                .insert("atg_latin_ext".to_owned(), std::sync::Arc::new(fd));
             if let Some(vec) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-                let idx = if vec.len() >= 1 { 1 } else { 0 };
-                vec.insert(idx, "atg_latin_ext".to_owned());
+                let idx_pos = if !vec.is_empty() { 1 } else { 0 };
+                vec.insert(idx_pos, "atg_latin_ext".to_owned());
             }
             if let Some(vec) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
                 vec.push("atg_latin_ext".to_owned());
             }
-            break;
         }
     }
 
@@ -717,17 +1022,20 @@ pub fn configure_cjk_fonts(ctx: &egui::Context) {
     let candidate_mono_latin_ext_paths = [
         "C:\\Windows\\Fonts\\consola.ttf",
         "C:\\Windows\\Fonts\\segoeui.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf",
     ];
-    for path in candidate_mono_latin_ext_paths {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts.font_data.insert(
-                "atg_mono_latin_ext".to_owned(),
-                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
-            );
+    if let Some((path, idx)) =
+        resolve_font_from_candidates(&[], &["monospace"], &candidate_mono_latin_ext_paths, false)
+    {
+        if let Some(fd) = load_font_data_from_path(&path, idx) {
+            fonts
+                .font_data
+                .insert("atg_mono_latin_ext".to_owned(), std::sync::Arc::new(fd));
             if let Some(vec) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
                 vec.insert(0, "atg_mono_latin_ext".to_owned());
             }
-            break;
         }
     }
 
@@ -737,20 +1045,22 @@ pub fn configure_cjk_fonts(ctx: &egui::Context) {
         "C:\\Windows\\Fonts\\Nirmala.ttf",
         "/System/Library/Fonts/Kohinoor.ttc",
         "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf",
+        "/usr/share/fonts/google-noto/NotoSansDevanagari-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSansDevanagari-Regular.ttf",
     ];
-    for path in candidate_indic_paths {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts.font_data.insert(
-                "atg_indic".to_owned(),
-                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
-            );
+    if let Some((path, idx)) =
+        resolve_font_from_candidates(&[], &[":lang=hi", ":lang=sa"], &candidate_indic_paths, false)
+    {
+        if let Some(fd) = load_font_data_from_path(&path, idx) {
+            fonts
+                .font_data
+                .insert("atg_indic".to_owned(), std::sync::Arc::new(fd));
             if let Some(vec) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
                 vec.push("atg_indic".to_owned());
             }
             if let Some(vec) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
                 vec.push("atg_indic".to_owned());
             }
-            break;
         }
     }
 
@@ -984,5 +1294,69 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(feature = "ui")]
+    #[test]
+    fn test_parse_fc_output_line_with_index_and_filter() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "atg_lib_fc_parse_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        let valid_ttc = tmp_dir.join("NotoSansCJK-Regular.ttc");
+        let bitmap_pcf = tmp_dir.join("10x20.pcf.gz");
+        std::fs::write(&valid_ttc, b"dummy").unwrap();
+        std::fs::write(&bitmap_pcf, b"dummy").unwrap();
+
+        let line_valid = format!("{}\t3", valid_ttc.display());
+        assert_eq!(parse_fc_output_line(&line_valid), Some((valid_ttc.clone(), 3)));
+
+        let line_no_idx = format!("{}", valid_ttc.display());
+        assert_eq!(parse_fc_output_line(&line_no_idx), Some((valid_ttc, 0)));
+
+        let line_bitmap = format!("{}\t0", bitmap_pcf.display());
+        assert_eq!(parse_fc_output_line(&line_bitmap), None);
+        assert_eq!(parse_fc_output_line("   "), None);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[cfg(feature = "ui")]
+    #[test]
+    fn test_scan_dirs_for_best_cjk_font_prefers_user_cjk_regular() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "atg_lib_cjk_scan_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let sub_dir = tmp_dir.join("google-noto-cjk");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+
+        let latin_ttf = tmp_dir.join("LatinOnly.ttf");
+        let bold_ttc = sub_dir.join("NotoSansCJK-Bold.ttc");
+        let regular_ttc = sub_dir.join("NotoSansCJK-Regular.ttc");
+        std::fs::write(&latin_ttf, b"dummy").unwrap();
+        std::fs::write(&bold_ttc, b"dummy").unwrap();
+        std::fs::write(&regular_ttc, b"dummy").unwrap();
+
+        let picked = scan_dirs_for_best_cjk_font(&[tmp_dir.clone()]);
+        assert_eq!(picked, Some(regular_ttc));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[cfg(all(feature = "ui", target_os = "linux"))]
+    #[test]
+    fn test_resolve_cjk_font_finds_system_or_user_font_on_linux() {
+        let resolved = resolve_cjk_font_path_and_index();
+        assert!(
+            resolved.is_some(),
+            "Linux 環境應能透過 fontconfig 或字型目錄掃描自動找到系統或使用者安裝的 CJK 字型"
+        );
+        let (path, _idx) = resolved.unwrap();
+        assert!(path.is_file(), "解析出之字型路徑必須存在: {}", path.display());
     }
 }
