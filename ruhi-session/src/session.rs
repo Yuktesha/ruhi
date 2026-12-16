@@ -7040,4 +7040,30 @@ pub(crate) mod tests {
         assert_eq!(del.composed, "我們");
         assert_eq!(del.composed.chars().count(), sess.pending_syllables.len());
     }
+
+    #[test]
+    fn test_live_li_ruhos_geng_jin_le_yibu_and_yiyi_lveyoubutong() {
+        let _guard = lock_test_runtime();
+        let mut sess = make_session();
+
+        // 1. 混合 ASCII 整合段：「…，離RuhOS」後接許氏鍵入「又更近了一步」
+        let p = sess.paste_text("爽度破表的如喜通用智慧型輸入法，離RuhOS");
+        assert!(p.composed.ends_with("離RuhOS"));
+        let typed_step = type_chars(&mut sess, "eojgljjenjlgsedbxj");
+        assert!(
+            typed_step.composed.ends_with("離RuhOS又更近了一步"),
+            "混合 ASCII 上文「離RuhOS」後應解為「離RuhOS又更近了一步」，實際：{:?}",
+            typed_step.composed
+        );
+
+        // 2. 「兩者都同，意義略有不同」不可被「一一」劫持
+        let _ = sess.reset();
+        let _ = sess.paste_text("兩者都同，");
+        let typed_yiyi = type_chars(&mut sess, "ejejluejeofbxjtxld");
+        assert!(
+            typed_yiyi.composed.contains("意義略有不同"),
+            "四聲「ㄧˋ ㄧˋ」應選「意義略有不同」而非「一一」，實際：{:?}",
+            typed_yiyi.composed
+        );
+    }
 }

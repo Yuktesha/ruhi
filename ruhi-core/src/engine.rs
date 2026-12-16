@@ -3906,9 +3906,11 @@ impl RuhiEngine {
             self.step_roster_tag_across_text(prev_roster_tag, text);
         if last_ch.is_ascii_alphanumeric() || last_ch == '_' || last_ch == '-' {
             let mut ascii_rev = Vec::new();
+            let mut consumed_bytes = 0usize;
             for c in trimmed.chars().rev() {
                 if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
                     ascii_rev.push(c);
+                    consumed_bytes += c.len_utf8();
                 } else {
                     break;
                 }
@@ -3924,10 +3926,43 @@ impl RuhiEngine {
                     .unwrap_or(false)
             {
                 self.last_committed_word.push_str(&ascii_tok);
+                self.longkan.record_committed(&self.last_committed_word);
             } else {
-                self.last_committed_word = ascii_tok;
+                let before_ascii = trimmed[..trimmed.len() - consumed_bytes].trim_end();
+                let extract_cjk_tail = |src: &str| -> String {
+                    let mut tail_rev: Vec<char> = src
+                        .chars()
+                        .rev()
+                        .take_while(|&c| {
+                            !c.is_ascii()
+                                && !"，。、！？：；（）「」『』—…～《》〈〉,.!?:;()[]{}\"' \t\r\n"
+                                    .contains(c)
+                        })
+                        .take(3)
+                        .collect();
+                    tail_rev.reverse();
+                    tail_rev.into_iter().collect()
+                };
+                let cjk_prefix = if !before_ascii.is_empty() {
+                    extract_cjk_tail(before_ascii)
+                } else if !self.last_committed_word.is_empty()
+                    && !self.last_committed_word.starts_with("__ROSTER")
+                {
+                    let candidate = match self.last_committed_word.rsplit_once('\t') {
+                        Some((prefix, tail)) if tail.chars().all(|c| c.is_ascii()) => prefix,
+                        _ => self.last_committed_word.as_str(),
+                    };
+                    extract_cjk_tail(candidate)
+                } else {
+                    String::new()
+                };
+                if !cjk_prefix.is_empty() {
+                    self.last_committed_word = format!("{}\t{}", cjk_prefix, ascii_tok);
+                } else {
+                    self.last_committed_word = ascii_tok.clone();
+                }
+                self.longkan.record_committed(&ascii_tok);
             }
-            self.longkan.record_committed(&self.last_committed_word);
         } else if matches!(
             last_ch,
             '，' | '。' | '；' | '、' | '：' | ':' | '」' | '』' | '！' | '？' | '!' | '?'
@@ -29998,5 +30033,215 @@ mod tests {
         assert_eq!(eng_hsu.get_selection_range(), Some((0, hsu_len)));
         eng_hsu.process_key_str("Delete");
         assert!(eng_hsu.get_display_text().is_empty(), "Ctrl+A + Delete should clear buffer");
+    }
+
+    #[test]
+    fn test_yiyi_vs_yiyi_sandhi_and_li_geng_jin_le_yibu_std_and_hsu_261216() {
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("ruhi_lexicon/data");
+        if !data_dir.join("lexicon_core.tsv").exists() {
+            return;
+        }
+        let mut engine = RuhiEngine::new_with_data_dir(data_dir.to_str().unwrap());
+        engine.halfwidth_punct_mode = "fullwidth".to_string();
+
+        let bopomofo_to_std_keys = |bpms: &[&str]| -> String {
+            let mut s = String::new();
+            for b in bpms {
+                let syl = crate::fsm::HsuSyllable::from_bopomofo_display(b).expect(b);
+                if !syl.initial.is_empty() {
+                    let ik = match syl.initial.as_str() {
+                        "ㄅ" => '1', "ㄆ" => 'q', "ㄇ" => 'a', "ㄈ" => 'z',
+                        "ㄉ" => '2', "ㄊ" => 'w', "ㄋ" => 's', "ㄌ" => 'x',
+                        "ㄍ" => 'e', "ㄎ" => 'd', "ㄏ" => 'c',
+                        "ㄐ" => 'r', "ㄑ" => 'f', "ㄒ" => 'v',
+                        "ㄓ" => '5', "ㄔ" => 't', "ㄕ" => 'g', "ㄖ" => 'b',
+                        "ㄗ" => 'y', "ㄘ" => 'h', "ㄙ" => 'n',
+                        _ => panic!("unknown std initial {}", syl.initial),
+                    };
+                    s.push(ik);
+                }
+                if !syl.medial.is_empty() {
+                    let mk = match syl.medial.as_str() {
+                        "ㄧ" => 'u', "ㄨ" => 'j', "ㄩ" => 'm',
+                        _ => panic!("unknown std medial {}", syl.medial),
+                    };
+                    s.push(mk);
+                }
+                if !syl.final_part.is_empty() {
+                    let fk = match syl.final_part.as_str() {
+                        "ㄚ" => '8', "ㄛ" => 'i', "ㄜ" => 'k', "ㄝ" => ',',
+                        "ㄞ" => '9', "ㄟ" => 'o', "ㄠ" => 'l', "ㄡ" => '.',
+                        "ㄢ" => '0', "ㄣ" => 'p', "ㄤ" => ';', "ㄥ" => '/',
+                        "ㄦ" => '-',
+                        _ => panic!("unknown std final {}", syl.final_part),
+                    };
+                    s.push(fk);
+                }
+                let tk = match syl.tone {
+                    '1' => ' ', '2' => '6', '3' => '3', '4' => '4', '5' => '7',
+                    _ => ' ',
+                };
+                s.push(tk);
+            }
+            s
+        };
+
+        let bopomofo_to_hsu_keys = |bpms: &[&str]| -> String {
+            let mut s = String::new();
+            for b in bpms {
+                let syl = crate::fsm::HsuSyllable::from_bopomofo_display(b).expect(b);
+                if !syl.initial.is_empty() {
+                    let ik = match syl.initial.as_str() {
+                        "ㄅ" => 'b', "ㄆ" => 'p', "ㄇ" => 'm', "ㄈ" => 'f',
+                        "ㄉ" => 'd', "ㄊ" => 't', "ㄋ" => 'n', "ㄌ" => 'l',
+                        "ㄍ" => 'g', "ㄎ" => 'k', "ㄏ" => 'h',
+                        "ㄓ" | "ㄐ" => 'j', "ㄔ" | "ㄑ" => 'v', "ㄕ" | "ㄒ" => 'c',
+                        "ㄖ" => 'r', "ㄗ" => 'z', "ㄘ" => 'a', "ㄙ" => 's',
+                        _ => panic!("unknown hsu initial {}", syl.initial),
+                    };
+                    s.push(ik);
+                }
+                if !syl.medial.is_empty() {
+                    let mk = match syl.medial.as_str() {
+                        "ㄧ" => 'e', "ㄨ" => 'x', "ㄩ" => 'u',
+                        _ => panic!("unknown hsu medial {}", syl.medial),
+                    };
+                    s.push(mk);
+                }
+                if !syl.final_part.is_empty() {
+                    let fk = match syl.final_part.as_str() {
+                        "ㄚ" => 'y', "ㄛ" => 'h', "ㄜ" => 'g', "ㄝ" => 'e',
+                        "ㄞ" => 'i', "ㄟ" => 'a', "ㄠ" => 'w', "ㄡ" => 'o',
+                        "ㄢ" => 'm', "ㄣ" => 'n', "ㄤ" => 'k', "ㄥ" | "ㄦ" => 'l',
+                        _ => panic!("unknown hsu final {}", syl.final_part),
+                    };
+                    s.push(fk);
+                }
+                let tk = match syl.tone {
+                    '1' => ' ', '2' => 'd', '3' => 'f', '4' => 'j', '5' => 's',
+                    _ => ' ',
+                };
+                s.push(tk);
+            }
+            s
+        };
+
+        let type_bpm_seq = |eng: &mut RuhiEngine, use_hsu: bool, committed_prefixes: &[&str], segments: &[&[&str]]| -> String {
+            eng.reset_buffer();
+            eng.last_committed_word.clear();
+            for p in committed_prefixes {
+                eng.record_committed(p);
+            }
+            let mut out = String::new();
+            for (idx, seg) in segments.iter().enumerate() {
+                if idx > 0 {
+                    let r_comma = if use_hsu {
+                        eng.process_key(',')
+                    } else {
+                        eng.process_key_str("Ctrl+,")
+                    };
+                    out.push_str(&r_comma.committed_chunk);
+                }
+                let keys = if use_hsu {
+                    bopomofo_to_hsu_keys(seg)
+                } else {
+                    bopomofo_to_std_keys(seg)
+                };
+                for ch in keys.chars() {
+                    let r = eng.process_key(ch);
+                    out.push_str(&r.committed_chunk);
+                }
+            }
+            let r_enter = eng.process_key('\n');
+            out.push_str(&r_enter.committed_chunk);
+            out
+        };
+
+        let seg_liangzhedoutong = ["ㄌㄧㄤˇ", "ㄓㄜˇ", "ㄉㄡ", "ㄊㄨㄥˊ"];
+        let seg_yiyilueyoubutong = ["ㄧˋ", "ㄧˋ", "ㄌㄩㄝˋ", "ㄧㄡˇ", "ㄅㄨˋ", "ㄊㄨㄥˊ"];
+        let seg_yiyishuoming = ["ㄧ", "ㄧ", "ㄕㄨㄛ", "ㄇㄧㄥˊ"];
+        let seg_yiyilieju = ["ㄧ", "ㄧ", "ㄌㄧㄝˋ", "ㄐㄩˇ"];
+        let seg_li_mubiao_you_gengjinleyibu = ["ㄌㄧˊ", "ㄇㄨˋ", "ㄅㄧㄠ", "ㄧㄡˋ", "ㄍㄥˋ", "ㄐㄧㄣˋ", "˙ㄌㄜ", "ㄧˊ", "ㄅㄨˋ"];
+        let seg_li_mubiao_gengjinyibu = ["ㄌㄧˊ", "ㄇㄨˋ", "ㄅㄧㄠ", "ㄍㄥˋ", "ㄐㄧㄣˋ", "ㄧˊ", "ㄅㄨˋ"];
+        let seg_juli_chenggong_you_gengjinleyibu = ["ㄐㄩˋ", "ㄌㄧˊ", "ㄔㄥˊ", "ㄍㄨㄥ", "ㄧㄡˋ", "ㄍㄥˋ", "ㄐㄧㄣˋ", "˙ㄌㄜ", "ㄧˊ", "ㄅㄨˋ"];
+        let seg_you_gengjinleyibu = ["ㄧㄡˋ", "ㄍㄥˋ", "ㄐㄧㄣˋ", "˙ㄌㄜ", "ㄧˊ", "ㄅㄨˋ"];
+        let seg_baichigantou_gengjinyibu = ["ㄅㄞˇ", "ㄔˇ", "ㄍㄢ", "ㄊㄡˊ", "ㄍㄥˋ", "ㄐㄧㄣˋ", "ㄧˊ", "ㄅㄨˋ"];
+        let seg_gengjinyibu_taolun = ["ㄍㄥˋ", "ㄐㄧㄣˋ", "ㄧˊ", "ㄅㄨˋ", "ㄊㄠˇ", "ㄌㄨㄣˋ"];
+        let seg_likaihou_gengjinyibu = ["ㄌㄧˊ", "ㄎㄞ", "ㄏㄡˋ", "ㄍㄥˋ", "ㄐㄧㄣˋ", "ㄧˊ", "ㄅㄨˋ"];
+
+        for &(mode, use_hsu) in &[("hsu", true), ("standard", false)] {
+            engine.set_keyboard_mode(mode);
+
+            // 1. 「兩者都同，意義略有不同」不可被「一一」劫持
+            assert_eq!(
+                type_bpm_seq(&mut engine, use_hsu, &[], &[&seg_liangzhedoutong, &seg_yiyilueyoubutong]),
+                "兩者都同，意義略有不同",
+                "mode={mode}: 兩者都同，意義略有不同"
+            );
+            // 對照：「一一說明」「一一列舉」一聲本調應維持「一一」
+            assert_eq!(
+                type_bpm_seq(&mut engine, use_hsu, &[], &[&seg_yiyishuoming]),
+                "一一說明",
+                "mode={mode}: 一一說明"
+            );
+            assert_eq!(
+                type_bpm_seq(&mut engine, use_hsu, &[], &[&seg_yiyilieju]),
+                "一一列舉",
+                "mode={mode}: 一一列舉"
+            );
+
+            // 2. 「離／距離 … 更近(了)一步」
+            assert_eq!(
+                type_bpm_seq(&mut engine, use_hsu, &[], &[&seg_li_mubiao_you_gengjinleyibu]),
+                "離目標又更近了一步",
+                "mode={mode}: 離目標又更近了一步"
+            );
+            assert_eq!(
+                type_bpm_seq(&mut engine, use_hsu, &[], &[&seg_li_mubiao_gengjinyibu]),
+                "離目標更近一步",
+                "mode={mode}: 離目標更近一步"
+            );
+            assert_eq!(
+                type_bpm_seq(&mut engine, use_hsu, &[], &[&seg_juli_chenggong_you_gengjinleyibu]),
+                "距離成功又更近了一步",
+                "mode={mode}: 距離成功又更近了一步"
+            );
+            // 跨英數混合上文：「…，離RuhOS」 + 「又更近了一步」
+            assert_eq!(
+                type_bpm_seq(
+                    &mut engine,
+                    use_hsu,
+                    &["爽度破表的如喜通用智慧型輸入法，離RuhOS"],
+                    &[&seg_you_gengjinleyibu]
+                ),
+                "又更近了一步",
+                "mode={mode}: 單次提交混合前綴「…，離RuhOS」後接「又更近了一步」"
+            );
+            assert_eq!(
+                type_bpm_seq(&mut engine, use_hsu, &["離", "RuhOS"], &[&seg_you_gengjinleyibu]),
+                "又更近了一步",
+                "mode={mode}: 分段提交「離」「RuhOS」後接「又更近了一步」"
+            );
+
+            // 3. 非距離進展語境對照（「更進一步」不得誤改為「更近一步」）
+            assert_eq!(
+                type_bpm_seq(&mut engine, use_hsu, &[], &[&seg_baichigantou_gengjinyibu]),
+                "百尺竿頭更進一步",
+                "mode={mode}: 百尺竿頭更進一步"
+            );
+            assert_eq!(
+                type_bpm_seq(&mut engine, use_hsu, &[], &[&seg_gengjinyibu_taolun]),
+                "更進一步討論",
+                "mode={mode}: 更進一步討論"
+            );
+            assert_eq!(
+                type_bpm_seq(&mut engine, use_hsu, &[], &[&seg_likaihou_gengjinyibu]),
+                "離開後更進一步",
+                "mode={mode}: 離開後更進一步"
+            );
+        }
     }
 }

@@ -140,7 +140,9 @@
    - 為維持 `ruhi` 儲存庫及 GitHub Actions CI 完全獨立自洽，已以 [`scripts/sync_atg_lib_platform.sh`](../scripts/sync_atg_lib_platform.sh) 將 `platform/{mod.rs,unix.rs,windows.rs}` 位元組零差異鏡像至 [`ruhi-settings/atg_lib/src/platform/`](../ruhi-settings/atg_lib/src/platform/)；[`ruhi-settings`](../ruhi-settings/Cargo.toml) 與 [`ibus-rs`](../ruhi-linux/ibus-rs/Cargo.toml) 已全面改委派 `atg_lib::platform` 取代散落的 OS `#[cfg]` 判斷。
    - 下次盤整並切換至 Windows 時，記得將 **`_lib_rs`** 與 **`ruhi`**（以及 **`ruVec/ruDraw`**）一併透過 `local` 中繼站拉齊即可直接編譯。
 7. **切換至 Windows 後只需執行的編譯與部署指令**：
-   1. `cargo test --release --manifest-path C:\ATGprjs\ruhi\ruhi-tsf\Cargo.toml`
-   2. `cargo test --release --manifest-path C:\ATGprjs\_lib_rs\Cargo.toml --lib`
-   3. `cargo build --release --manifest-path C:\ATGprjs\ruhi\ruhi-settings\Cargo.toml`
-   4. 執行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ATGprjs\ruhi\scripts\hot_reload.ps1` 完成免登出熱重載實機驗證。
+   1. 重新編譯並驗證 `lexicon_core.bin`（因 [`manager.rs`](../ruhi-core/src/lexicon/manager.rs) 修正相鄰雙連「一」變調展開索引，避免 `一一` 以 `ㄧˋ ㄧˋ` 搶奪 `意義`）：
+      `cargo run --release --manifest-path C:\ATGprjs\ruhi\ruhi-core\Cargo.toml --bin ruhi_lexbin -- C:\ATGprjs\ruhi\ruhi_lexicon\data\lexicon_core.tsv C:\ATGprjs\ruhi\ruhi_lexicon\data\lexicon_core.bin --verify`（並同步覆寫 `C:\ATGprjs\ruhi\data\lexicon_core.bin` 及本機安裝資料目錄之 `lexicon_core.bin`）。
+   2. `cargo test --release --manifest-path C:\ATGprjs\ruhi\ruhi-tsf\Cargo.toml`
+   3. `cargo test --release --manifest-path C:\ATGprjs\_lib_rs\Cargo.toml --lib`
+   4. `cargo build --release --manifest-path C:\ATGprjs\ruhi\ruhi-settings\Cargo.toml`
+   5. 執行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ATGprjs\ruhi\scripts\hot_reload.ps1` 完成免登出熱重載實機驗證。

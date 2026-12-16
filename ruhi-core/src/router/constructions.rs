@@ -16195,20 +16195,85 @@ impl TransitionEngine {
         {
             bonus += 24.0;
         }
-        if matches!(curr_word, "更近" | "更進")
-            || (w_p == "更" && matches!(curr_word, "近" | "進"))
+        let token_has_li_distance_frame = |tok: &str| -> bool {
+            if matches!(tok, "離" | "距離") {
+                return true;
+            }
+            let tail = tok
+                .rsplit(|c: char| {
+                    matches!(c, '\n' | '\r' | '。' | '！' | '？' | '；' | '.' | '!' | '?' | ';')
+                })
+                .next()
+                .unwrap_or("");
+            if tail.contains("距離") {
+                return true;
+            }
+            let tail_chars: Vec<(usize, char)> = tail.char_indices().collect();
+            for (idx, &(_, ch)) in tail_chars.iter().enumerate() {
+                if ch != '離' {
+                    continue;
+                }
+                let prev_c = idx.checked_sub(1).and_then(|p| tail_chars.get(p)).map(|x| x.1);
+                let next_c = tail_chars.get(idx + 1).map(|x| x.1);
+                let is_non_dist_after = next_c.is_some_and(|nc| {
+                    matches!(
+                        nc,
+                        '開' | '職' | '婚' | '別' | '去' | '線' | '散' | '子' | '奇'
+                            | '譜' | '世' | '境' | '校' | '家' | '席' | '場' | '心' | '間'
+                            | '騷' | '岸' | '港' | '群' | '題' | '經'
+                    )
+                });
+                let is_non_dist_before = prev_c.is_some_and(|pc| {
+                    matches!(
+                        pc,
+                        '逃' | '脫' | '遠' | '隔' | '分' | '背' | '偏' | '撤' | '游'
+                            | '剝' | '疏' | '迷' | '支' | '流' | '抽' | '解' | '電'
+                    )
+                });
+                if !is_non_dist_after && !is_non_dist_before {
+                    return true;
+                }
+            }
+            false
+        };
+        if matches!(curr_word, "更近" | "更進" | "更進一步")
+            || (w_p == "更" && matches!(curr_word, "近" | "進" | "進一步"))
+            || (w_p == "更近" && curr_word == "一步")
         {
+            let right_is_ceng = right_nodes.iter().any(|m| m.word == "一層");
             let right_is_step = right_nodes
                 .iter()
                 .any(|m| matches!(m.word.as_str(), "一步" | "一層"));
-            let has_dist_left = !right_is_step
-                && ctx.prefix_words.iter().rev().take(6).any(|&w| {
-                    matches!(
-                        w,
-                        "距離" | "差距" | "拉" | "靠" | "貼" | "離" | "鏡頭" | "座位"
-                    )
-                });
-            if has_dist_left {
+            let mut has_li_dist_left = false;
+            let mut has_other_dist_left = false;
+            for &w in ctx.prefix_words.iter().rev().take(8) {
+                if w.ends_with(|c| matches!(c, '。' | '！' | '？' | '；' | '.' | '!' | '?' | ';'))
+                {
+                    break;
+                }
+                if token_has_li_distance_frame(w) {
+                    has_li_dist_left = true;
+                }
+                if matches!(w, "差距" | "拉" | "靠" | "貼" | "鏡頭" | "座位") {
+                    has_other_dist_left = true;
+                }
+            }
+            if has_li_dist_left && !right_is_ceng {
+                if matches!(curr_word, "更近" | "近") {
+                    bonus += 28.0;
+                } else if w_p == "更近" && curr_word == "一步" {
+                    bonus += 24.0;
+                } else if curr_word == "更進一步" {
+                    bonus -= 32.0;
+                } else if curr_word == "進一步" {
+                    bonus -= 30.0;
+                } else {
+                    bonus -= 26.0;
+                }
+            } else if has_other_dist_left
+                && !right_is_step
+                && !matches!(curr_word, "進一步" | "更進一步" | "一步")
+            {
                 if matches!(curr_word, "更近" | "近") {
                     bonus += 26.0;
                 } else {
@@ -19857,7 +19922,7 @@ static DISPATCH_SPECS: &[DispatchSlotSpec] = &[
     DispatchSlotSpec { rule_id: "cjk_sub_guard_raz_cuochu_fuke", words: &["刻", "婦科", "復刻", "搓", "磋"], eval: TransitionEngine::slot_d275 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_rba_jianru_lexicon_goal", words: &["一旦", "不見", "入", "各異", "建", "部件", "鍵入"], eval: TransitionEngine::slot_d276 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_rbb_duiyuan_xingming_daxiong", words: &["一幅", "原有", "大兄", "大凶", "姓名", "將為", "真實性", "衣服", "隊員"], eval: TransitionEngine::slot_d277 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_rbc_water_ration_gpu_distance", words: &["使", "備", "先是", "及", "即", "史", "可食", "十幾", "引用", "拉", "才", "更近", "更進", "有時", "有備", "是", "撐", "稱", "被", "試", "試算", "近", "進", "財", "飲用"], eval: TransitionEngine::slot_d278 },
+    DispatchSlotSpec { rule_id: "cjk_sub_guard_rbc_water_ration_gpu_distance", words: &["一步", "使", "備", "先是", "及", "即", "史", "可食", "十幾", "引用", "拉", "才", "更近", "更進", "更進一步", "進一步", "有時", "有備", "是", "撐", "稱", "被", "試", "試算", "近", "進", "財", "飲用"], eval: TransitionEngine::slot_d278 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_rbd_online_bound_benshi_ping", words: &["上線", "上限", "下線", "下限", "現職", "本事", "本市", "本是", "憑", "平"], eval: TransitionEngine::slot_d279 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_rbe_xiong_beak_die_station", words: &["兇", "兄", "凶", "跌", "碟", "雞", "機", "鴨", "壓", "鴉", "押", "鴨嘴", "變壓", "站", "戰", "機尾", "雞尾"], eval: TransitionEngine::slot_d280 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_rbf_meal_can_and_keyi_zai", words: &["餐", "參", "驂", "幾", "己", "可以在", "再"], eval: TransitionEngine::slot_d281 },

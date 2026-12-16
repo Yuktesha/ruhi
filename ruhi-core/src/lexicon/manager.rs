@@ -184,8 +184,16 @@ impl LexiconEntry {
         let mut has_sandhi_slot = false;
         for (i, (&ch, &syl)) in chars.iter().zip(syls.iter()).enumerate() {
             if ch == '一' && matches!(syl, "ㄧ" | "ㄧˊ" | "ㄧˋ") {
-                per_pos_choices.push(vec!["ㄧ", "ㄧˊ", "ㄧˋ"]);
-                has_sandhi_slot = true;
+                // 相鄰雙連「一」（一一、一一九、不一一、九一一、九一一事件）在國語中固定讀本調一聲，
+                // 不得展開為幻影「ㄧˋ ㄧˋ／ㄧˊ ㄧˊ」與「意義」碰撞；其餘含「一」詞條維持完整 {ㄧ, ㄧˊ, ㄧˋ} 連讀變調等價類。
+                let is_adjacent_yi = (i + 1 < chars.len() && chars[i + 1] == '一')
+                    || (i > 0 && chars[i - 1] == '一');
+                if is_adjacent_yi {
+                    per_pos_choices.push(vec![syl]);
+                } else {
+                    per_pos_choices.push(vec!["ㄧ", "ㄧˊ", "ㄧˋ"]);
+                    has_sandhi_slot = true;
+                }
             } else if ch == '不' && matches!(syl, "ㄅㄨˋ" | "ㄅㄨˊ") {
                 per_pos_choices.push(vec!["ㄅㄨˋ", "ㄅㄨˊ"]);
                 has_sandhi_slot = true;
@@ -4759,5 +4767,33 @@ mod tests {
         assert!(!mgr.backfill_missing_hanzi_syllables(&chars, &mut partial, 0, 3));
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_yi_sandhi_equivalence_readings_no_phantom_yiyi() {
+        let yiyi = LexiconEntry::sandhi_equivalence_readings("一一", "ㄧ ㄧ");
+        assert!(yiyi.contains(&"ㄧ ㄧ".to_string()));
+        assert!(!yiyi.contains(&"ㄧˋ ㄧˋ".to_string()));
+        assert!(!yiyi.contains(&"ㄧˊ ㄧˊ".to_string()));
+        assert!(!yiyi.contains(&"ㄧˋ ㄧ".to_string()));
+        assert!(!yiyi.contains(&"ㄧ ㄧˋ".to_string()));
+
+        let yiyijiu = LexiconEntry::sandhi_equivalence_readings("一一九", "ㄧ ㄧ ㄐㄧㄡˇ");
+        assert!(yiyijiu.contains(&"ㄧ ㄧ ㄐㄧㄡˇ".to_string()));
+        assert!(!yiyijiu.contains(&"ㄧˋ ㄧˋ ㄐㄧㄡˇ".to_string()));
+
+        let jiuyiyi = LexiconEntry::sandhi_equivalence_readings("九一一", "ㄐㄧㄡˇ ㄧ ㄧ");
+        assert!(jiuyiyi.contains(&"ㄐㄧㄡˇ ㄧ ㄧ".to_string()));
+        assert!(!jiuyiyi.contains(&"ㄐㄧㄡˇ ㄧˋ ㄧˋ".to_string()));
+
+        let renyi = LexiconEntry::sandhi_equivalence_readings("任一", "ㄖㄣˋ ㄧ");
+        assert!(renyi.contains(&"ㄖㄣˋ ㄧ".to_string()));
+        assert!(renyi.contains(&"ㄖㄣˋ ㄧˊ".to_string()));
+        assert!(renyi.contains(&"ㄖㄣˋ ㄧˋ".to_string()));
+
+        let yixia = LexiconEntry::sandhi_equivalence_readings("一下", "ㄧˊ ㄒㄧㄚˋ");
+        assert!(yixia.contains(&"ㄧ ㄒㄧㄚˋ".to_string()));
+        assert!(yixia.contains(&"ㄧˊ ㄒㄧㄚˋ".to_string()));
+        assert!(yixia.contains(&"ㄧˋ ㄒㄧㄚˋ".to_string()));
     }
 }
