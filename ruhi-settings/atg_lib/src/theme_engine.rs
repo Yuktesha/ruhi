@@ -306,33 +306,7 @@ pub fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (u8, u8, u8) {
 
 /// 偵測作業系統目前是否處於深色模式 (Dark Mode)
 pub fn is_system_dark_mode() -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        if let Some(val) = read_hkcu_dword(
-            "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-            "AppsUseLightTheme",
-        ) {
-            return val == 0;
-        }
-        true
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(output) = std::process::Command::new("defaults")
-            .args(["read", "-g", "AppleInterfaceStyle"])
-            .output()
-        {
-            let text = String::from_utf8_lossy(&output.stdout);
-            return text.trim().eq_ignore_ascii_case("dark");
-        }
-        false
-    }
-
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        true
-    }
+    crate::platform::detect_system_dark_mode().unwrap_or(true)
 }
 
 /// 讀取 Windows 系統個人化強調色 (System Accent Color)

@@ -3874,10 +3874,7 @@ impl RuhiStudioApp {
                     }
                 }
                 if ui.button("📄 以記事本開啟原檔").clicked() {
-                    #[cfg(target_os = "windows")]
-                    let _ = Command::new("notepad.exe")
-                        .arg(&self.user_dict_path)
-                        .spawn();
+                    let _ = atg_lib::platform::open_text_file(&self.user_dict_path);
                 }
             });
 
@@ -4562,8 +4559,7 @@ impl RuhiStudioApp {
                     } else {
                         self.data_dir.join("pending_revisions.json")
                     };
-                    #[cfg(target_os = "windows")]
-                    let _ = Command::new("notepad.exe").arg(&target).spawn();
+                    let _ = atg_lib::platform::open_text_file(&target);
                 }
                 if ui.button("🗑️ 清空本機待回傳紀錄").clicked() {
                     let cleared = self.sync_client.clear_local_pending_revisions();
@@ -5078,16 +5074,10 @@ impl RuhiStudioApp {
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 if ui.button("📁 開啟詞庫資料夾").clicked() && self.data_dir.is_dir() {
-                    #[cfg(target_os = "windows")]
-                    let _ = Command::new("explorer.exe").arg(&self.data_dir).spawn();
-                    #[cfg(not(target_os = "windows"))]
-                    let _ = Command::new("xdg-open").arg(&self.data_dir).spawn();
+                    let _ = atg_lib::platform::open_url_or_path(&self.data_dir.to_string_lossy());
                 }
                 if ui.button("⚙️ 開啟設定檔資料夾").clicked() && self.root_dir.is_dir() {
-                    #[cfg(target_os = "windows")]
-                    let _ = Command::new("explorer.exe").arg(&self.root_dir).spawn();
-                    #[cfg(not(target_os = "windows"))]
-                    let _ = Command::new("xdg-open").arg(&self.root_dir).spawn();
+                    let _ = atg_lib::platform::open_url_or_path(&self.root_dir.to_string_lossy());
                 }
                 if ui.button("📖 開啟完整使用者手冊").clicked() {
                     let candidates = [

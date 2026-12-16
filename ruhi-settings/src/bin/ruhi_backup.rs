@@ -135,29 +135,9 @@ fn resolve_gdrive_cli(override_bin: Option<&str>) -> Result<PathBuf, String> {
         return Err(format!("找不到指定的 gdrive 工具路徑：{}", p.display()));
     }
 
-    #[cfg(target_os = "windows")]
-    let finder = ("where.exe", "gdrive");
-    #[cfg(not(target_os = "windows"))]
-    let finder = ("which", "gdrive");
-
-    let out = Command::new(finder.0)
-        .arg(finder.1)
-        .output()
-        .map_err(|e| format!("無法搜尋 gdrive CLI ({}): {e}", finder.0))?;
-    if !out.status.success() {
-        return Err("於 PATH 中找不到 gdrive CLI，請確認 Google Drive 外掛已安裝或以 --gdrive-bin 指定。".to_string());
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if !trimmed.is_empty() {
-            let candidate = PathBuf::from(trimmed);
-            if candidate.exists() {
-                return Ok(candidate);
-            }
-        }
-    }
-    Err("無法在 PATH 中解析有效的 gdrive 執行檔路徑。".to_string())
+    atg_lib::platform::find_executable_in_path("gdrive").ok_or_else(|| {
+        "於 PATH 中找不到 gdrive CLI，請確認 Google Drive 外掛已安裝或以 --gdrive-bin 指定。".to_string()
+    })
 }
 
 fn upload_bundle_with_gdrive(

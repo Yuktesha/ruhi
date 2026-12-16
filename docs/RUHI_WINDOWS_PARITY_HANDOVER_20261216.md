@@ -135,7 +135,12 @@
      - `paste_text` / `paste_text_into_desk` 貼上外部文字時保留原文並即時推斷注音與詞段，不寫入釘選集合。
      - `toggle_manual_cut_at_cursor`（`Shift+Tab`）會自動回補缺失漢字注音、釋放橫跨斷詞點 `cur` 的選字鎖定（同時保留句中其餘遠距鎖定），並呼叫全句聯合 Viterbi（`28+20` 視窗＋`compute_joint_reeval_prefix`）重新計算前後字詞（`session.rs` 亦移除 `handle_tab_key` 重複 `push_undo`）。
      - 句中補字、選字確認（含多字候選完整保留各字音節）、`Q` 輪換與 `BackSpace` / `Ctrl+BackSpace` / `Delete` / `Ctrl+Delete` 刪除後一律觸發 `re_evaluate_joint_pending_and_engine()` 聯合重算。
-6. **切換至 Windows 後只需執行的編譯與部署指令**：
+6. **全域 OS 方言翻譯層 `atg_lib::platform` 反哺與接軌（`_lib_rs` + `ruhi-settings` + `ibus-rs`）**：
+   - 已於全域公用庫 [`_lib_rs/src/platform/`](../../_lib_rs/src/platform/mod.rs) 反哺補齊 `apply_titlebar_theme_with_border`、`apply_window_border_color_rgb`（Win11 `DWMWA_BORDER_COLOR = 34`）、`detect_system_dark_mode`（Windows 登錄檔 `AppsUseLightTheme` ↔ Linux GNOME `gsettings` / `GTK_THEME` ↔ macOS `defaults`）、`detect_system_ui_language`、`atomic_write_text`、`open_url_or_path`、`open_text_file` 與純 Rust `find_executable_in_path`，並由 `theme_engine::is_system_dark_mode()` 統一委派呼叫。
+   - 為維持 `ruhi` 儲存庫及 GitHub Actions CI 完全獨立自洽，已以 [`scripts/sync_atg_lib_platform.sh`](../scripts/sync_atg_lib_platform.sh) 將 `platform/{mod.rs,unix.rs,windows.rs}` 位元組零差異鏡像至 [`ruhi-settings/atg_lib/src/platform/`](../ruhi-settings/atg_lib/src/platform/)；[`ruhi-settings`](../ruhi-settings/Cargo.toml) 與 [`ibus-rs`](../ruhi-linux/ibus-rs/Cargo.toml) 已全面改委派 `atg_lib::platform` 取代散落的 OS `#[cfg]` 判斷。
+   - 下次盤整並切換至 Windows 時，記得將 **`_lib_rs`** 與 **`ruhi`**（以及 **`ruVec/ruDraw`**）一併透過 `local` 中繼站拉齊即可直接編譯。
+7. **切換至 Windows 後只需執行的編譯與部署指令**：
    1. `cargo test --release --manifest-path C:\ATGprjs\ruhi\ruhi-tsf\Cargo.toml`
-   2. `cargo build --release --manifest-path C:\ATGprjs\ruhi\ruhi-settings\Cargo.toml`
-   3. 執行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ATGprjs\ruhi\scripts\hot_reload.ps1` 完成免登出熱重載實機驗證。
+   2. `cargo test --release --manifest-path C:\ATGprjs\_lib_rs\Cargo.toml --lib`
+   3. `cargo build --release --manifest-path C:\ATGprjs\ruhi\ruhi-settings\Cargo.toml`
+   4. 執行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ATGprjs\ruhi\scripts\hot_reload.ps1` 完成免登出熱重載實機驗證。

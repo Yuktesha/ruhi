@@ -4,8 +4,7 @@ use ruhi::desk_ui::{normalize_desk_drag_behavior, normalize_mode_switch_key, Des
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 pub fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
@@ -35,7 +34,8 @@ pub fn xdg_cache_dir() -> PathBuf {
 }
 
 pub fn config_file_path() -> PathBuf {
-    xdg_config_dir().join("ruhi").join("config.json")
+    atg_lib::platform::app_config_file("ruhi", "config.json")
+        .unwrap_or_else(|| xdg_config_dir().join("ruhi").join("config.json"))
 }
 
 pub fn resolve_data_dir() -> PathBuf {
@@ -299,16 +299,7 @@ pub fn detect_dark_theme(theme_pref: &str) -> bool {
     if pref == "light" {
         return false;
     }
-    if let Ok(out) = Command::new("gsettings")
-        .args(["get", "org.gnome.desktop.interface", "color-scheme"])
-        .output()
-    {
-        if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
-            return s.contains("dark");
-        }
-    }
-    true
+    atg_lib::platform::detect_system_dark_mode().unwrap_or(true)
 }
 
 pub fn parse_fixed_desk_pos(cfg: &Map<String, Value>) -> Option<DeskPos> {
@@ -326,27 +317,8 @@ pub fn parse_fixed_desk_pos(cfg: &Map<String, Value>) -> Option<DeskPos> {
 }
 
 fn atomic_write_json(path: &Path, data: &Value) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
     let payload = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp_name = format!(".config.{}.{}.tmp", std::process::id(), nanos);
-    let tmp_path = path
-        .parent()
-        .map(|p| p.join(tmp_name))
-        .unwrap_or_else(|| PathBuf::from(".config.tmp"));
-    fs::write(&tmp_path, payload).map_err(|e| {
-        let _ = fs::remove_file(&tmp_path);
-        e.to_string()
-    })?;
-    fs::rename(&tmp_path, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp_path);
-        e.to_string()
-    })
+    atg_lib::platform::atomic_write_text(path, &payload).map_err(|e| e.to_string())
 }
 
 pub fn save_desk_position_atomic(

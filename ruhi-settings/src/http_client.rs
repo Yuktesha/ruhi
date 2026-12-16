@@ -478,52 +478,9 @@ pub fn http_post_json(
     }
 }
 
-/// 以作業系統原生 Shell API (`ShellExecuteW`) 開啟網址、HTML 檔案或目錄（零 `cmd.exe` 子程序）
+/// 以作業系統原生殼層開啟網址、HTML 檔案或目錄（委派 `atg_lib::platform::open_url_or_path`）
 pub fn open_url_or_path(target: &str) -> bool {
-    let trimmed = target.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    #[cfg(target_os = "windows")]
-    unsafe {
-        #[link(name = "shell32")]
-        extern "system" {
-            fn ShellExecuteW(
-                hwnd: *mut std::ffi::c_void,
-                lp_operation: *const u16,
-                lp_file: *const u16,
-                lp_parameters: *const u16,
-                lp_directory: *const u16,
-                n_show_cmd: i32,
-            ) -> isize;
-        }
-        const SW_SHOWNORMAL: i32 = 1;
-        let op: Vec<u16> = "open\0".encode_utf16().collect();
-        let file: Vec<u16> = trimmed.encode_utf16().chain(std::iter::once(0)).collect();
-        let res = ShellExecuteW(
-            std::ptr::null_mut(),
-            op.as_ptr(),
-            file.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            SW_SHOWNORMAL,
-        );
-        res > 32
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(trimmed)
-            .spawn()
-            .is_ok()
-    }
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(trimmed)
-            .spawn()
-            .is_ok()
-    }
+    atg_lib::platform::open_url_or_path(target)
 }
 
 #[cfg(test)]

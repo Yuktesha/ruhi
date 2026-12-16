@@ -51,25 +51,7 @@ pub fn resolve_effective_ui_lang(configured_ui_lang: &str) -> &'static str {
     if trimmed.starts_with("ko") || trimmed == "kr" {
         return "ko-KR";
     }
-    #[cfg(target_os = "windows")]
-    unsafe {
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn GetUserDefaultUILanguage() -> u16;
-        }
-        let sys_lang = GetUserDefaultUILanguage();
-        match sys_lang & 0x03FF {
-            0x04 => "zh-TW",
-            0x11 => "ja-JP",
-            0x12 => "ko-KR",
-            0x09 | 0x0C | 0x07 | 0x0A => "en-US",
-            _ => "zh-TW",
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        "zh-TW"
-    }
+    atg_lib::platform::detect_system_ui_language()
 }
 
 #[allow(dead_code)]

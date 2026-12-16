@@ -11,6 +11,7 @@ name = "ibus-engine-ruhi"
 path = "src/main.rs"
 
 [dependencies]
+atg_lib = { path = "../../ruhi-settings/atg_lib", default-features = false }
 ruhi-core = { path = "../../ruhi-core" }
 ruhi-session = { path = "../../ruhi-session" }
 serde = { version = "1.0", features = ["derive"] }

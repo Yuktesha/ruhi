@@ -20,6 +20,7 @@ pub mod cjk_sort_engine;
 pub mod config_store;
 pub mod dialog_engine;
 pub mod i18n;
+pub mod platform;
 pub mod power_engine;
 pub mod preset_engine;
 pub mod rud_engine;
@@ -37,6 +38,15 @@ pub mod prelude {
         ToastManager, UniversalMessageBox,
     };
     pub use crate::i18n::{init as i18n_init, tr, tr_args, I18nEngine};
+    pub use crate::platform::{
+        app_config_dir, app_config_file, apply_titlebar_theme, apply_titlebar_theme_with_border,
+        apply_window_border_color_rgb, atomic_write_text, attach_parent_console_if_gui_subsystem,
+        background_command, configure_background_command, detect_system_dark_mode,
+        detect_system_ui_language, find_executable_in_path, font_family_fallback_chain,
+        install_ime_processkey_guard, mask_vk_processkey_lparam, open_text_file, open_url_or_path,
+        query_gui_resource_usage, shared_library_candidates, ui_cjk_font_paths,
+        ui_symbol_font_paths, GuiResourceUsage, TitlebarColorSpec,
+    };
     pub use crate::power_engine::{
         allow_screen_sleep, enter_system_s3_sleep, lock_workstation, prevent_screen_sleep,
         turn_off_screen, wake_screen, HardwareWakeTimer,
