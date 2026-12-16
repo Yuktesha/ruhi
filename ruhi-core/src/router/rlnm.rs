@@ -15,6 +15,11 @@ use std::thread::{self, JoinHandle};
 
 use crate::mmap_io::{read_f32_le, read_u32_le, read_u64_le, slice_checked, ReadOnlyMmap};
 
+use super::glmh::{
+    dequantize_row_q4_k_into, dot_q4_k_f32, GlmfFactorPack, GlmhQuantKind, GLMF_MAGIC,
+    GLMH_MAGIC, Q4K_BLOCK_SIZE, Q4K_PACKED_BYTES,
+};
+
 pub const RLNM_MAGIC: &[u8; 8] = b"RLNM0001";
 pub const RLNM_VERSION: u32 = 1;
 pub const RLNM_HEADER_BYTES: usize = 128;
@@ -64,6 +69,7 @@ pub struct RlnmConfig {
     pub rope_theta: f64,
     pub corpus_fingerprint: u64,
     pub rms_eps: f32,
+    pub quant_kind: GlmhQuantKind,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -119,19 +125,23 @@ impl RlnmModel {
         if buf.len() < RLNM_HEADER_BYTES {
             return Err(invalid_data("RLNM0001 header truncated"));
         }
-        if &buf[0..8] != RLNM_MAGIC && &buf[0..8] != super::glmh::GLMH_MAGIC {
+        if &buf[0..8] != RLNM_MAGIC && &buf[0..8] != GLMH_MAGIC {
             return Err(invalid_data("invalid RLNM0001/GLMH0001 magic"));
         }
         let version = read_u32_le(buf, 8).ok_or_else(|| invalid_data("header truncated"))?;
         if version != RLNM_VERSION {
             return Err(invalid_data("unsupported RLNM/GLMH version"));
         }
-        if &buf[0..8] == super::glmh::GLMH_MAGIC {
-            let qkind = read_u32_le(buf, 60).ok_or_else(|| invalid_data("header truncated"))?;
-            if qkind != (super::glmh::GlmhQuantKind::Q8PerRow as u32) {
-                return Err(invalid_data("GLMH0001 non-Q8 quant_kind requires Q4_K loader"));
+        let qkind_raw = read_u32_le(buf, 60).ok_or_else(|| invalid_data("header truncated"))?;
+        let quant_kind = if &buf[0..8] == GLMH_MAGIC {
+            GlmhQuantKind::from_u32(qkind_raw)
+                .ok_or_else(|| invalid_data("unsupported GLMH0001 quant_kind"))?
+        } else {
+            if qkind_raw != 0 {
+                return Err(invalid_data("invalid RLNM0001 reserved field"));
             }
-        }
+            GlmhQuantKind::Q8PerRow
+        };
         let flags = read_u32_le(buf, 12).ok_or_else(|| invalid_data("header truncated"))?;
         let vocab_size = read_u32_le(buf, 16).ok_or_else(|| invalid_data("header truncated"))? as usize;
         let d_model = read_u32_le(buf, 20).ok_or_else(|| invalid_data("header truncated"))? as usize;
@@ -212,8 +222,15 @@ impl RlnmModel {
             rows: vocab_size,
             cols: d_model,
         };
-        if slice_checked(buf, tok_emb.off_q, vocab_size * d_model).is_none()
-            || slice_checked(buf, tok_emb.off_s, vocab_size * 4).is_none()
+        let (emb_q_bytes, emb_s_floats) = match quant_kind {
+            GlmhQuantKind::Q8PerRow => (vocab_size * d_model, vocab_size),
+            GlmhQuantKind::Q4KBlock32 => {
+                let nb = (d_model + Q4K_BLOCK_SIZE - 1) / Q4K_BLOCK_SIZE;
+                (vocab_size * nb * Q4K_PACKED_BYTES, vocab_size * nb)
+            }
+        };
+        if slice_checked(buf, tok_emb.off_q, emb_q_bytes).is_none()
+            || slice_checked(buf, tok_emb.off_s, emb_s_floats * 4).is_none()
             || slice_checked(buf, off_norm_final, d_model * 4).is_none()
         {
             return Err(invalid_data("RLNM0001 tok_emb/norm_final out of bounds"));
@@ -231,11 +248,25 @@ impl RlnmModel {
             Ok(start)
         };
         let take_quant_mat = |cur: &mut usize, rows: usize, cols: usize| -> io::Result<QuantMatrixSlice> {
-            let q_bytes = rows.checked_mul(cols).ok_or_else(|| invalid_data("overflow"))?;
+            let (q_bytes, s_floats) = match quant_kind {
+                GlmhQuantKind::Q8PerRow => (
+                    rows.checked_mul(cols).ok_or_else(|| invalid_data("overflow"))?,
+                    rows,
+                ),
+                GlmhQuantKind::Q4KBlock32 => {
+                    let nb = (cols + Q4K_BLOCK_SIZE - 1) / Q4K_BLOCK_SIZE;
+                    (
+                        rows.checked_mul(nb)
+                            .and_then(|v| v.checked_mul(Q4K_PACKED_BYTES))
+                            .ok_or_else(|| invalid_data("overflow"))?,
+                        rows.checked_mul(nb).ok_or_else(|| invalid_data("overflow"))?,
+                    )
+                }
+            };
             slice_checked(buf, *cur, q_bytes).ok_or_else(|| invalid_data("RLNM0001 mat q out of bounds"))?;
             let off_q = *cur;
             *cur += align8(q_bytes);
-            let off_s = take_vec_f32(cur, rows)?;
+            let off_s = take_vec_f32(cur, s_floats)?;
             Ok(QuantMatrixSlice { off_q, off_s, rows, cols })
         };
 
@@ -306,6 +337,7 @@ impl RlnmModel {
                 rope_theta,
                 corpus_fingerprint,
                 rms_eps,
+                quant_kind,
             },
             vocab,
             char_to_id,
@@ -375,6 +407,26 @@ impl RlnmModel {
     }
 
     #[inline]
+    pub fn quant_kind(&self) -> GlmhQuantKind {
+        self.cfg.quant_kind
+    }
+
+    #[inline]
+    fn u8_slice(&self, off: usize, len: usize) -> &[u8] {
+        let buf = self.mmap.as_slice();
+        unsafe { std::slice::from_raw_parts(buf.as_ptr().add(off), len) }
+    }
+
+    #[allow(dead_code)]
+    #[inline]
+    pub(crate) fn q4k_matrix_slices(&self, mat: QuantMatrixSlice) -> (&[u8], &[f32]) {
+        let n_blocks = (mat.cols + Q4K_BLOCK_SIZE - 1) / Q4K_BLOCK_SIZE;
+        let q = self.u8_slice(mat.off_q, mat.rows * n_blocks * Q4K_PACKED_BYTES);
+        let s = self.f32_slice(mat.off_s, mat.rows * n_blocks);
+        (q, s)
+    }
+
+    #[inline]
     fn mat_row_i8(&self, mat: QuantMatrixSlice, row: usize) -> (&[i8], f32) {
         let q = self.i8_slice(mat.off_q + row * mat.cols, mat.cols);
         let s = self.f32_slice(mat.off_s, mat.rows)[row];
@@ -384,9 +436,20 @@ impl RlnmModel {
     #[inline]
     fn load_token_embedding(&self, token_id: u32, dst: &mut [f32]) {
         let row = (token_id as usize).min(self.cfg.vocab_size - 1);
-        let (q, s) = self.mat_row_i8(self.tok_emb, row);
-        for (d, &qv) in dst.iter_mut().zip(q.iter()) {
-            *d = (qv as f32) * s;
+        match self.cfg.quant_kind {
+            GlmhQuantKind::Q8PerRow => {
+                let (q, s) = self.mat_row_i8(self.tok_emb, row);
+                for (d, &qv) in dst.iter_mut().zip(q.iter()) {
+                    *d = (qv as f32) * s;
+                }
+            }
+            GlmhQuantKind::Q4KBlock32 => {
+                let n_blocks = (self.tok_emb.cols + Q4K_BLOCK_SIZE - 1) / Q4K_BLOCK_SIZE;
+                let row_p_bytes = n_blocks * Q4K_PACKED_BYTES;
+                let packed = self.u8_slice(self.tok_emb.off_q + row * row_p_bytes, row_p_bytes);
+                let scales = self.f32_slice(self.tok_emb.off_s + row * n_blocks * 4, n_blocks);
+                dequantize_row_q4_k_into(packed, scales, dst);
+            }
         }
     }
 
@@ -442,12 +505,28 @@ impl RlnmModel {
 
     fn matvec_range(&self, mat: QuantMatrixSlice, x: &[f32], row_start: usize, out_slice: &mut [f32]) {
         let cols = mat.cols;
-        let q_all = self.i8_slice(mat.off_q, mat.rows * cols);
-        let scales = self.f32_slice(mat.off_s, mat.rows);
-        for (idx, dst) in out_slice.iter_mut().enumerate() {
-            let r = row_start + idx;
-            let q_row = &q_all[r * cols..(r + 1) * cols];
-            *dst = self.dot_i8_f32(q_row, x) * scales[r];
+        match self.cfg.quant_kind {
+            GlmhQuantKind::Q8PerRow => {
+                let q_all = self.i8_slice(mat.off_q, mat.rows * cols);
+                let scales = self.f32_slice(mat.off_s, mat.rows);
+                for (idx, dst) in out_slice.iter_mut().enumerate() {
+                    let r = row_start + idx;
+                    let q_row = &q_all[r * cols..(r + 1) * cols];
+                    *dst = self.dot_i8_f32(q_row, x) * scales[r];
+                }
+            }
+            GlmhQuantKind::Q4KBlock32 => {
+                let n_blocks = (cols + Q4K_BLOCK_SIZE - 1) / Q4K_BLOCK_SIZE;
+                let row_p_bytes = n_blocks * Q4K_PACKED_BYTES;
+                let p_all = self.u8_slice(mat.off_q, mat.rows * row_p_bytes);
+                let scales = self.f32_slice(mat.off_s, mat.rows * n_blocks);
+                for (idx, dst) in out_slice.iter_mut().enumerate() {
+                    let r = row_start + idx;
+                    let p_row = &p_all[r * row_p_bytes..(r + 1) * row_p_bytes];
+                    let s_row = &scales[r * n_blocks..(r + 1) * n_blocks];
+                    *dst = dot_q4_k_f32(p_row, s_row, x);
+                }
+            }
         }
     }
 
@@ -472,6 +551,7 @@ impl RlnmModel {
         pool: Option<&RlnmThreadPool>,
     ) {
         cache.cached_prefix_toks.clear();
+        cache.cached_adapter_sig = 0;
         let d = self.cfg.d_model;
         let f = self.cfg.d_ff;
         let n_heads = self.cfg.n_heads;
@@ -677,6 +757,7 @@ impl RlnmModel {
             return;
         }
         cache.cached_prefix_toks.clear();
+        cache.cached_adapter_sig = 0;
         let d = self.cfg.d_model;
         let f = self.cfg.d_ff;
         let n_heads = self.cfg.n_heads;
@@ -973,8 +1054,28 @@ impl RlnmModel {
             return;
         }
         let cols = mat.cols;
-        let q_all = self.i8_slice(mat.off_q, mat.rows * cols);
-        let scales = self.f32_slice(mat.off_s, mat.rows);
+        let is_q4k = self.cfg.quant_kind == GlmhQuantKind::Q4KBlock32;
+        let n_blocks = if is_q4k {
+            (cols + Q4K_BLOCK_SIZE - 1) / Q4K_BLOCK_SIZE
+        } else {
+            0
+        };
+        let row_p_bytes = n_blocks * Q4K_PACKED_BYTES;
+        let q_all: &[i8] = if is_q4k {
+            &[]
+        } else {
+            self.i8_slice(mat.off_q, mat.rows * cols)
+        };
+        let p_all: &[u8] = if is_q4k {
+            self.u8_slice(mat.off_q, mat.rows * row_p_bytes)
+        } else {
+            &[]
+        };
+        let scales = if is_q4k {
+            self.f32_slice(mat.off_s, mat.rows * n_blocks)
+        } else {
+            self.f32_slice(mat.off_s, mat.rows)
+        };
 
         const STACK_CAP: usize = 4 * 2048;
         let mut w_stack = [0.0f32; STACK_CAP];
@@ -991,8 +1092,15 @@ impl RlnmModel {
         while r + 4 <= row_end {
             for ri in 0..4 {
                 let row = r + ri;
-                let q_row = &q_all[row * cols..(row + 1) * cols];
-                self.dequant_i8_row(q_row, scales[row], &mut w_buf[ri * cols..(ri + 1) * cols]);
+                let dst_row = &mut w_buf[ri * cols..(ri + 1) * cols];
+                if is_q4k {
+                    let p_row = &p_all[row * row_p_bytes..(row + 1) * row_p_bytes];
+                    let s_row = &scales[row * n_blocks..(row + 1) * n_blocks];
+                    dequantize_row_q4_k_into(p_row, s_row, dst_row);
+                } else {
+                    let q_row = &q_all[row * cols..(row + 1) * cols];
+                    self.dequant_i8_row(q_row, scales[row], dst_row);
+                }
             }
             let (w0, rest) = w_buf.split_at(cols);
             let (w1, rest) = rest.split_at(cols);
@@ -1071,9 +1179,15 @@ impl RlnmModel {
             r += 4;
         }
         while r < row_end {
-            let q_row = &q_all[r * cols..(r + 1) * cols];
             let w0 = &mut w_buf[..cols];
-            self.dequant_i8_row(q_row, scales[r], w0);
+            if is_q4k {
+                let p_row = &p_all[r * row_p_bytes..(r + 1) * row_p_bytes];
+                let s_row = &scales[r * n_blocks..(r + 1) * n_blocks];
+                dequantize_row_q4_k_into(p_row, s_row, w0);
+            } else {
+                let q_row = &q_all[r * cols..(r + 1) * cols];
+                self.dequant_i8_row(q_row, scales[r], w0);
+            }
             for b in 0..batch {
                 let x0 = &x_batch[b * cols..(b + 1) * cols];
                 y_batch[b * out_stride + r] = self.dot_f32(w0, x0);
@@ -1189,6 +1303,28 @@ impl RlnmModel {
             .collect()
     }
 
+    /// 掛載動態低秩因子（`GLMF0001` / `RLNA0001`）之前綴共用 Trie 快速相對對數機率。
+    pub fn score_candidates_trie_fast_relative_with_adapters(
+        &self,
+        prefix: &str,
+        candidates: &[&str],
+        cache: &mut RlnmKvCache,
+        pool: Option<&RlnmThreadPool>,
+        adapters: &[(&RlnmLowRankAdapter, f32)],
+    ) -> Vec<f32> {
+        self.score_candidates_trie_detailed_impl_with_adapters(
+            prefix,
+            candidates,
+            cache,
+            pool,
+            true,
+            adapters,
+        )
+        .into_iter()
+        .map(|(total_lp, _)| total_lp)
+        .collect()
+    }
+
     /// 以字元前綴樹（Trie）與跨請求前綴 KV-Cache 精確平行計算每個候選之 `(total_logp, min_edge_logp)`
     pub fn score_candidates_trie_detailed(
         &self,
@@ -1197,7 +1333,14 @@ impl RlnmModel {
         cache: &mut RlnmKvCache,
         pool: Option<&RlnmThreadPool>,
     ) -> Vec<(f32, f32)> {
-        self.score_candidates_trie_detailed_impl(prefix, candidates, cache, pool, false)
+        self.score_candidates_trie_detailed_impl_with_adapters(
+            prefix,
+            candidates,
+            cache,
+            pool,
+            false,
+            &[],
+        )
     }
 
     /// 以字元前綴樹（Trie）與「共用無分歧主幹 LM-Head 免算剪枝」平行計算 `(rel_total_logp, min_edge_logp)`；
@@ -1209,16 +1352,43 @@ impl RlnmModel {
         cache: &mut RlnmKvCache,
         pool: Option<&RlnmThreadPool>,
     ) -> Vec<(f32, f32)> {
-        self.score_candidates_trie_detailed_impl(prefix, candidates, cache, pool, true)
+        self.score_candidates_trie_detailed_impl_with_adapters(
+            prefix,
+            candidates,
+            cache,
+            pool,
+            true,
+            &[],
+        )
     }
 
-    fn score_candidates_trie_detailed_impl(
+    /// 掛載低秩因子之 Trie 詳細計分實作入口。
+    pub fn score_candidates_trie_detailed_fast_relative_with_adapters(
+        &self,
+        prefix: &str,
+        candidates: &[&str],
+        cache: &mut RlnmKvCache,
+        pool: Option<&RlnmThreadPool>,
+        adapters: &[(&RlnmLowRankAdapter, f32)],
+    ) -> Vec<(f32, f32)> {
+        self.score_candidates_trie_detailed_impl_with_adapters(
+            prefix,
+            candidates,
+            cache,
+            pool,
+            true,
+            adapters,
+        )
+    }
+
+    fn score_candidates_trie_detailed_impl_with_adapters(
         &self,
         prefix: &str,
         candidates: &[&str],
         cache: &mut RlnmKvCache,
         pool: Option<&RlnmThreadPool>,
         fast_relative: bool,
+        adapters: &[(&RlnmLowRankAdapter, f32)],
     ) -> Vec<(f32, f32)> {
         let n = candidates.len();
         if n == 0 {
@@ -1250,7 +1420,11 @@ impl RlnmModel {
             return candidates
                 .iter()
                 .map(|&c| {
-                    let sc = self.score_candidate(prefix, c, pool);
+                    let sc = if adapters.is_empty() {
+                        self.score_candidate(prefix, c, pool)
+                    } else {
+                        self.score_candidate_with_adapters(prefix, c, pool, adapters)
+                    };
                     (sc, sc)
                 })
                 .collect();
@@ -1335,7 +1509,9 @@ impl RlnmModel {
         let mut node_min_lp = vec![f32::INFINITY; nodes.len()];
         node_min_lp[0] = 0.0;
 
-        let prefix_hit = cache.cached_prefix_toks == full_pref_toks
+        let adapter_sig = compute_adapter_signature(adapters);
+        let prefix_hit = cache.cached_adapter_sig == adapter_sig
+            && cache.cached_prefix_toks == full_pref_toks
             && cache.cached_prefix_logits.len() == vocab_size
             && cache.k_cache.len() >= self.layers.len() * kv_stride
             && cache.v_cache.len() >= self.layers.len() * kv_stride;
@@ -1420,6 +1596,29 @@ impl RlnmModel {
                         );
                     }
 
+                    if !adapters.is_empty() {
+                        apply_adapters_to_batch(
+                            adapters,
+                            li,
+                            LowRankProjKind::Wq,
+                            &bws.h[..m_cand * d],
+                            &mut bws.q[..m_cand * d],
+                            m_cand,
+                            d,
+                            d,
+                        );
+                        apply_adapters_to_batch(
+                            adapters,
+                            li,
+                            LowRankProjKind::Wv,
+                            &bws.h[..m_cand * d],
+                            &mut bws.v[p_total * d..kv_rows * d],
+                            m_cand,
+                            d,
+                            d,
+                        );
+                    }
+
                     for (u, &pos) in cand_pos.iter().enumerate() {
                         self.apply_rope(&mut bws.q[u * d..(u + 1) * d], pos);
                         self.apply_rope(
@@ -1474,6 +1673,18 @@ impl RlnmModel {
                         d,
                         use_pool,
                     );
+                    if !adapters.is_empty() {
+                        apply_adapters_to_batch(
+                            adapters,
+                            li,
+                            LowRankProjKind::Wo,
+                            &bws.attn_out[..m_cand * d],
+                            &mut bws.h[..m_cand * d],
+                            m_cand,
+                            d,
+                            d,
+                        );
+                    }
                     for i in 0..m_cand * d {
                         bws.x[i] += bws.h[i];
                     }
@@ -1531,6 +1742,18 @@ impl RlnmModel {
                         d,
                         use_pool,
                     );
+                    if !adapters.is_empty() {
+                        apply_adapters_to_batch(
+                            adapters,
+                            li,
+                            LowRankProjKind::WDown,
+                            &bws.gate[..m_cand * f],
+                            &mut bws.h[..m_cand * d],
+                            m_cand,
+                            d,
+                            f,
+                        );
+                    }
                     for i in 0..m_cand * d {
                         bws.x[i] += bws.h[i];
                     }
@@ -1608,6 +1831,7 @@ impl RlnmModel {
         } else {
             // 路徑 B：前綴快取未命中 — 計算完整前綴＋候選 Trie 並同步填充 k_cache / v_cache / cached_prefix_logits
             cache.cached_prefix_toks.clear();
+        cache.cached_adapter_sig = 0;
             let m_batch = p_total + m_cand;
             let mut batch_toks: Vec<u32> = Vec::with_capacity(m_batch);
             let mut batch_parent: Vec<Option<usize>> = Vec::with_capacity(m_batch);
@@ -1687,6 +1911,29 @@ impl RlnmModel {
                     self.gemm_range(layer.wv, &bws.h[..m_batch * d], m_batch, 0, d, &mut bws.v[..m_batch * d], d);
                 }
 
+                if !adapters.is_empty() {
+                    apply_adapters_to_batch(
+                        adapters,
+                        li,
+                        LowRankProjKind::Wq,
+                        &bws.h[..m_batch * d],
+                        &mut bws.q[..m_batch * d],
+                        m_batch,
+                        d,
+                        d,
+                    );
+                    apply_adapters_to_batch(
+                        adapters,
+                        li,
+                        LowRankProjKind::Wv,
+                        &bws.h[..m_batch * d],
+                        &mut bws.v[..m_batch * d],
+                        m_batch,
+                        d,
+                        d,
+                    );
+                }
+
                 for (u, &pos) in batch_pos.iter().enumerate() {
                     self.apply_rope(&mut bws.q[u * d..(u + 1) * d], pos);
                     self.apply_rope(&mut bws.k[u * d..(u + 1) * d], pos);
@@ -1746,6 +1993,18 @@ impl RlnmModel {
                     d,
                     use_pool,
                 );
+                if !adapters.is_empty() {
+                    apply_adapters_to_batch(
+                        adapters,
+                        li,
+                        LowRankProjKind::Wo,
+                        &bws.attn_out[..m_batch * d],
+                        &mut bws.h[..m_batch * d],
+                        m_batch,
+                        d,
+                        d,
+                    );
+                }
                 for i in 0..m_batch * d {
                     bws.x[i] += bws.h[i];
                 }
@@ -1803,6 +2062,18 @@ impl RlnmModel {
                     d,
                     use_pool,
                 );
+                if !adapters.is_empty() {
+                    apply_adapters_to_batch(
+                        adapters,
+                        li,
+                        LowRankProjKind::WDown,
+                        &bws.gate[..m_batch * f],
+                        &mut bws.h[..m_batch * d],
+                        m_batch,
+                        d,
+                        f,
+                    );
+                }
                 for i in 0..m_batch * d {
                     bws.x[i] += bws.h[i];
                 }
@@ -1886,6 +2157,7 @@ impl RlnmModel {
             }
             if can_store_kv {
                 cache.cached_prefix_toks = full_pref_toks;
+                cache.cached_adapter_sig = adapter_sig;
             }
         }
 
@@ -1905,6 +2177,7 @@ impl RlnmModel {
             v_cache: vec![0.0; kv_len],
             cached_prefix_toks: Vec::new(),
             cached_prefix_logits: Vec::new(),
+            cached_adapter_sig: 0,
             ws: WorkSpace {
                 x: vec![0.0; self.cfg.d_model],
                 h: vec![0.0; self.cfg.d_model],
@@ -1996,6 +2269,7 @@ pub struct RlnmKvCache {
     v_cache: Vec<f32>,
     cached_prefix_toks: Vec<u32>,
     cached_prefix_logits: Vec<f32>,
+    cached_adapter_sig: u64,
     ws: WorkSpace,
     bws: BatchWorkSpace,
 }
@@ -3388,6 +3662,63 @@ pub fn apply_low_rank_proj_residual(
     }
 }
 
+pub(crate) fn compute_adapter_signature(adapters: &[(&RlnmLowRankAdapter, f32)]) -> u64 {
+    if adapters.is_empty() {
+        return 0;
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut any_nonzero = false;
+    for &(adp, alpha) in adapters {
+        if alpha == 0.0 {
+            continue;
+        }
+        any_nonzero = true;
+        for &b in adp.id.as_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        for &b in &alpha.to_le_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    if any_nonzero {
+        h.max(1)
+    } else {
+        0
+    }
+}
+
+#[inline]
+fn apply_adapters_to_batch(
+    adapters: &[(&RlnmLowRankAdapter, f32)],
+    layer_idx: usize,
+    proj_kind: LowRankProjKind,
+    x_batch: &[f32],
+    y_batch: &mut [f32],
+    batch_n: usize,
+    rows: usize,
+    cols: usize,
+) {
+    for &(adp, alpha) in adapters {
+        if alpha == 0.0 {
+            continue;
+        }
+        for ent in &adp.entries {
+            if ent.layer_idx == layer_idx && ent.proj_kind == proj_kind {
+                for m in 0..batch_n {
+                    apply_low_rank_proj_residual(
+                        ent,
+                        alpha,
+                        &x_batch[m * cols..(m + 1) * cols],
+                        &mut y_batch[m * rows..(m + 1) * rows],
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[inline]
 fn read_u16_le(buf: &[u8], off: usize) -> Option<u16> {
     let s = slice_checked(buf, off, 2)?;
@@ -3411,6 +3742,21 @@ fn read_f32_vec_cursor(buf: &[u8], off: &mut usize, count: usize) -> io::Result<
 impl RlnmNeuralFactorPack {
     pub fn open(path: &Path) -> io::Result<Self> {
         let raw = std::fs::read(path)?;
+        Self::from_bytes(&raw)
+    }
+
+    /// 自動依魔術位元組讀取 `GLMF0001`（層構式因子）或 `RLNA0001`（相容神經因子包）。
+    pub fn open_any(path: &Path) -> io::Result<Self> {
+        let raw = std::fs::read(path)?;
+        if raw.len() >= 8 && &raw[0..8] == GLMF_MAGIC {
+            let glmf = GlmfFactorPack::from_bytes(&raw)?;
+            return Ok(Self {
+                d_model: glmf.d_model,
+                n_layers: glmf.n_layers,
+                d_ff: glmf.d_ff,
+                factors: glmf.factors.iter().map(|f| f.to_rlnm_adapter()).collect(),
+            });
+        }
         Self::from_bytes(&raw)
     }
 

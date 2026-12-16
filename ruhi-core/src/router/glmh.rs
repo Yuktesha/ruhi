@@ -201,6 +201,154 @@ pub fn convert_rlnm_file_to_glmh(src: &Path, dst: &Path) -> io::Result<GlmhHeade
     Ok(hdr)
 }
 
+#[inline]
+fn align8_usize(n: usize) -> usize {
+    (n + 7) & !7
+}
+
+/// 將既有 `Q8PerRow` 之 `RLNM0001` / `GLMH0001` 位元組重量化為 `GLMH0001` (`Q4KBlock32` Block-32) 格式。
+pub fn convert_rlnm_bytes_to_glmh_q4k(rlnm_bytes: &[u8]) -> io::Result<Vec<u8>> {
+    let hdr = GlmhHeader::parse(rlnm_bytes)?;
+    if hdr.quant_kind == GlmhQuantKind::Q4KBlock32 {
+        return Ok(rlnm_bytes.to_vec());
+    }
+
+    let vocab_size = hdr.vocab_size;
+    let d_model = hdr.d_model;
+    let n_layers = hdr.n_layers;
+    let d_ff = hdr.d_ff;
+
+    let mut payload = Vec::new();
+    let append_aligned = |pay: &mut Vec<u8>, raw: &[u8]| -> usize {
+        let off = GLMH_HEADER_BYTES + pay.len();
+        pay.extend_from_slice(raw);
+        let pad = align8_usize(raw.len()) - raw.len();
+        if pad > 0 {
+            pay.extend(std::iter::repeat_n(0u8, pad));
+        }
+        off
+    };
+
+    // 1. 複製詞表
+    let vocab_meta_bytes = slice_checked(rlnm_bytes, hdr.off_vocab_meta, vocab_size * 8)
+        .ok_or_else(|| invalid_data("vocab meta truncated"))?;
+    let mut str_end = 0usize;
+    for i in 0..vocab_size {
+        let s_off = read_u32_le(vocab_meta_bytes, i * 8).unwrap() as usize;
+        let s_len = read_u32_le(vocab_meta_bytes, i * 8 + 4).unwrap() as usize;
+        str_end = str_end.max(s_off + s_len);
+    }
+    let vocab_str_bytes = slice_checked(rlnm_bytes, hdr.off_vocab_strings, str_end)
+        .ok_or_else(|| invalid_data("vocab strings truncated"))?;
+    let off_vocab_meta = append_aligned(&mut payload, vocab_meta_bytes);
+    let off_vocab_strings = append_aligned(&mut payload, vocab_str_bytes);
+
+    let convert_mat_q8_to_q4k =
+        |pay: &mut Vec<u8>, q_off: usize, s_off: usize, rows: usize, cols: usize| -> io::Result<(usize, usize)> {
+            let q_slice = slice_checked(rlnm_bytes, q_off, rows * cols)
+                .ok_or_else(|| invalid_data("source q8 matrix out of bounds"))?;
+            let s_slice = slice_checked(rlnm_bytes, s_off, rows * 4)
+                .ok_or_else(|| invalid_data("source q8 scales out of bounds"))?;
+            let n_blocks = (cols + Q4K_BLOCK_SIZE - 1) / Q4K_BLOCK_SIZE;
+            let mut packed_all = Vec::with_capacity(rows * n_blocks * Q4K_PACKED_BYTES);
+            let mut scales_all = Vec::with_capacity(rows * n_blocks * 4);
+            let mut row_f32 = vec![0.0f32; cols];
+            for r in 0..rows {
+                let scale = f32::from_le_bytes([
+                    s_slice[r * 4],
+                    s_slice[r * 4 + 1],
+                    s_slice[r * 4 + 2],
+                    s_slice[r * 4 + 3],
+                ]);
+                let q_row = &q_slice[r * cols..(r + 1) * cols];
+                for c in 0..cols {
+                    row_f32[c] = ((q_row[c] as i8) as f32) * scale;
+                }
+                let (p_row, sc_row) = quantize_row_q4_k(&row_f32);
+                packed_all.extend_from_slice(&p_row);
+                for sc in sc_row {
+                    scales_all.extend_from_slice(&sc.to_le_bytes());
+                }
+            }
+            let out_q = append_aligned(pay, &packed_all);
+            let out_s = append_aligned(pay, &scales_all);
+            Ok((out_q, out_s))
+        };
+
+    // 2. tok_emb + norm_final
+    let (off_tok_emb_q, off_tok_emb_s) = convert_mat_q8_to_q4k(
+        &mut payload,
+        hdr.off_tok_emb_q,
+        hdr.off_tok_emb_s,
+        vocab_size,
+        d_model,
+    )?;
+    let norm_final_bytes = slice_checked(rlnm_bytes, hdr.off_norm_final, d_model * 4)
+        .ok_or_else(|| invalid_data("norm_final truncated"))?;
+    let off_norm_final = append_aligned(&mut payload, norm_final_bytes);
+
+    // 3. 逐層轉換權重
+    let off_layers = GLMH_HEADER_BYTES + payload.len();
+    let mut cur = hdr.off_layers;
+    for _ in 0..n_layers {
+        let attn_norm = slice_checked(rlnm_bytes, cur, d_model * 4)
+            .ok_or_else(|| invalid_data("attn_norm truncated"))?;
+        cur += align8_usize(d_model * 4);
+        append_aligned(&mut payload, attn_norm);
+
+        let ffn_norm = slice_checked(rlnm_bytes, cur, d_model * 4)
+            .ok_or_else(|| invalid_data("ffn_norm truncated"))?;
+        cur += align8_usize(d_model * 4);
+        append_aligned(&mut payload, ffn_norm);
+
+        for (rows, cols) in [
+            (d_model, d_model),
+            (d_model, d_model),
+            (d_model, d_model),
+            (d_model, d_model),
+            (d_ff, d_model),
+            (d_ff, d_model),
+            (d_model, d_ff),
+        ] {
+            let q_off = cur;
+            cur += align8_usize(rows * cols);
+            let s_off = cur;
+            cur += align8_usize(rows * 4);
+            let _ = convert_mat_q8_to_q4k(&mut payload, q_off, s_off, rows, cols)?;
+        }
+    }
+
+    let total_bytes = GLMH_HEADER_BYTES + payload.len();
+    let payload_fnv64 = fnv1a_64(&payload);
+
+    let mut out = vec![0u8; GLMH_HEADER_BYTES];
+    out[0..8].copy_from_slice(GLMH_MAGIC);
+    out[8..12].copy_from_slice(&GLMH_VERSION.to_le_bytes());
+    out[12..16].copy_from_slice(&hdr.flags.to_le_bytes());
+    out[16..20].copy_from_slice(&(vocab_size as u32).to_le_bytes());
+    out[20..24].copy_from_slice(&(d_model as u32).to_le_bytes());
+    out[24..28].copy_from_slice(&(n_layers as u32).to_le_bytes());
+    out[28..32].copy_from_slice(&(hdr.n_heads as u32).to_le_bytes());
+    out[32..36].copy_from_slice(&(d_ff as u32).to_le_bytes());
+    out[36..40].copy_from_slice(&(hdr.max_seq_len as u32).to_le_bytes());
+    out[40..48].copy_from_slice(&hdr.rope_theta.to_le_bytes());
+    out[48..56].copy_from_slice(&hdr.corpus_fingerprint.to_le_bytes());
+    out[56..60].copy_from_slice(&hdr.rms_eps.to_le_bytes());
+    out[60..64].copy_from_slice(&(GlmhQuantKind::Q4KBlock32 as u32).to_le_bytes());
+    out[64..72].copy_from_slice(&(off_vocab_meta as u64).to_le_bytes());
+    out[72..80].copy_from_slice(&(off_vocab_strings as u64).to_le_bytes());
+    out[80..88].copy_from_slice(&(off_tok_emb_q as u64).to_le_bytes());
+    out[88..96].copy_from_slice(&(off_tok_emb_s as u64).to_le_bytes());
+    out[96..104].copy_from_slice(&(off_norm_final as u64).to_le_bytes());
+    out[104..112].copy_from_slice(&(off_layers as u64).to_le_bytes());
+    out[112..120].copy_from_slice(&(total_bytes as u64).to_le_bytes());
+    out[120..128].copy_from_slice(&payload_fnv64.to_le_bytes());
+    out.extend_from_slice(&payload);
+
+    let _ = GlmhHeader::parse(&out)?;
+    Ok(out)
+}
+
 // ============================================================================
 // Q4_K Block-32 對稱 4-bit 編解碼器（供 Phase 2 Deep ~55M 與低頻寬裝置使用）
 // ============================================================================
@@ -249,23 +397,36 @@ pub fn quantize_row_q4_k(row: &[f32]) -> (Vec<u8>, Vec<f32>) {
     (packed, scales)
 }
 
-/// 反量化單列 `Q4_K` Block-32 至 `cols` 維度 `f32` 向量。
-pub fn dequantize_row_q4_k(packed: &[u8], scales: &[f32], cols: usize) -> Vec<f32> {
-    let mut out = Vec::with_capacity(cols);
+/// 反量化單列 `Q4_K` Block-32 直接寫入既有 `dst` 切片（零堆積配置，供 CPU GEMM 與 Embedding 查表複用）。
+#[inline]
+pub fn dequantize_row_q4_k_into(packed: &[u8], scales: &[f32], dst: &mut [f32]) {
+    let cols = dst.len();
+    let mut c = 0usize;
     for (bi, &scale) in scales.iter().enumerate() {
+        if c >= cols {
+            break;
+        }
         let p_base = bi * Q4K_PACKED_BYTES;
         for pair in 0..Q4K_PACKED_BYTES {
             let b = packed.get(p_base + pair).copied().unwrap_or(0x88);
             let q0 = ((b & 0x0F) as i32) - 8;
             let q1 = (((b >> 4) & 0x0F) as i32) - 8;
-            if out.len() < cols {
-                out.push((q0 as f32) * scale);
+            if c < cols {
+                dst[c] = (q0 as f32) * scale;
+                c += 1;
             }
-            if out.len() < cols {
-                out.push((q1 as f32) * scale);
+            if c < cols {
+                dst[c] = (q1 as f32) * scale;
+                c += 1;
             }
         }
     }
+}
+
+/// 反量化單列 `Q4_K` Block-32 至 `cols` 維度 `f32` 向量。
+pub fn dequantize_row_q4_k(packed: &[u8], scales: &[f32], cols: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; cols];
+    dequantize_row_q4_k_into(packed, scales, &mut out);
     out
 }
 

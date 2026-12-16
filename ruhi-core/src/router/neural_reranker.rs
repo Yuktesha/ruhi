@@ -14,7 +14,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use super::lattice::LatticeNode;
-use super::rlnm::{RlnmKvCache, RlnmModel, RlnmThreadPool};
+use super::rlnm::{RlnmKvCache, RlnmLowRankAdapter, RlnmModel, RlnmNeuralFactorPack, RlnmThreadPool};
 
 pub const DEFAULT_PIPE_NAME: &str = r"\\.\pipe\RuhI_NeuralReranker_v1";
 pub const SINGLETON_MUTEX_NAME: &str = r"Local\RuhI_NeuralReranker_Singleton_v1";
@@ -62,6 +62,106 @@ pub fn blend_bidirectional_score(
 pub fn resolve_sibling_r2l_model_path(l2r_path: &std::path::Path) -> Option<std::path::PathBuf> {
     let p = l2r_path.parent()?.join("rlnm_zh_tw_r2l.bin");
     p.is_file().then_some(p)
+}
+
+/// 依 L2R 因子包路徑自動探尋同目錄對應之 `_r2l` 因子包（支援 `.glmf` 與 `.rlna`）。
+pub fn resolve_sibling_r2l_factors_path(l2r_factors: &std::path::Path) -> Option<std::path::PathBuf> {
+    let stem = l2r_factors.file_stem()?.to_str()?;
+    let ext = l2r_factors.extension()?.to_str()?;
+    if stem.ends_with("_r2l") {
+        return None;
+    }
+    let cand = l2r_factors
+        .parent()?
+        .join(format!("{}_r2l.{}", stem, ext));
+    cand.is_file().then_some(cand)
+}
+
+/// 依 `prefix` 與 Top-1 候選句自動計算層構式因子包（Layer 1 語系 + Layer 2 領域 + Layer 3 個人）之啟動索引與係數。
+pub fn route_factor_weights(
+    prefix: &str,
+    cands: &[&str],
+    pack: &RlnmNeuralFactorPack,
+) -> Vec<(usize, f32)> {
+    const KW_TECH: &[&str] = &[
+        "系統", "程式", "軟體", "硬體", "架構", "演算法", "模型", "資料", "網路", "伺服器",
+        "晶片", "記憶體", "介面", "運算", "編譯", "模組", "效能", "引擎", "測試", "版本",
+        "開發", "檔案", "技術", "工程", "科學", "向量", "矩陣", "語法", "量子", "人工",
+    ];
+    const KW_CIVIC: &[&str] = &[
+        "政府", "行政", "立法", "政策", "法案", "法律", "法院", "憲法", "選舉", "制度",
+        "社會", "經濟", "金融", "市場", "貿易", "國際", "外交", "國防", "教育", "醫療",
+        "公共", "財政", "預算", "企業", "統計", "新聞", "國家", "人民", "機構",
+    ];
+    const KW_LIT: &[&str] = &[
+        "心中", "內心", "靈魂", "命運", "孤獨", "溫柔", "微笑", "眼淚", "記憶", "時光",
+        "歲月", "天空", "微風", "月光", "風景", "森林", "大海", "季節", "春天", "故事",
+        "小說", "散文", "文學", "藝術", "音樂", "人生", "宇宙", "彷彿", "夜晚", "眼睛",
+    ];
+
+    if pack.factors.is_empty() {
+        return Vec::new();
+    }
+    let top1 = cands.first().copied().unwrap_or("");
+    let mut ascii_alpha = 0usize;
+    let mut cjk_cnt = 0usize;
+    for ch in prefix.chars().chain(top1.chars()) {
+        if ch.is_ascii_alphabetic() {
+            ascii_alpha += 1;
+        } else if ('\u{4E00}'..='\u{9FFF}').contains(&ch) {
+            cjk_cnt += 1;
+        }
+    }
+    let latin_ratio = (ascii_alpha as f32) / ((ascii_alpha + cjk_cnt).max(1) as f32);
+    let has_mixed_en = ascii_alpha >= 3 || latin_ratio >= 0.08;
+
+    let count_hits = |kws: &[&str]| -> usize {
+        kws.iter()
+            .filter(|&&kw| prefix.contains(kw) || top1.contains(kw))
+            .count()
+    };
+    let h_tech = count_hits(KW_TECH);
+    let h_civic = count_hits(KW_CIVIC);
+    let h_lit = count_hits(KW_LIT);
+    let active_domain = if h_tech > h_civic && h_tech > h_lit && h_tech >= 1 {
+        Some("tech")
+    } else if h_civic > h_tech && h_civic > h_lit && h_civic >= 1 {
+        Some("civic")
+    } else if h_lit > h_tech && h_lit > h_civic && h_lit >= 1 {
+        Some("lit")
+    } else {
+        None
+    };
+
+    let mut out = Vec::new();
+    for (idx, f) in pack.factors.iter().enumerate() {
+        if f.default_alpha == 0.0 {
+            continue;
+        }
+        let id_low = f.id.to_ascii_lowercase();
+        let kind_low = f.kind.to_ascii_lowercase();
+        let keep = if kind_low == "user_continual"
+            || id_low == "core"
+            || id_low.ends_with("::core")
+            || id_low == "lang::zh_tw"
+        {
+            true
+        } else if id_low.contains("zh_en") || id_low.contains("mixed") {
+            has_mixed_en
+        } else if id_low.contains("tech") {
+            active_domain == Some("tech")
+        } else if id_low.contains("civic") {
+            active_domain == Some("civic")
+        } else if id_low.contains("lit") {
+            active_domain == Some("lit")
+        } else {
+            false
+        };
+        if keep {
+            out.push((idx, f.default_alpha));
+        }
+    }
+    out
 }
 
 /// 解析 Unix Domain Socket 路徑（以 `/` 開頭供測試隔離使用；否則優先取非空且存在之 `XDG_RUNTIME_DIR`，回退至 `std::env::temp_dir()`）
@@ -270,6 +370,8 @@ struct RuntimeState {
     cfg: NeuralRerankerConfig,
     in_process_model: Option<Arc<RlnmModel>>,
     in_process_r2l_model: Option<Arc<RlnmModel>>,
+    in_process_factors: Option<Arc<RlnmNeuralFactorPack>>,
+    in_process_r2l_factors: Option<Arc<RlnmNeuralFactorPack>>,
     last_pipe_failure: Option<Instant>,
     exe_path: Option<std::path::PathBuf>,
     model_path: Option<std::path::PathBuf>,
@@ -423,6 +525,8 @@ fn state() -> &'static RwLock<RuntimeState> {
             cfg: NeuralRerankerConfig::default(),
             in_process_model: None,
             in_process_r2l_model: None,
+            in_process_factors: None,
+            in_process_r2l_factors: None,
             last_pipe_failure: None,
             exe_path: None,
             model_path: None,
@@ -508,6 +612,8 @@ pub fn set_in_process_model(model: Option<Arc<RlnmModel>>, lambda: f64) {
         g.cfg.lambda = lambda.clamp(0.0, 10.0);
         if model.is_none() {
             g.in_process_r2l_model = None;
+            g.in_process_factors = None;
+            g.in_process_r2l_factors = None;
         }
         g.in_process_model = model;
         g.last_pipe_failure = None;
@@ -517,6 +623,16 @@ pub fn set_in_process_model(model: Option<Arc<RlnmModel>>, lambda: f64) {
 pub fn set_in_process_r2l_model(model: Option<Arc<RlnmModel>>) {
     if let Ok(mut g) = state().write() {
         g.in_process_r2l_model = model;
+    }
+}
+
+pub fn set_in_process_factors(
+    l2r: Option<Arc<RlnmNeuralFactorPack>>,
+    r2l: Option<Arc<RlnmNeuralFactorPack>>,
+) {
+    if let Ok(mut g) = state().write() {
+        g.in_process_factors = l2r;
+        g.in_process_r2l_factors = r2l;
     }
 }
 
@@ -1508,7 +1624,7 @@ pub fn rerank_nbest_if_enabled_with_context(
         return None;
     }
 
-    let (cfg, inproc_opt, inproc_r2l_opt) = {
+    let (cfg, inproc_opt, inproc_r2l_opt, inproc_fac_opt, inproc_r2l_fac_opt) = {
         let g = state().read().ok()?;
         if !g.cfg.enabled {
             return None;
@@ -1517,6 +1633,8 @@ pub fn rerank_nbest_if_enabled_with_context(
             g.cfg.clone(),
             g.in_process_model.clone(),
             g.in_process_r2l_model.clone(),
+            g.in_process_factors.clone(),
+            g.in_process_r2l_factors.clone(),
         )
     };
     if cfg.lambda <= 0.0 {
@@ -1567,6 +1685,25 @@ pub fn rerank_nbest_if_enabled_with_context(
 
     let cand_refs: Vec<&str> = cand_texts.iter().map(|s| s.as_str()).collect();
     let neural_scores = if let Some(ref model) = inproc_opt {
+        let active_l2r: Vec<(&RlnmLowRankAdapter, f32)> = inproc_fac_opt
+            .as_ref()
+            .map(|pack| {
+                route_factor_weights(prefix_clean, &cand_refs, pack)
+                    .into_iter()
+                    .map(|(i, a)| (&pack.factors[i], a))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let active_r2l: Vec<(&RlnmLowRankAdapter, f32)> = if let (Some(rfac), false) =
+            (inproc_r2l_fac_opt.as_ref(), active_l2r.is_empty())
+        {
+            active_l2r
+                .iter()
+                .filter_map(|(adp, alpha)| rfac.get_factor(&adp.id).map(|ra| (ra, *alpha)))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let model_key = Arc::as_ptr(model) as usize;
         TLS_INPROC_CACHES.with(|cell| {
             let mut map = cell.borrow_mut();
@@ -1578,18 +1715,53 @@ pub fn rerank_nbest_if_enabled_with_context(
                     let rcache = rmap
                         .entry(r2l_key)
                         .or_insert_with(|| r2l_model.alloc_kv_cache());
-                    score_candidates_bidirectional_fast(
-                        model,
-                        Some(r2l_model.as_ref()),
-                        prefix_clean,
-                        &cand_refs,
-                        cache,
-                        Some(rcache),
-                        None,
-                    )
+                    if active_l2r.is_empty() && active_r2l.is_empty() {
+                        score_candidates_bidirectional_fast(
+                            model,
+                            Some(r2l_model.as_ref()),
+                            prefix_clean,
+                            &cand_refs,
+                            cache,
+                            Some(rcache),
+                            None,
+                        )
+                    } else {
+                        score_candidates_bidirectional_with_fn(
+                            true,
+                            prefix_clean,
+                            &cand_refs,
+                            |p, cs| {
+                                Ok(model.score_candidates_trie_fast_relative_with_adapters(
+                                    p,
+                                    cs,
+                                    cache,
+                                    None,
+                                    &active_l2r,
+                                ))
+                            },
+                            |rev_cs| {
+                                Ok(r2l_model.score_candidates_trie_fast_relative_with_adapters(
+                                    "",
+                                    rev_cs,
+                                    rcache,
+                                    None,
+                                    &active_r2l,
+                                ))
+                            },
+                        )
+                        .unwrap_or_default()
+                    }
                 })
-            } else {
+            } else if active_l2r.is_empty() {
                 model.score_candidates_trie_fast_relative(prefix_clean, &cand_refs, cache, None)
+            } else {
+                model.score_candidates_trie_fast_relative_with_adapters(
+                    prefix_clean,
+                    &cand_refs,
+                    cache,
+                    None,
+                    &active_l2r,
+                )
             }
         })
     } else {

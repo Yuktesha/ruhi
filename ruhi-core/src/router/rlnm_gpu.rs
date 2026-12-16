@@ -8,11 +8,15 @@ use std::sync::Arc;
 
 use wgpu::util::DeviceExt;
 
-use super::rlnm::{QuantMatrixSlice, RlnmModel, BOS_ID};
+use super::glmh::{GlmhQuantKind, Q4K_BLOCK_SIZE, Q4K_PACKED_BYTES};
+use super::rlnm::{
+    LowRankProjKind, QuantMatrixSlice, RlnmModel, RlnmNeuralFactorPack, BOS_ID,
+};
 
 const MAX_GPU_NODES: usize = 512;
 const MAX_GPU_EDGES: usize = 2048;
 const MAX_GPU_ANC: usize = 65536;
+const MAX_GPU_RANK: usize = 128;
 
 /// WGSL 著色器原始碼：全自給自足、僅使用跨平台標準特性（無特殊擴充依賴）。
 const RLNM_WGSL_SHADER: &str = r#"
@@ -488,6 +492,194 @@ fn cache_root_logp(@builtin(global_invocation_id) gid: vec3<u32>) {
     let slot = params.u0;
     cr_pref_logits[tid] = cr_logits[slot * v + tid] - cr_lse[slot];
 }
+
+// ----------------------------------------------------------------------------
+// 11. embed_lookup_q4k: unpack Q4_K block-32 nibbles -> x
+// params: u0 = n_nodes, u1 = d_model, u2 = n_blocks, u3 = vocab_size, u4 = row_u32
+// ----------------------------------------------------------------------------
+@group(0) @binding(1) var<storage, read> eq4_q: array<u32>;
+@group(0) @binding(2) var<storage, read> eq4_s: array<f32>;
+@group(0) @binding(3) var<storage, read> eq4_tok_ids: array<u32>;
+@group(0) @binding(4) var<storage, read_write> eq4_out: array<f32>;
+
+@compute @workgroup_size(64, 1, 1)
+fn embed_lookup_q4k(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let d_idx = gid.x;
+    let m = gid.y;
+    let n_nodes = params.u0;
+    let d_model = params.u1;
+    let n_blocks = params.u2;
+    let vocab_size = params.u3;
+    let row_u32 = params.u4;
+    if (m >= n_nodes || d_idx >= d_model) {
+        return;
+    }
+    let tok = min(eq4_tok_ids[m], vocab_size - 1u);
+    let b_idx = d_idx >> 5u;
+    let w_idx = d_idx >> 3u;
+    let pack = eq4_q[tok * row_u32 + w_idx];
+    let byte_lane = (d_idx >> 1u) & 3u;
+    let bit_shift = byte_lane * 8u + (d_idx & 1u) * 4u;
+    let nib = (pack >> bit_shift) & 0xFu;
+    let q_signed = i32(nib) - 8;
+    eq4_out[m * d_model + d_idx] = f32(q_signed) * eq4_s[tok * n_blocks + b_idx];
+}
+
+// ----------------------------------------------------------------------------
+// 12. matmul_q4k: Y[m, r] = (add_res ? Y[m, r] : 0) + sum_bi scale[bi, r] * dot_q4k(X[m,:], W[r,:])
+//     W packed transposed as [n_blocks * 4, R] u32 & scales [n_blocks, R] f32
+// params: u0 = rows (R), u1 = cols (K), u2 = batch (M), u3 = out_stride, u4 = out_row_off, u5 = add_residual, u6 = n_blocks
+// ----------------------------------------------------------------------------
+@group(0) @binding(1) var<storage, read> q4_w_q: array<u32>;
+@group(0) @binding(2) var<storage, read> q4_w_s: array<f32>;
+@group(0) @binding(3) var<storage, read> q4_x: array<f32>;
+@group(0) @binding(4) var<storage, read_write> q4_y: array<f32>;
+
+@compute @workgroup_size(64, 1, 1)
+fn matmul_q4k(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let r = gid.x;
+    let m0 = gid.y * 4u;
+    let rows = params.u0;
+    let cols = params.u1;
+    let batch = params.u2;
+    if (r >= rows || m0 >= batch) {
+        return;
+    }
+    let m1 = m0 + 1u;
+    let m2 = m0 + 2u;
+    let m3 = m0 + 3u;
+    let has1 = m1 < batch;
+    let has2 = m2 < batch;
+    let has3 = m3 < batch;
+
+    let n_blocks = params.u6;
+    let x_base0 = m0 * cols;
+    let x_base1 = select(0u, m1 * cols, has1);
+    let x_base2 = select(0u, m2 * cols, has2);
+    let x_base3 = select(0u, m3 * cols, has3);
+
+    var tot0 = 0.0f;
+    var tot1 = 0.0f;
+    var tot2 = 0.0f;
+    var tot3 = 0.0f;
+
+    for (var bi = 0u; bi < n_blocks; bi = bi + 1u) {
+        let sc = q4_w_s[bi * rows + r];
+        var b0 = 0.0f;
+        var b1 = 0.0f;
+        var b2 = 0.0f;
+        var b3 = 0.0f;
+        for (var wi = 0u; wi < 4u; wi = wi + 1u) {
+            let k_u32 = bi * 4u + wi;
+            let p = q4_w_q[k_u32 * rows + r];
+            let k0 = (bi << 5u) + (wi << 3u);
+            if (k0 + 8u <= cols) {
+                for (var j = 0u; j < 8u; j = j + 1u) {
+                    let qv = f32(i32((p >> (j * 4u)) & 0xFu) - 8);
+                    let kk = k0 + j;
+                    b0 = b0 + qv * q4_x[x_base0 + kk];
+                    if (has1) { b1 = b1 + qv * q4_x[x_base1 + kk]; }
+                    if (has2) { b2 = b2 + qv * q4_x[x_base2 + kk]; }
+                    if (has3) { b3 = b3 + qv * q4_x[x_base3 + kk]; }
+                }
+            } else {
+                for (var j = 0u; j < 8u; j = j + 1u) {
+                    let kk = k0 + j;
+                    if (kk < cols) {
+                        let qv = f32(i32((p >> (j * 4u)) & 0xFu) - 8);
+                        b0 = b0 + qv * q4_x[x_base0 + kk];
+                        if (has1) { b1 = b1 + qv * q4_x[x_base1 + kk]; }
+                        if (has2) { b2 = b2 + qv * q4_x[x_base2 + kk]; }
+                        if (has3) { b3 = b3 + qv * q4_x[x_base3 + kk]; }
+                    }
+                }
+            }
+        }
+        tot0 = tot0 + b0 * sc;
+        if (has1) { tot1 = tot1 + b1 * sc; }
+        if (has2) { tot2 = tot2 + b2 * sc; }
+        if (has3) { tot3 = tot3 + b3 * sc; }
+    }
+
+    let stride = params.u3;
+    let out_off = params.u4;
+    let add_res = params.u5 != 0u;
+    let o0 = (out_off + m0) * stride + r;
+    q4_y[o0] = select(tot0, q4_y[o0] + tot0, add_res);
+    if (has1) {
+        let o1 = (out_off + m1) * stride + r;
+        q4_y[o1] = select(tot1, q4_y[o1] + tot1, add_res);
+    }
+    if (has2) {
+        let o2 = (out_off + m2) * stride + r;
+        q4_y[o2] = select(tot2, q4_y[o2] + tot2, add_res);
+    }
+    if (has3) {
+        let o3 = (out_off + m3) * stride + r;
+        q4_y[o3] = select(tot3, q4_y[o3] + tot3, add_res);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 13. lowrank_vt: tmp[m * tmp_stride + ri] = s[ri] * dot(vt[ri, :], x[m, :])
+// params: u0 = batch, u1 = cols, u2 = rank, u3 = tmp_stride
+// ----------------------------------------------------------------------------
+@group(0) @binding(1) var<storage, read> lvt_vt: array<f32>;
+@group(0) @binding(2) var<storage, read> lvt_s: array<f32>;
+@group(0) @binding(3) var<storage, read> lvt_x: array<f32>;
+@group(0) @binding(4) var<storage, read_write> lvt_tmp: array<f32>;
+
+@compute @workgroup_size(64, 1, 1)
+fn lowrank_vt(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let ri = gid.x;
+    let m = gid.y;
+    let batch = params.u0;
+    let cols = params.u1;
+    let rank = params.u2;
+    let tmp_stride = params.u3;
+    if (m >= batch || ri >= rank) {
+        return;
+    }
+    let x_base = m * cols;
+    let v_base = ri * cols;
+    var acc = 0.0f;
+    for (var c = 0u; c < cols; c = c + 1u) {
+        acc = acc + lvt_vt[v_base + c] * lvt_x[x_base + c];
+    }
+    lvt_tmp[m * tmp_stride + ri] = acc * lvt_s[ri];
+}
+
+// ----------------------------------------------------------------------------
+// 14. lowrank_u_add: y[(out_off + m) * stride + r] += alpha * dot(u[r, :], tmp[m, :])
+// params: u0 = rows, u1 = rank, u2 = batch, u3 = out_stride, u4 = out_row_off, u5 = alpha_bits, u6 = tmp_stride
+// ----------------------------------------------------------------------------
+@group(0) @binding(1) var<storage, read> lu_u: array<f32>;
+@group(0) @binding(2) var<storage, read> lu_tmp: array<f32>;
+@group(0) @binding(3) var<storage, read_write> lu_y: array<f32>;
+
+@compute @workgroup_size(64, 1, 1)
+fn lowrank_u_add(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let r = gid.x;
+    let m = gid.y;
+    let rows = params.u0;
+    let rank = params.u1;
+    let batch = params.u2;
+    if (r >= rows || m >= batch) {
+        return;
+    }
+    let stride = params.u3;
+    let out_off = params.u4;
+    let alpha = bitcast<f32>(params.u5);
+    let tmp_stride = params.u6;
+    let u_base = r * rank;
+    let t_base = m * tmp_stride;
+    var acc = 0.0f;
+    for (var ri = 0u; ri < rank; ri = ri + 1u) {
+        acc = acc + lu_u[u_base + ri] * lu_tmp[t_base + ri];
+    }
+    let o = (out_off + m) * stride + r;
+    lu_y[o] = lu_y[o] + alpha * acc;
+}
 "#;
 
 #[repr(C)]
@@ -532,9 +724,13 @@ pub struct GpuContext {
     bgl_lse: wgpu::BindGroupLayout,
     bgl_edge: wgpu::BindGroupLayout,
     bgl_cache_root: wgpu::BindGroupLayout,
+    bgl_lr_vt: wgpu::BindGroupLayout,
+    bgl_lr_u: wgpu::BindGroupLayout,
     pipe_embed: wgpu::ComputePipeline,
+    pipe_embed_q4k: wgpu::ComputePipeline,
     pipe_rmsnorm: wgpu::ComputePipeline,
     pipe_matmul: wgpu::ComputePipeline,
+    pipe_matmul_q4k: wgpu::ComputePipeline,
     pipe_rope: wgpu::ComputePipeline,
     pipe_attn: wgpu::ComputePipeline,
     pipe_swiglu: wgpu::ComputePipeline,
@@ -542,6 +738,8 @@ pub struct GpuContext {
     pipe_lse: wgpu::ComputePipeline,
     pipe_edge: wgpu::ComputePipeline,
     pipe_cache_root: wgpu::ComputePipeline,
+    pipe_lr_vt: wgpu::ComputePipeline,
+    pipe_lr_u_add: wgpu::ComputePipeline,
 }
 
 fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
@@ -658,10 +856,14 @@ impl GpuContext {
         let bgl_lse = make_bgl(&device, "bgl_lse", &[true, false]);
         let bgl_edge = make_bgl(&device, "bgl_edge", &[true, true, true, true, true, false]);
         let bgl_cache_root = make_bgl(&device, "bgl_cache_root", &[true, true, false]);
+        let bgl_lr_vt = make_bgl(&device, "bgl_lr_vt", &[true, true, true, false]);
+        let bgl_lr_u = make_bgl(&device, "bgl_lr_u", &[true, true, false]);
 
         let pipe_embed = make_pipe(&device, &shader, &bgl_embed, "embed_lookup");
+        let pipe_embed_q4k = make_pipe(&device, &shader, &bgl_embed, "embed_lookup_q4k");
         let pipe_rmsnorm = make_pipe(&device, &shader, &bgl_rmsnorm, "rmsnorm");
         let pipe_matmul = make_pipe(&device, &shader, &bgl_matmul, "matmul_i8");
+        let pipe_matmul_q4k = make_pipe(&device, &shader, &bgl_matmul, "matmul_q4k");
         let pipe_rope = make_pipe(&device, &shader, &bgl_rope, "rope_inplace");
         let pipe_attn = make_pipe(&device, &shader, &bgl_attn, "tree_attention");
         let pipe_swiglu = make_pipe(&device, &shader, &bgl_swiglu, "swiglu_inplace");
@@ -669,6 +871,8 @@ impl GpuContext {
         let pipe_lse = make_pipe(&device, &shader, &bgl_lse, "log_softmax_lse");
         let pipe_edge = make_pipe(&device, &shader, &bgl_edge, "extract_edge_logp");
         let pipe_cache_root = make_pipe(&device, &shader, &bgl_cache_root, "cache_root_logp");
+        let pipe_lr_vt = make_pipe(&device, &shader, &bgl_lr_vt, "lowrank_vt");
+        let pipe_lr_u_add = make_pipe(&device, &shader, &bgl_lr_u, "lowrank_u_add");
 
         Ok(Arc::new(Self {
             device,
@@ -685,9 +889,13 @@ impl GpuContext {
             bgl_lse,
             bgl_edge,
             bgl_cache_root,
+            bgl_lr_vt,
+            bgl_lr_u,
             pipe_embed,
+            pipe_embed_q4k,
             pipe_rmsnorm,
             pipe_matmul,
+            pipe_matmul_q4k,
             pipe_rope,
             pipe_attn,
             pipe_swiglu,
@@ -695,6 +903,8 @@ impl GpuContext {
             pipe_lse,
             pipe_edge,
             pipe_cache_root,
+            pipe_lr_vt,
+            pipe_lr_u_add,
         }))
     }
 }
@@ -811,8 +1021,10 @@ struct GpuWorkspace {
     pref_k_cache: wgpu::Buffer,
     pref_v_cache: wgpu::Buffer,
     pref_logits: wgpu::Buffer,
+    lr_tmp: wgpu::Buffer,
     cached_prefix_toks: Vec<u32>,
     cached_prefix_valid: bool,
+    cached_adapter_sig: u64,
     uniforms: UniformRing,
 }
 
@@ -886,6 +1098,197 @@ fn upload_col_mat(
     }
 }
 
+fn pack_q4k_row_major(model: &RlnmModel, mat: QuantMatrixSlice) -> (Vec<u8>, Vec<u8>) {
+    let (p_all, s_all) = model.q4k_matrix_slices(mat);
+    let n_blocks = (mat.cols + Q4K_BLOCK_SIZE - 1) / Q4K_BLOCK_SIZE;
+    let row_u32 = n_blocks * 4;
+    let row_p_bytes = n_blocks * Q4K_PACKED_BYTES;
+    let mut q_u32 = vec![0u32; mat.rows * row_u32];
+    for r in 0..mat.rows {
+        let p_base = r * row_p_bytes;
+        for wu in 0..row_u32 {
+            let b = p_base + wu * 4;
+            q_u32[r * row_u32 + wu] =
+                u32::from_le_bytes([p_all[b], p_all[b + 1], p_all[b + 2], p_all[b + 3]]);
+        }
+    }
+    (u32_as_bytes(&q_u32).to_vec(), f32_as_bytes(s_all).to_vec())
+}
+
+fn upload_col_mat_q4k(
+    device: &wgpu::Device,
+    model: &RlnmModel,
+    mat: QuantMatrixSlice,
+    label: &str,
+) -> GpuQuantMat {
+    let (p_all, s_all) = model.q4k_matrix_slices(mat);
+    let n_blocks = (mat.cols + Q4K_BLOCK_SIZE - 1) / Q4K_BLOCK_SIZE;
+    let row_u32 = n_blocks * 4;
+    let row_p_bytes = n_blocks * Q4K_PACKED_BYTES;
+    let mut q_u32 = vec![0u32; row_u32 * mat.rows];
+    let mut s_f32 = vec![0.0f32; n_blocks * mat.rows];
+    for r in 0..mat.rows {
+        let p_base = r * row_p_bytes;
+        for wu in 0..row_u32 {
+            let b = p_base + wu * 4;
+            q_u32[wu * mat.rows + r] =
+                u32::from_le_bytes([p_all[b], p_all[b + 1], p_all[b + 2], p_all[b + 3]]);
+        }
+        for bi in 0..n_blocks {
+            s_f32[bi * mat.rows + r] = s_all[r * n_blocks + bi];
+        }
+    }
+    GpuQuantMat {
+        q_buf: make_init_buf(device, &format!("{label}_q"), u32_as_bytes(&q_u32)),
+        s_buf: make_init_buf(device, &format!("{label}_s"), f32_as_bytes(&s_f32)),
+    }
+}
+
+/// GPU 常駐低秩因子投影單元（預先上傳 VRAM 並預建 BindGroup）。
+#[allow(dead_code)]
+pub struct GpuLowRankEntry {
+    pub layer_idx: usize,
+    pub proj_kind: LowRankProjKind,
+    pub rows: usize,
+    pub cols: usize,
+    pub rank: usize,
+    vt_buf: wgpu::Buffer,
+    s_buf: wgpu::Buffer,
+    u_buf: wgpu::Buffer,
+    bg_vt: wgpu::BindGroup,
+    bg_u: wgpu::BindGroup,
+}
+
+/// 單組 GPU 常駐低秩適配器（對應 `RlnmLowRankAdapter`）。
+pub struct GpuLowRankAdapter {
+    pub id: String,
+    pub kind: String,
+    pub default_alpha: f32,
+    pub entries: Vec<GpuLowRankEntry>,
+}
+
+/// 綁定至特定 `RlnmGpuModel` 工作空間之完整 GPU 低秩因子包（對應 `RlnmNeuralFactorPack`）。
+pub struct GpuAdapterPack {
+    pub d_model: usize,
+    pub n_layers: usize,
+    pub d_ff: usize,
+    pub factors: Vec<GpuLowRankAdapter>,
+}
+
+impl GpuAdapterPack {
+    pub fn from_rlnm_pack(gpu_model: &RlnmGpuModel, pack: &RlnmNeuralFactorPack) -> Result<Self, String> {
+        if pack.d_model != gpu_model.cpu_ref.cfg.d_model || pack.n_layers != gpu_model.cpu_ref.cfg.n_layers {
+            return Err(format!(
+                "GLMF 因子包維度 (d={}, L={}) 與主幹模型 (d={}, L={}) 不符",
+                pack.d_model, pack.n_layers, gpu_model.cpu_ref.cfg.d_model, gpu_model.cpu_ref.cfg.n_layers
+            ));
+        }
+        let dev = &gpu_model.ctx.device;
+        let bg_u_res = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+            buffer: &gpu_model.ws.uniform_buf,
+            offset: 0,
+            size: wgpu::BufferSize::new(32),
+        });
+        let mut factors = Vec::with_capacity(pack.factors.len());
+        for adp in &pack.factors {
+            let mut entries = Vec::with_capacity(adp.entries.len());
+            for (ei, ent) in adp.entries.iter().enumerate() {
+                if ent.rank > MAX_GPU_RANK {
+                    return Err(format!(
+                        "低秩因子 {} entry#{} rank={} 超過 GPU 上限 {}",
+                        adp.id, ei, ent.rank, MAX_GPU_RANK
+                    ));
+                }
+                let vt_buf = make_init_buf(dev, &format!("lr_{}_{ei}_vt", adp.id), f32_as_bytes(&ent.vt));
+                let s_buf = make_init_buf(dev, &format!("lr_{}_{ei}_s", adp.id), f32_as_bytes(&ent.s));
+                let u_buf = make_init_buf(dev, &format!("lr_{}_{ei}_u", adp.id), f32_as_bytes(&ent.u));
+                let (x_buf, y_buf) = match ent.proj_kind {
+                    LowRankProjKind::Wq => (&gpu_model.ws.h, &gpu_model.ws.q),
+                    LowRankProjKind::Wv => (&gpu_model.ws.h, &gpu_model.ws.v),
+                    LowRankProjKind::Wo => (&gpu_model.ws.attn_out, &gpu_model.ws.x),
+                    LowRankProjKind::WDown => (&gpu_model.ws.gate, &gpu_model.ws.x),
+                };
+                let bg_vt = dev.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &gpu_model.ctx.bgl_lr_vt,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: bg_u_res.clone() },
+                        wgpu::BindGroupEntry { binding: 1, resource: vt_buf.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 2, resource: s_buf.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 3, resource: x_buf.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 4, resource: gpu_model.ws.lr_tmp.as_entire_binding() },
+                    ],
+                });
+                let bg_u = dev.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &gpu_model.ctx.bgl_lr_u,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: bg_u_res.clone() },
+                        wgpu::BindGroupEntry { binding: 1, resource: u_buf.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 2, resource: gpu_model.ws.lr_tmp.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 3, resource: y_buf.as_entire_binding() },
+                    ],
+                });
+                entries.push(GpuLowRankEntry {
+                    layer_idx: ent.layer_idx,
+                    proj_kind: ent.proj_kind,
+                    rows: ent.rows,
+                    cols: ent.cols,
+                    rank: ent.rank,
+                    vt_buf,
+                    s_buf,
+                    u_buf,
+                    bg_vt,
+                    bg_u,
+                });
+            }
+            factors.push(GpuLowRankAdapter {
+                id: adp.id.clone(),
+                kind: adp.kind.clone(),
+                default_alpha: adp.default_alpha,
+                entries,
+            });
+        }
+        Ok(Self {
+            d_model: pack.d_model,
+            n_layers: pack.n_layers,
+            d_ff: pack.d_ff,
+            factors,
+        })
+    }
+
+    pub fn factor_ids(&self) -> Vec<&str> {
+        self.factors.iter().map(|f| f.id.as_str()).collect()
+    }
+}
+
+fn compute_gpu_adapter_sig(adapters: &[(&GpuLowRankAdapter, f32)]) -> u64 {
+    if adapters.is_empty() {
+        return 0;
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut any_nonzero = false;
+    for &(adp, alpha) in adapters {
+        if alpha == 0.0 {
+            continue;
+        }
+        any_nonzero = true;
+        for &b in adp.id.as_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        for &b in &alpha.to_le_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    if any_nonzero {
+        h.max(1)
+    } else {
+        0
+    }
+}
+
 fn u32_as_bytes(s: &[u32]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(s.as_ptr() as *const u8, s.len() * 4) }
 }
@@ -898,6 +1301,7 @@ fn f32_as_bytes(s: &[f32]) -> &[u8] {
 pub struct RlnmGpuModel {
     ctx: Arc<GpuContext>,
     cpu_ref: Arc<RlnmModel>,
+    quant_kind: GlmhQuantKind,
     #[allow(dead_code)]
     tok_emb_row: GpuQuantMat,
     #[allow(dead_code)]
@@ -917,13 +1321,14 @@ pub struct RlnmGpuModel {
 }
 
 impl RlnmGpuModel {
-    /// 將已驗證通過之 `RlnmModel` INT8 權重上傳至 GPU VRAM（單次初始化，推論零權重拷貝）。
+    /// 將已驗證通過之 `RlnmModel`（支援 `Q8PerRow` 與 `Q4KBlock32`）權重上傳至 GPU VRAM（單次初始化，推論零權重拷貝）。
     pub fn from_rlnm(ctx: Arc<GpuContext>, model: Arc<RlnmModel>) -> Result<Self, String> {
         let d = model.cfg.d_model;
         let f = model.cfg.d_ff;
         let h_dim = model.cfg.head_dim;
         let v = model.cfg.vocab_size;
-        if d % 4 != 0 || f % 4 != 0 {
+        let quant_kind = model.quant_kind();
+        if quant_kind == GlmhQuantKind::Q8PerRow && (d % 4 != 0 || f % 4 != 0) {
             return Err(format!(
                 "GPU INT8 打包要求 d_model({}) 與 d_ff({}) 皆須為 4 的倍數",
                 d, f
@@ -937,12 +1342,18 @@ impl RlnmGpuModel {
         let dev = &ctx.device;
 
         let tok_slice = model.tok_emb_slice();
-        let (emb_rq, emb_rs) = pack_i8_row_major(raw, tok_slice);
+        let (emb_rq, emb_rs) = match quant_kind {
+            GlmhQuantKind::Q8PerRow => pack_i8_row_major(raw, tok_slice),
+            GlmhQuantKind::Q4KBlock32 => pack_q4k_row_major(&model, tok_slice),
+        };
         let tok_emb_row = GpuQuantMat {
             q_buf: make_init_buf(dev, "tok_emb_row_q", &emb_rq),
             s_buf: make_init_buf(dev, "tok_emb_row_s", &emb_rs),
         };
-        let tok_emb_col = upload_col_mat(dev, raw, tok_slice, "tok_emb_col");
+        let tok_emb_col = match quant_kind {
+            GlmhQuantKind::Q8PerRow => upload_col_mat(dev, raw, tok_slice, "tok_emb_col"),
+            GlmhQuantKind::Q4KBlock32 => upload_col_mat_q4k(dev, &model, tok_slice, "tok_emb_col"),
+        };
 
         // 合併所有 layer norms 與 norm_final 至單一 norms_buf，以 offset 定址節省 BindGroup 切換
         let layer_offs = model.layer_offsets();
@@ -966,16 +1377,20 @@ impl RlnmGpuModel {
         let rope_cos_buf = make_init_buf(dev, "rope_cos", f32_as_bytes(rope_cos));
         let rope_sin_buf = make_init_buf(dev, "rope_sin", f32_as_bytes(rope_sin));
 
+        let up_mat = |mat: QuantMatrixSlice, lbl: &str| match quant_kind {
+            GlmhQuantKind::Q8PerRow => upload_col_mat(dev, raw, mat, lbl),
+            GlmhQuantKind::Q4KBlock32 => upload_col_mat_q4k(dev, &model, mat, lbl),
+        };
         let mut layers_mats = Vec::with_capacity(n_layers);
         for (li, lo) in layer_offs.iter().enumerate() {
             layers_mats.push((
-                upload_col_mat(dev, raw, lo.wq, &format!("l{li}_wq")),
-                upload_col_mat(dev, raw, lo.wk, &format!("l{li}_wk")),
-                upload_col_mat(dev, raw, lo.wv, &format!("l{li}_wv")),
-                upload_col_mat(dev, raw, lo.wo, &format!("l{li}_wo")),
-                upload_col_mat(dev, raw, lo.w_gate, &format!("l{li}_wg")),
-                upload_col_mat(dev, raw, lo.w_up, &format!("l{li}_wu")),
-                upload_col_mat(dev, raw, lo.w_down, &format!("l{li}_wd")),
+                up_mat(lo.wq, &format!("l{li}_wq")),
+                up_mat(lo.wk, &format!("l{li}_wk")),
+                up_mat(lo.wv, &format!("l{li}_wv")),
+                up_mat(lo.wo, &format!("l{li}_wo")),
+                up_mat(lo.w_gate, &format!("l{li}_wg")),
+                up_mat(lo.w_up, &format!("l{li}_wu")),
+                up_mat(lo.w_down, &format!("l{li}_wd")),
             ));
         }
 
@@ -984,7 +1399,7 @@ impl RlnmGpuModel {
         let max_nodes_u64 = MAX_GPU_NODES as u64;
         let kv_stride_bytes = (model.cfg.max_seq_len * d * 4) as u64;
 
-        let (uniforms_ring, uniform_buf) = UniformRing::new(dev, 512);
+        let (uniforms_ring, uniform_buf) = UniformRing::new(dev, 1024);
         let ws = GpuWorkspace {
             uniform_buf,
             tok_ids: make_storage_buf(dev, "ws_tok_ids", max_nodes_u64 * 4, ro_d),
@@ -1015,8 +1430,10 @@ impl RlnmGpuModel {
             pref_k_cache: make_storage_buf(dev, "ws_pref_k", (n_layers as u64) * kv_stride_bytes, rw_s),
             pref_v_cache: make_storage_buf(dev, "ws_pref_v", (n_layers as u64) * kv_stride_bytes, rw_s),
             pref_logits: make_storage_buf(dev, "ws_pref_logits", (v as u64) * 4, rw_s),
+            lr_tmp: make_storage_buf(dev, "ws_lr_tmp", max_nodes_u64 * (MAX_GPU_RANK as u64) * 4, rw_s),
             cached_prefix_toks: Vec::new(),
             cached_prefix_valid: false,
+            cached_adapter_sig: 0,
             uniforms: uniforms_ring,
         };
 
@@ -1180,6 +1597,7 @@ impl RlnmGpuModel {
         Ok(Self {
             ctx,
             cpu_ref: model,
+            quant_kind,
             tok_emb_row,
             tok_emb_col,
             norms_buf,
@@ -1205,6 +1623,7 @@ impl RlnmGpuModel {
     pub fn clear_prefix_cache(&mut self) {
         self.ws.cached_prefix_toks.clear();
         self.ws.cached_prefix_valid = false;
+        self.ws.cached_adapter_sig = 0;
     }
 
     /// 以單次 CommandBuffer 提交整棵前綴共用 Trie 並只回傳候選邊對數機率（與 CPU `score_candidates_trie_fast_relative` 數值對齊）。
@@ -1213,7 +1632,7 @@ impl RlnmGpuModel {
         prefix: &str,
         candidates: &[&str],
     ) -> Result<Vec<f32>, String> {
-        self.score_candidates_trie_impl(prefix, candidates, true)
+        self.score_candidates_trie_impl_with_adapters(prefix, candidates, true, &[])
     }
 
     pub fn score_candidates_trie(
@@ -1221,14 +1640,25 @@ impl RlnmGpuModel {
         prefix: &str,
         candidates: &[&str],
     ) -> Result<Vec<f32>, String> {
-        self.score_candidates_trie_impl(prefix, candidates, false)
+        self.score_candidates_trie_impl_with_adapters(prefix, candidates, false, &[])
     }
 
-    fn score_candidates_trie_impl(
+    /// 掛載 `GLMF0001` / `RLNA0001` 低秩因子於 GPU 上執行前綴共用 Trie 快速重排。
+    pub fn score_candidates_trie_fast_relative_with_adapters(
+        &mut self,
+        prefix: &str,
+        candidates: &[&str],
+        adapters: &[(&GpuLowRankAdapter, f32)],
+    ) -> Result<Vec<f32>, String> {
+        self.score_candidates_trie_impl_with_adapters(prefix, candidates, true, adapters)
+    }
+
+    fn score_candidates_trie_impl_with_adapters(
         &mut self,
         prefix: &str,
         candidates: &[&str],
         fast_relative: bool,
+        adapters: &[(&GpuLowRankAdapter, f32)],
     ) -> Result<Vec<f32>, String> {
         let n = candidates.len();
         if n == 0 {
@@ -1332,7 +1762,10 @@ impl RlnmGpuModel {
         let attn_scale_bits = (1.0f32 / (head_dim as f32).sqrt()).to_bits();
         let kv_stride_bytes = (self.cpu_ref.cfg.max_seq_len * d * 4) as u64;
 
-        let prefix_hit = self.ws.cached_prefix_valid && self.ws.cached_prefix_toks == full_pref_toks;
+        let adapter_sig = compute_gpu_adapter_sig(adapters);
+        let prefix_hit = self.ws.cached_prefix_valid
+            && self.ws.cached_adapter_sig == adapter_sig
+            && self.ws.cached_prefix_toks == full_pref_toks;
         let m_fwd = if prefix_hit { m_cand } else { p_total + m_cand };
         let kv_rows = p_total + m_cand;
 
@@ -1479,20 +1912,34 @@ impl RlnmGpuModel {
         let k_row_off = if prefix_hit { p_total as u32 } else { 0u32 };
         let copy_pref_bytes = (p_total * d * 4) as u64;
 
+        let is_q4k = self.quant_kind == GlmhQuantKind::Q4KBlock32;
+        let d_n_blocks = ((d + Q4K_BLOCK_SIZE - 1) / Q4K_BLOCK_SIZE) as u32;
+        let f_n_blocks = ((f + Q4K_BLOCK_SIZE - 1) / Q4K_BLOCK_SIZE) as u32;
+        let pipe_embed = if is_q4k {
+            &self.ctx.pipe_embed_q4k
+        } else {
+            &self.ctx.pipe_embed
+        };
+        let pipe_matmul = if is_q4k {
+            &self.ctx.pipe_matmul_q4k
+        } else {
+            &self.ctx.pipe_matmul
+        };
+
         if m_fwd > 0 {
             let off_embed = uniforms.push(GpuUniformParams {
                 u0: m_fwd as u32,
                 u1: d as u32,
-                u2: (d / 4) as u32,
+                u2: if is_q4k { d_n_blocks } else { (d / 4) as u32 },
                 u3: vocab_size as u32,
-                u4: 0,
+                u4: d_n_blocks * 4,
                 u5: 0,
                 u6: 0,
                 u7: 0,
             })?;
             {
                 let mut cp = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-                cp.set_pipeline(&self.ctx.pipe_embed);
+                cp.set_pipeline(pipe_embed);
                 cp.set_bind_group(0, &self.bgs.bg_embed, &[off_embed]);
                 cp.dispatch_workgroups(((d + 63) / 64) as u32, m_fwd as u32, 1);
             }
@@ -1527,7 +1974,7 @@ impl RlnmGpuModel {
                     u3: d as u32,
                     u4: 0,
                     u5: 0,
-                    u6: 0,
+                    u6: d_n_blocks,
                     u7: 0,
                 })?;
                 let off_kv = uniforms.push(GpuUniformParams {
@@ -1537,7 +1984,7 @@ impl RlnmGpuModel {
                     u3: d as u32,
                     u4: k_row_off,
                     u5: 0,
-                    u6: 0,
+                    u6: d_n_blocks,
                     u7: 0,
                 })?;
                 let off_rope = uniforms.push(GpuUniformParams {
@@ -1567,7 +2014,7 @@ impl RlnmGpuModel {
                     u3: d as u32,
                     u4: 0,
                     u5: 1,
-                    u6: 0,
+                    u6: d_n_blocks,
                     u7: 0,
                 })?;
                 let off_fnorm = uniforms.push(GpuUniformParams {
@@ -1587,7 +2034,7 @@ impl RlnmGpuModel {
                     u3: f as u32,
                     u4: 0,
                     u5: 0,
-                    u6: 0,
+                    u6: d_n_blocks,
                     u7: 0,
                 })?;
                 let off_sg = uniforms.push(GpuUniformParams {
@@ -1607,9 +2054,58 @@ impl RlnmGpuModel {
                     u3: d as u32,
                     u4: 0,
                     u5: 1,
-                    u6: 0,
+                    u6: f_n_blocks,
                     u7: 0,
                 })?;
+
+                let mut lr_qkv: Vec<(&GpuLowRankEntry, u32, u32)> = Vec::new();
+                let mut lr_wo: Vec<(&GpuLowRankEntry, u32, u32)> = Vec::new();
+                let mut lr_wd: Vec<(&GpuLowRankEntry, u32, u32)> = Vec::new();
+                if !adapters.is_empty() {
+                    for &(adp, alpha) in adapters {
+                        if alpha == 0.0 {
+                            continue;
+                        }
+                        let alpha_bits = alpha.to_bits();
+                        for ent in &adp.entries {
+                            if ent.layer_idx != li {
+                                continue;
+                            }
+                            let out_off = if ent.proj_kind == LowRankProjKind::Wv {
+                                k_row_off
+                            } else {
+                                0u32
+                            };
+                            let off_lvt = uniforms.push(GpuUniformParams {
+                                u0: m_fwd as u32,
+                                u1: ent.cols as u32,
+                                u2: ent.rank as u32,
+                                u3: MAX_GPU_RANK as u32,
+                                u4: 0,
+                                u5: 0,
+                                u6: 0,
+                                u7: 0,
+                            })?;
+                            let off_lu = uniforms.push(GpuUniformParams {
+                                u0: ent.rows as u32,
+                                u1: ent.rank as u32,
+                                u2: m_fwd as u32,
+                                u3: d as u32,
+                                u4: out_off,
+                                u5: alpha_bits,
+                                u6: MAX_GPU_RANK as u32,
+                                u7: 0,
+                            })?;
+                            match ent.proj_kind {
+                                LowRankProjKind::Wq | LowRankProjKind::Wv => {
+                                    lr_qkv.push((ent, off_lvt, off_lu));
+                                }
+                                LowRankProjKind::Wo => lr_wo.push((ent, off_lvt, off_lu)),
+                                LowRankProjKind::WDown => lr_wd.push((ent, off_lvt, off_lu)),
+                            }
+                        }
+                    }
+                }
 
                 {
                     let mut cp = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
@@ -1617,13 +2113,22 @@ impl RlnmGpuModel {
                     cp.set_bind_group(0, &self.bgs.bg_norm_x_h, &[off_anorm]);
                     cp.dispatch_workgroups(m_fwd as u32, 1, 1);
 
-                    cp.set_pipeline(&self.ctx.pipe_matmul);
+                    cp.set_pipeline(pipe_matmul);
                     cp.set_bind_group(0, &layer.bg_wq, &[off_q]);
                     cp.dispatch_workgroups(mm_d_groups, mm_m_groups, 1);
                     cp.set_bind_group(0, &layer.bg_wk, &[off_kv]);
                     cp.dispatch_workgroups(mm_d_groups, mm_m_groups, 1);
                     cp.set_bind_group(0, &layer.bg_wv, &[off_kv]);
                     cp.dispatch_workgroups(mm_d_groups, mm_m_groups, 1);
+
+                    for &(ent, off_lvt, off_lu) in &lr_qkv {
+                        cp.set_pipeline(&self.ctx.pipe_lr_vt);
+                        cp.set_bind_group(0, &ent.bg_vt, &[off_lvt]);
+                        cp.dispatch_workgroups(((ent.rank + 63) / 64) as u32, m_fwd as u32, 1);
+                        cp.set_pipeline(&self.ctx.pipe_lr_u_add);
+                        cp.set_bind_group(0, &ent.bg_u, &[off_lu]);
+                        cp.dispatch_workgroups(((ent.rows + 63) / 64) as u32, m_fwd as u32, 1);
+                    }
 
                     cp.set_pipeline(&self.ctx.pipe_rope);
                     cp.set_bind_group(0, &self.bgs.bg_rope, &[off_rope]);
@@ -1633,15 +2138,24 @@ impl RlnmGpuModel {
                     cp.set_bind_group(0, &self.bgs.bg_attn, &[off_attn]);
                     cp.dispatch_workgroups(m_fwd as u32, n_heads as u32, 1);
 
-                    cp.set_pipeline(&self.ctx.pipe_matmul);
+                    cp.set_pipeline(pipe_matmul);
                     cp.set_bind_group(0, &layer.bg_wo, &[off_wo]);
                     cp.dispatch_workgroups(mm_d_groups, mm_m_groups, 1);
+
+                    for &(ent, off_lvt, off_lu) in &lr_wo {
+                        cp.set_pipeline(&self.ctx.pipe_lr_vt);
+                        cp.set_bind_group(0, &ent.bg_vt, &[off_lvt]);
+                        cp.dispatch_workgroups(((ent.rank + 63) / 64) as u32, m_fwd as u32, 1);
+                        cp.set_pipeline(&self.ctx.pipe_lr_u_add);
+                        cp.set_bind_group(0, &ent.bg_u, &[off_lu]);
+                        cp.dispatch_workgroups(((ent.rows + 63) / 64) as u32, m_fwd as u32, 1);
+                    }
 
                     cp.set_pipeline(&self.ctx.pipe_rmsnorm);
                     cp.set_bind_group(0, &self.bgs.bg_norm_x_h, &[off_fnorm]);
                     cp.dispatch_workgroups(m_fwd as u32, 1, 1);
 
-                    cp.set_pipeline(&self.ctx.pipe_matmul);
+                    cp.set_pipeline(pipe_matmul);
                     cp.set_bind_group(0, &layer.bg_wg, &[off_ffn_up]);
                     cp.dispatch_workgroups(mm_f_groups, mm_m_groups, 1);
                     cp.set_bind_group(0, &layer.bg_wu, &[off_ffn_up]);
@@ -1651,9 +2165,18 @@ impl RlnmGpuModel {
                     cp.set_bind_group(0, &self.bgs.bg_swiglu, &[off_sg]);
                     cp.dispatch_workgroups(((m_fwd * f + 255) / 256) as u32, 1, 1);
 
-                    cp.set_pipeline(&self.ctx.pipe_matmul);
+                    cp.set_pipeline(pipe_matmul);
                     cp.set_bind_group(0, &layer.bg_wd, &[off_wd]);
                     cp.dispatch_workgroups(mm_d_groups, mm_m_groups, 1);
+
+                    for &(ent, off_lvt, off_lu) in &lr_wd {
+                        cp.set_pipeline(&self.ctx.pipe_lr_vt);
+                        cp.set_bind_group(0, &ent.bg_vt, &[off_lvt]);
+                        cp.dispatch_workgroups(((ent.rank + 63) / 64) as u32, m_fwd as u32, 1);
+                        cp.set_pipeline(&self.ctx.pipe_lr_u_add);
+                        cp.set_bind_group(0, &ent.bg_u, &[off_lu]);
+                        cp.dispatch_workgroups(((ent.rows + 63) / 64) as u32, m_fwd as u32, 1);
+                    }
                 }
 
                 if !prefix_hit {
@@ -1692,7 +2215,7 @@ impl RlnmGpuModel {
                 u3: vocab_size as u32,
                 u4: 0,
                 u5: 0,
-                u6: 0,
+                u6: d_n_blocks,
                 u7: 0,
             })?;
             let off_lse = uniforms.push(GpuUniformParams {
@@ -1715,7 +2238,7 @@ impl RlnmGpuModel {
             cp.set_bind_group(0, &self.bgs.bg_norm_final, &[off_normf]);
             cp.dispatch_workgroups(m_logit as u32, 1, 1);
 
-            cp.set_pipeline(&self.ctx.pipe_matmul);
+            cp.set_pipeline(pipe_matmul);
             cp.set_bind_group(0, &self.bgs.bg_lm_head, &[off_lm]);
             cp.dispatch_workgroups(((vocab_size + 63) / 64) as u32, ((m_logit + 3) / 4) as u32, 1);
 
@@ -1796,6 +2319,7 @@ impl RlnmGpuModel {
         if !prefix_hit {
             self.ws.cached_prefix_toks = full_pref_toks;
             self.ws.cached_prefix_valid = true;
+            self.ws.cached_adapter_sig = adapter_sig;
         }
 
         // 依 Trie 累積邊分數
@@ -1994,5 +2518,169 @@ mod tests {
             "GPU vs CPU cross_prefix 誤差過大: {}",
             cross_diff
         );
+    }
+
+    #[test]
+    fn test_gpu_wgpu_q4k_matches_cpu_exact_parity() {
+        let model_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("ruhi_lexicon/data/rlnm_zh_tw.bin");
+        if !model_path.is_file() {
+            return;
+        }
+        let ctx = match GpuContext::try_init() {
+            Ok(c) => c,
+            Err(reason) => {
+                eprintln!("[skip gpu q4k test] {}", reason);
+                return;
+            }
+        };
+        let raw = std::fs::read(&model_path).expect("read rlnm_zh_tw.bin");
+        let q4k_bytes = super::super::glmh::convert_rlnm_bytes_to_glmh_q4k(&raw).expect("convert to Q4_K");
+        let tmp_dir = std::env::temp_dir().join("ruhi_gpu_q4k_parity_test");
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let q4k_path = tmp_dir.join("model_q4k.glmh");
+        std::fs::write(&q4k_path, &q4k_bytes).expect("write q4k.glmh");
+
+        let cpu = Arc::new(RlnmModel::open(&q4k_path).expect("open Q4_K model on CPU"));
+        assert_eq!(cpu.quant_kind(), GlmhQuantKind::Q4KBlock32);
+        let mut gpu = RlnmGpuModel::from_rlnm(ctx, cpu.clone()).expect("upload Q4_K to GPU");
+        let mut cpu_cache = cpu.alloc_kv_cache();
+
+        let cands = [
+            "其實我看不太懂",
+            "期時我看不太懂",
+            "旗時我看不太懂",
+            "已取消南下旅程",
+            "以取消南下旅程",
+        ];
+        let cpu_sc = cpu.score_candidates_trie_fast_relative("今天", &cands, &mut cpu_cache, None);
+        let gpu_sc = gpu
+            .score_candidates_trie_fast_relative("今天", &cands)
+            .expect("GPU Q4_K trie scoring");
+        let max_diff = cpu_sc
+            .iter()
+            .zip(gpu_sc.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_diff < 1e-3,
+            "GPU Q4_K vs CPU 誤差過大: max_diff={}, cpu={:?}, gpu={:?}",
+            max_diff,
+            cpu_sc,
+            gpu_sc
+        );
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_gpu_wgpu_low_rank_adapters_matches_cpu_exact_parity() {
+        let model_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("ruhi_lexicon/data/rlnm_zh_tw.bin");
+        if !model_path.is_file() {
+            return;
+        }
+        let ctx = match GpuContext::try_init() {
+            Ok(c) => c,
+            Err(reason) => {
+                eprintln!("[skip gpu adapter test] {}", reason);
+                return;
+            }
+        };
+        let cpu = Arc::new(RlnmModel::open(&model_path).expect("open rlnm_zh_tw.bin"));
+        let mut gpu = RlnmGpuModel::from_rlnm(ctx, cpu.clone()).expect("upload to GPU");
+        let mut cpu_cache = cpu.alloc_kv_cache();
+
+        let d = cpu.cfg.d_model;
+        let f = cpu.cfg.d_ff;
+        let rank = 4usize;
+        let mk_entry = |layer_idx: usize, proj_kind: LowRankProjKind, rows: usize, cols: usize| {
+            super::super::rlnm::LowRankProjEntry {
+                layer_idx,
+                proj_kind,
+                rows,
+                cols,
+                rank,
+                u: (0..rows * rank)
+                    .map(|i| ((i as f32) * 0.13 + (layer_idx as f32)).sin() * 0.05)
+                    .collect(),
+                s: vec![1.0, 0.75, 0.5, 0.25],
+                vt: (0..rank * cols)
+                    .map(|i| ((i as f32) * 0.07 - 0.3).cos() * 0.05)
+                    .collect(),
+            }
+        };
+        let glmf = super::super::glmh::GlmfFactorPack {
+            d_model: d,
+            n_layers: cpu.cfg.n_layers,
+            d_ff: f,
+            factors: vec![super::super::glmh::GlmfFactorEntry {
+                id: "domain::tech_doc".to_string(),
+                layer_kind: super::super::glmh::GlmfLayerKind::Domain,
+                default_alpha: 0.8,
+                entries: vec![
+                    mk_entry(2, LowRankProjKind::Wq, d, d),
+                    mk_entry(2, LowRankProjKind::Wv, d, d),
+                    mk_entry(2, LowRankProjKind::Wo, d, d),
+                    mk_entry(3, LowRankProjKind::WDown, d, f),
+                ],
+            }],
+        };
+        let tmp_dir = std::env::temp_dir().join("ruhi_gpu_glmf_parity_test");
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let glmf_path = tmp_dir.join("test_factors.glmf");
+        glmf.save(&glmf_path).expect("save GLMF0001");
+
+        let cpu_pack = RlnmNeuralFactorPack::open_any(&glmf_path).expect("open_any GLMF0001");
+        let gpu_pack = GpuAdapterPack::from_rlnm_pack(&gpu, &cpu_pack).expect("upload GPU adapter pack");
+
+        let prefix = "這套系統的";
+        let cands = ["架構非常穩定", "架購非常穩定", "嘉構非常穩定"];
+
+        let base_gpu = gpu
+            .score_candidates_trie_fast_relative(prefix, &cands)
+            .expect("base GPU");
+        let zero_gpu = gpu
+            .score_candidates_trie_fast_relative_with_adapters(
+                prefix,
+                &cands,
+                &[(&gpu_pack.factors[0], 0.0)],
+            )
+            .expect("zero alpha GPU");
+        let zero_drift = base_gpu
+            .iter()
+            .zip(zero_gpu.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(zero_drift < 1e-5, "alpha=0 應無任何分數漂移: {}", zero_drift);
+
+        let cpu_adp = cpu.score_candidates_trie_fast_relative_with_adapters(
+            prefix,
+            &cands,
+            &mut cpu_cache,
+            None,
+            &[(&cpu_pack.factors[0], 0.8)],
+        );
+        let gpu_adp = gpu
+            .score_candidates_trie_fast_relative_with_adapters(
+                prefix,
+                &cands,
+                &[(&gpu_pack.factors[0], 0.8)],
+            )
+            .expect("adapted GPU");
+        let max_diff = cpu_adp
+            .iter()
+            .zip(gpu_adp.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_diff < 1e-3,
+            "GPU GLMF 低秩因子與 CPU 誤差過大: max_diff={}, cpu={:?}, gpu={:?}",
+            max_diff,
+            cpu_adp,
+            gpu_adp
+        );
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

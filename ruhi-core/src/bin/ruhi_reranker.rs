@@ -7,14 +7,16 @@
 // - `--once`：僅服務 1 筆請求後安全退出（供自動化 Named Pipe 端到端測試驗證）。
 
 use ruhi::router::neural_reranker::{
-    decode_request, encode_response, resolve_sibling_r2l_model_path,
-    score_candidates_bidirectional_fast, score_candidates_bidirectional_with_fn,
+    decode_request, encode_response, resolve_sibling_r2l_factors_path, resolve_sibling_r2l_model_path,
+    route_factor_weights, score_candidates_bidirectional_fast, score_candidates_bidirectional_with_fn,
     select_candidates_with_trie_budget, NeuralRerankerConfig, DEFAULT_PIPE_NAME,
     MAX_IPC_FRAME_BYTES,
 };
-use ruhi::router::rlnm::{RlnmKvCache, RlnmModel, RlnmThreadPool};
+use ruhi::router::rlnm::{
+    RlnmKvCache, RlnmLowRankAdapter, RlnmModel, RlnmNeuralFactorPack, RlnmThreadPool,
+};
 #[cfg(feature = "gpu-wgpu")]
-use ruhi::router::rlnm_gpu::{GpuContext, RlnmGpuModel};
+use ruhi::router::rlnm_gpu::{GpuAdapterPack, GpuContext, GpuLowRankAdapter, RlnmGpuModel};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -42,10 +44,16 @@ struct ActiveBackend {
     cpu_pool: RlnmThreadPool,
     cpu_l2r_cache: RlnmKvCache,
     cpu_r2l_cache: Option<RlnmKvCache>,
+    cpu_l2r_factors: Option<Arc<RlnmNeuralFactorPack>>,
+    cpu_r2l_factors: Option<Arc<RlnmNeuralFactorPack>>,
     #[cfg(feature = "gpu-wgpu")]
     gpu_l2r: Option<RlnmGpuModel>,
     #[cfg(feature = "gpu-wgpu")]
     gpu_r2l: Option<RlnmGpuModel>,
+    #[cfg(feature = "gpu-wgpu")]
+    gpu_l2r_factors: Option<GpuAdapterPack>,
+    #[cfg(feature = "gpu-wgpu")]
+    gpu_r2l_factors: Option<GpuAdapterPack>,
     #[cfg(feature = "gpu-wgpu")]
     gpu_label: Option<String>,
 }
@@ -55,6 +63,8 @@ impl ActiveBackend {
         cpu_l2r: Arc<RlnmModel>,
         cpu_r2l: Option<Arc<RlnmModel>>,
         cpu_pool: RlnmThreadPool,
+        cpu_l2r_factors: Option<Arc<RlnmNeuralFactorPack>>,
+        cpu_r2l_factors: Option<Arc<RlnmNeuralFactorPack>>,
         pref: BackendPref,
     ) -> Self {
         let cpu_l2r_cache = cpu_l2r.alloc_kv_cache();
@@ -164,16 +174,53 @@ impl ActiveBackend {
             println!("[ruhi_reranker] 推論後端: CPU SIMD (workers={})", cpu_pool.num_workers());
         }
 
+        #[cfg(feature = "gpu-wgpu")]
+        let (gpu_l2r_factors, gpu_r2l_factors) = {
+            let gl_f = match (&gpu_l2r, &cpu_l2r_factors) {
+                (Some(gl), Some(pack)) => match GpuAdapterPack::from_rlnm_pack(gl, pack) {
+                    Ok(gp) => {
+                        println!("[ruhi_reranker] 已上傳 GPU L2R 因子包 ({} 因子)", gp.factors.len());
+                        Some(gp)
+                    }
+                    Err(e) => {
+                        eprintln!("[ruhi_reranker] GPU L2R 因子上傳失敗（{}），此部分略過", e);
+                        None
+                    }
+                },
+                _ => None,
+            };
+            let gr_f = match (&gpu_r2l, &cpu_r2l_factors) {
+                (Some(gr), Some(pack)) => match GpuAdapterPack::from_rlnm_pack(gr, pack) {
+                    Ok(gp) => {
+                        println!("[ruhi_reranker] 已上傳 GPU R2L 因子包 ({} 因子)", gp.factors.len());
+                        Some(gp)
+                    }
+                    Err(e) => {
+                        eprintln!("[ruhi_reranker] GPU R2L 因子上傳失敗（{}），此部分略過", e);
+                        None
+                    }
+                },
+                _ => None,
+            };
+            (gl_f, gr_f)
+        };
+
         Self {
             cpu_l2r,
             cpu_r2l,
             cpu_pool,
             cpu_l2r_cache,
             cpu_r2l_cache,
+            cpu_l2r_factors,
+            cpu_r2l_factors,
             #[cfg(feature = "gpu-wgpu")]
             gpu_l2r,
             #[cfg(feature = "gpu-wgpu")]
             gpu_r2l,
+            #[cfg(feature = "gpu-wgpu")]
+            gpu_l2r_factors,
+            #[cfg(feature = "gpu-wgpu")]
+            gpu_r2l_factors,
             #[cfg(feature = "gpu-wgpu")]
             gpu_label,
         }
@@ -219,28 +266,138 @@ impl ActiveBackend {
     }
 
     fn score_bidirectional_cpu(&mut self, prefix: &str, cands: &[&str]) -> Vec<f32> {
-        score_candidates_bidirectional_fast(
-            &self.cpu_l2r,
-            self.cpu_r2l.as_deref(),
+        let routed = self
+            .cpu_l2r_factors
+            .as_ref()
+            .map(|p| route_factor_weights(prefix, cands, p))
+            .unwrap_or_default();
+        if routed.is_empty() {
+            return score_candidates_bidirectional_fast(
+                &self.cpu_l2r,
+                self.cpu_r2l.as_deref(),
+                prefix,
+                cands,
+                &mut self.cpu_l2r_cache,
+                self.cpu_r2l_cache.as_mut(),
+                Some(&self.cpu_pool),
+            );
+        }
+        let l2r_pack = self.cpu_l2r_factors.as_ref().unwrap();
+        let active_l2r: Vec<(&RlnmLowRankAdapter, f32)> = routed
+            .iter()
+            .map(|&(idx, alpha)| (&l2r_pack.factors[idx], alpha))
+            .collect();
+        let active_r2l: Vec<(&RlnmLowRankAdapter, f32)> = self
+            .cpu_r2l_factors
+            .as_ref()
+            .map(|rpack| {
+                active_l2r
+                    .iter()
+                    .filter_map(|&(adp, alpha)| rpack.get_factor(&adp.id).map(|ra| (ra, alpha)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let cpu_l2r = &self.cpu_l2r;
+        let cpu_r2l = self.cpu_r2l.as_deref();
+        let cpu_pool = &self.cpu_pool;
+        let cpu_l2r_cache = &mut self.cpu_l2r_cache;
+        let cpu_r2l_cache = &mut self.cpu_r2l_cache;
+        score_candidates_bidirectional_with_fn(
+            cpu_r2l.is_some() && cpu_r2l_cache.is_some(),
             prefix,
             cands,
-            &mut self.cpu_l2r_cache,
-            self.cpu_r2l_cache.as_mut(),
-            Some(&self.cpu_pool),
+            |p, cs| {
+                Ok(cpu_l2r.score_candidates_trie_fast_relative_with_adapters(
+                    p,
+                    cs,
+                    cpu_l2r_cache,
+                    Some(cpu_pool),
+                    &active_l2r,
+                ))
+            },
+            |rev_cs| {
+                if let (Some(rm), Some(rc)) = (cpu_r2l, cpu_r2l_cache.as_mut()) {
+                    Ok(rm.score_candidates_trie_fast_relative_with_adapters(
+                        "",
+                        rev_cs,
+                        rc,
+                        Some(cpu_pool),
+                        &active_r2l,
+                    ))
+                } else {
+                    Ok(Vec::new())
+                }
+            },
         )
+        .unwrap_or_else(|_| {
+            score_candidates_bidirectional_fast(
+                cpu_l2r,
+                cpu_r2l,
+                prefix,
+                cands,
+                cpu_l2r_cache,
+                cpu_r2l_cache.as_mut(),
+                Some(cpu_pool),
+            )
+        })
     }
 
     fn score_bidirectional(&mut self, prefix: &str, cands: &[&str]) -> Vec<f32> {
         #[cfg(feature = "gpu-wgpu")]
         if let Some(ref mut gl) = self.gpu_l2r {
+            let routed = self
+                .cpu_l2r_factors
+                .as_ref()
+                .map(|p| route_factor_weights(prefix, cands, p))
+                .unwrap_or_default();
+            let active_gpu_l2r: Vec<(&GpuLowRankAdapter, f32)> =
+                if let (Some(gpack), Some(cpack)) = (&self.gpu_l2r_factors, &self.cpu_l2r_factors) {
+                    routed
+                        .iter()
+                        .filter_map(|&(idx, alpha)| {
+                            let id = &cpack.factors[idx].id;
+                            gpack.factors.iter().find(|f| f.id == *id).map(|gf| (gf, alpha))
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+            let active_gpu_r2l: Vec<(&GpuLowRankAdapter, f32)> =
+                if let (Some(grpack), false) = (&self.gpu_r2l_factors, active_gpu_l2r.is_empty()) {
+                    active_gpu_l2r
+                        .iter()
+                        .filter_map(|&(gf, alpha)| {
+                            grpack.factors.iter().find(|rf| rf.id == gf.id).map(|rf| (rf, alpha))
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+
             let gr_opt = &mut self.gpu_r2l;
             let res = score_candidates_bidirectional_with_fn(
                 gr_opt.is_some(),
                 prefix,
                 cands,
-                |p, cs| gl.score_candidates_trie_fast_relative(p, cs),
+                |p, cs| {
+                    if active_gpu_l2r.is_empty() {
+                        gl.score_candidates_trie_fast_relative(p, cs)
+                    } else {
+                        gl.score_candidates_trie_fast_relative_with_adapters(p, cs, &active_gpu_l2r)
+                    }
+                },
                 |rev_cs| match gr_opt.as_mut() {
-                    Some(grm) => grm.score_candidates_trie_fast_relative("", rev_cs),
+                    Some(grm) => {
+                        if active_gpu_r2l.is_empty() {
+                            grm.score_candidates_trie_fast_relative("", rev_cs)
+                        } else {
+                            grm.score_candidates_trie_fast_relative_with_adapters(
+                                "",
+                                rev_cs,
+                                &active_gpu_r2l,
+                            )
+                        }
+                    }
                     None => Ok(Vec::new()),
                 },
             );
@@ -253,6 +410,8 @@ impl ActiveBackend {
                     );
                     self.gpu_l2r = None;
                     self.gpu_r2l = None;
+                    self.gpu_l2r_factors = None;
+                    self.gpu_r2l_factors = None;
                     self.gpu_label = None;
                 }
             }
@@ -1103,6 +1262,8 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut model_path: Option<PathBuf> = None;
     let mut model_r2l_path: Option<PathBuf> = None;
+    let mut factors_path: Option<PathBuf> = None;
+    let mut factors_r2l_path: Option<PathBuf> = None;
     let mut no_r2l = false;
     let mut pipe_name = DEFAULT_PIPE_NAME.to_string();
     let mut threads: Option<usize> = None;
@@ -1122,6 +1283,14 @@ fn main() {
             }
             "--model-r2l" if i + 1 < args.len() => {
                 model_r2l_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--factors" if i + 1 < args.len() => {
+                factors_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--factors-r2l" if i + 1 < args.len() => {
+                factors_r2l_path = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
             "--no-r2l" => {
@@ -1210,7 +1379,40 @@ fn main() {
         .unwrap_or(4);
     let total_workers = threads.unwrap_or(default_threads).max(1);
     let pool = RlnmThreadPool::new(total_workers);
-    let mut backend = ActiveBackend::new(model, r2l_model, pool, backend_pref);
+
+    let l2r_factors = factors_path.as_ref().map(|fp| {
+        let pack = Arc::new(RlnmNeuralFactorPack::open_any(fp).unwrap_or_else(|e| {
+            eprintln!("[錯誤] 無法載入層構式因子包 {}: {}", fp.display(), e);
+            std::process::exit(1);
+        }));
+        println!(
+            "[ruhi_reranker] 載入 L2R 層構式因子 {}: {:?}",
+            fp.display(),
+            pack.factor_ids()
+        );
+        pack
+    });
+    let r2l_factors = if no_r2l || r2l_model.is_none() {
+        None
+    } else {
+        factors_r2l_path
+            .clone()
+            .or_else(|| factors_path.as_deref().and_then(resolve_sibling_r2l_factors_path))
+            .map(|rfp| {
+                let pack = Arc::new(RlnmNeuralFactorPack::open_any(&rfp).unwrap_or_else(|e| {
+                    eprintln!("[錯誤] 無法載入 R2L 層構式因子包 {}: {}", rfp.display(), e);
+                    std::process::exit(1);
+                }));
+                println!(
+                    "[ruhi_reranker] 載入 R2L 層構式因子 {}: {:?}",
+                    rfp.display(),
+                    pack.factor_ids()
+                );
+                pack
+            })
+    };
+
+    let mut backend = ActiveBackend::new(model, r2l_model, pool, l2r_factors, r2l_factors, backend_pref);
 
     if do_bench {
         run_benchmark(&mut backend, max_trie_nodes_override, verify_gpu);

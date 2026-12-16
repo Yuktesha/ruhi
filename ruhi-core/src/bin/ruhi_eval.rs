@@ -5685,6 +5685,8 @@ fn main() {
     let mut max_train_sents: usize = 300_000;
     let mut neural_rerank_path: Option<PathBuf> = None;
     let mut neural_rerank_r2l_path: Option<PathBuf> = None;
+    let mut neural_factors_path: Option<PathBuf> = None;
+    let mut neural_factors_r2l_path: Option<PathBuf> = None;
     let mut no_r2l = false;
     let mut neural_lambda: f64 = 4.5;
     let mut neural_margin: Option<f64> = None;
@@ -5795,6 +5797,14 @@ fn main() {
             }
             "--neural-rerank-r2l" if i + 1 < args.len() => {
                 neural_rerank_r2l_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--neural-factors" if i + 1 < args.len() => {
+                neural_factors_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--neural-factors-r2l" if i + 1 < args.len() => {
+                neural_factors_r2l_path = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
             "--no-r2l" => {
@@ -6068,6 +6078,35 @@ fn main() {
             neural_margin,
             neural_max_trie_nodes,
         );
+        if let Some(ref f_path) = neural_factors_path {
+            let l2r_fac = ruhi::router::rlnm::RlnmNeuralFactorPack::open_any(f_path)
+                .unwrap_or_else(|e| {
+                    eprintln!("無法載入 GLMF/RLNA 因子包 `{}`: {}", f_path.display(), e);
+                    std::process::exit(1);
+                });
+            let r2l_fac_opt = if no_r2l {
+                None
+            } else {
+                neural_factors_r2l_path
+                    .clone()
+                    .or_else(|| ruhi::router::neural_reranker::resolve_sibling_r2l_factors_path(f_path))
+                    .map(|rfp| {
+                        std::sync::Arc::new(
+                            ruhi::router::rlnm::RlnmNeuralFactorPack::open_any(&rfp)
+                                .unwrap_or_else(|e| {
+                                    eprintln!("無法載入 R2L 因子包 `{}`: {}", rfp.display(), e);
+                                    std::process::exit(1);
+                                }),
+                        )
+                    })
+            };
+            ruhi::router::neural_reranker::set_in_process_factors(
+                Some(std::sync::Arc::new(l2r_fac)),
+                r2l_fac_opt,
+            );
+        } else {
+            ruhi::router::neural_reranker::set_in_process_factors(None, None);
+        }
     }
 
     if let Some(ref glm_p) = gold_lm_path {
