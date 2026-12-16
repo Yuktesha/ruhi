@@ -14,6 +14,9 @@ pub mod cache_lm;
 pub mod topic_cache;
 pub mod discourse_reranker;
 pub mod rlnm;
+#[cfg(feature = "gpu-wgpu")]
+pub mod rlnm_gpu;
+pub mod glmh;
 pub mod neural_reranker;
 pub mod variant_prefs;
 pub mod generated_gold_continual_lm;

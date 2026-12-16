@@ -8,12 +8,258 @@
 
 use ruhi::router::neural_reranker::{
     decode_request, encode_response, resolve_sibling_r2l_model_path,
-    score_candidates_bidirectional_fast, select_candidates_with_trie_budget, NeuralRerankerConfig,
-    DEFAULT_PIPE_NAME, MAX_IPC_FRAME_BYTES,
+    score_candidates_bidirectional_fast, score_candidates_bidirectional_with_fn,
+    select_candidates_with_trie_budget, NeuralRerankerConfig, DEFAULT_PIPE_NAME,
+    MAX_IPC_FRAME_BYTES,
 };
-use ruhi::router::rlnm::{RlnmModel, RlnmThreadPool};
+use ruhi::router::rlnm::{RlnmKvCache, RlnmModel, RlnmThreadPool};
+#[cfg(feature = "gpu-wgpu")]
+use ruhi::router::rlnm_gpu::{GpuContext, RlnmGpuModel};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BackendPref {
+    Auto,
+    Cpu,
+    Gpu,
+}
+
+impl BackendPref {
+    fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "cpu" => Self::Cpu,
+            "gpu" | "wgpu" | "vulkan" => Self::Gpu,
+            _ => Self::Auto,
+        }
+    }
+}
+
+struct ActiveBackend {
+    cpu_l2r: Arc<RlnmModel>,
+    cpu_r2l: Option<Arc<RlnmModel>>,
+    cpu_pool: RlnmThreadPool,
+    cpu_l2r_cache: RlnmKvCache,
+    cpu_r2l_cache: Option<RlnmKvCache>,
+    #[cfg(feature = "gpu-wgpu")]
+    gpu_l2r: Option<RlnmGpuModel>,
+    #[cfg(feature = "gpu-wgpu")]
+    gpu_r2l: Option<RlnmGpuModel>,
+    #[cfg(feature = "gpu-wgpu")]
+    gpu_label: Option<String>,
+}
+
+impl ActiveBackend {
+    fn new(
+        cpu_l2r: Arc<RlnmModel>,
+        cpu_r2l: Option<Arc<RlnmModel>>,
+        cpu_pool: RlnmThreadPool,
+        pref: BackendPref,
+    ) -> Self {
+        let cpu_l2r_cache = cpu_l2r.alloc_kv_cache();
+        let cpu_r2l_cache = cpu_r2l.as_ref().map(|m| m.alloc_kv_cache());
+
+        #[cfg(feature = "gpu-wgpu")]
+        let (gpu_l2r, gpu_r2l, gpu_label) = if pref != BackendPref::Cpu {
+            match GpuContext::try_init() {
+                Ok(ctx) => {
+                    let label = format!("GPU ({} / {})", ctx.adapter_name, ctx.backend_name);
+                    let t_up = Instant::now();
+                    match RlnmGpuModel::from_rlnm(Arc::clone(&ctx), Arc::clone(&cpu_l2r)) {
+                        Ok(mut gl) => {
+                            let gr_res = cpu_r2l
+                                .as_ref()
+                                .map(|r| RlnmGpuModel::from_rlnm(Arc::clone(&ctx), Arc::clone(r)))
+                                .transpose();
+                            match gr_res {
+                                Ok(mut gr) => {
+                                    // 啟動雙端數值一致性自檢
+                                    let mut tmp_c1 = cpu_l2r.alloc_kv_cache();
+                                    let mut tmp_c2 = cpu_r2l.as_ref().map(|m| m.alloc_kv_cache());
+                                    let ref_sc = score_candidates_bidirectional_fast(
+                                        &cpu_l2r,
+                                        cpu_r2l.as_deref(),
+                                        "今天",
+                                        &["已取消南下旅程", "以取消南下旅程"],
+                                        &mut tmp_c1,
+                                        tmp_c2.as_mut(),
+                                        Some(&cpu_pool),
+                                    );
+                                    let gpu_sc = score_candidates_bidirectional_with_fn(
+                                        gr.is_some(),
+                                        "今天",
+                                        &["已取消南下旅程", "以取消南下旅程"],
+                                        |p, cs| gl.score_candidates_trie_fast_relative(p, cs),
+                                        |rev_cs| match gr.as_mut() {
+                                            Some(grm) => grm.score_candidates_trie_fast_relative("", rev_cs),
+                                            None => Ok(Vec::new()),
+                                        },
+                                    );
+                                    match gpu_sc {
+                                        Ok(gs) => {
+                                            let max_d = ref_sc
+                                                .iter()
+                                                .zip(gs.iter())
+                                                .map(|(a, b)| (a - b).abs())
+                                                .fold(0.0f32, f32::max);
+                                            if max_d < 5e-2 {
+                                                println!(
+                                                    "[ruhi_reranker] 推論後端: {} (上傳 VRAM 耗時 {:.2} ms，自檢 max_diff={:.2e})",
+                                                    label,
+                                                    t_up.elapsed().as_secs_f64() * 1000.0,
+                                                    max_d
+                                                );
+                                                gl.clear_prefix_cache();
+                                                if let Some(ref mut grm) = gr {
+                                                    grm.clear_prefix_cache();
+                                                }
+                                                (Some(gl), gr, Some(label))
+                                            } else {
+                                                eprintln!(
+                                                    "[ruhi_reranker] GPU 啟動數值自檢偏差過大 (max_diff={:.3})，改用 CPU SIMD",
+                                                    max_d
+                                                );
+                                                (None, None, None)
+                                            }
+                                        }
+                                        Err(e) => {
+                                            eprintln!(
+                                                "[ruhi_reranker] GPU 啟動自檢失敗（{}），改用 CPU SIMD",
+                                                e
+                                            );
+                                            (None, None, None)
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    eprintln!("[ruhi_reranker] GPU 載入 R2L 失敗（{}），改用 CPU SIMD", e);
+                                    (None, None, None)
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("[ruhi_reranker] GPU 載入 L2R 失敗（{}），改用 CPU SIMD", e);
+                            (None, None, None)
+                        }
+                    }
+                }
+                Err(reason) => {
+                    if pref == BackendPref::Gpu {
+                        eprintln!("[警告] 指定 --backend gpu 但初始化失敗（{}），自動回退 CPU SIMD", reason);
+                    } else {
+                        println!("[ruhi_reranker] 推論後端: CPU SIMD ({})", reason);
+                    }
+                    (None, None, None)
+                }
+            }
+        } else {
+            println!("[ruhi_reranker] 推論後端: CPU SIMD (--backend cpu)");
+            (None, None, None)
+        };
+
+        #[cfg(not(feature = "gpu-wgpu"))]
+        {
+            let _ = pref;
+            println!("[ruhi_reranker] 推論後端: CPU SIMD (workers={})", cpu_pool.num_workers());
+        }
+
+        Self {
+            cpu_l2r,
+            cpu_r2l,
+            cpu_pool,
+            cpu_l2r_cache,
+            cpu_r2l_cache,
+            #[cfg(feature = "gpu-wgpu")]
+            gpu_l2r,
+            #[cfg(feature = "gpu-wgpu")]
+            gpu_r2l,
+            #[cfg(feature = "gpu-wgpu")]
+            gpu_label,
+        }
+    }
+
+    fn is_gpu_active(&self) -> bool {
+        #[cfg(feature = "gpu-wgpu")]
+        {
+            self.gpu_l2r.is_some()
+        }
+        #[cfg(not(feature = "gpu-wgpu"))]
+        {
+            false
+        }
+    }
+
+    fn backend_label(&self) -> String {
+        #[cfg(feature = "gpu-wgpu")]
+        if let Some(ref lbl) = self.gpu_label {
+            if self.gpu_l2r.is_some() {
+                return lbl.clone();
+            }
+        }
+        format!("CPU SIMD (workers={})", self.cpu_pool.num_workers())
+    }
+
+    fn has_r2l(&self) -> bool {
+        self.cpu_r2l.is_some()
+    }
+
+    fn clear_prefix_cache(&mut self) {
+        self.cpu_l2r_cache = self.cpu_l2r.alloc_kv_cache();
+        self.cpu_r2l_cache = self.cpu_r2l.as_ref().map(|m| m.alloc_kv_cache());
+        #[cfg(feature = "gpu-wgpu")]
+        {
+            if let Some(ref mut gl) = self.gpu_l2r {
+                gl.clear_prefix_cache();
+            }
+            if let Some(ref mut gr) = self.gpu_r2l {
+                gr.clear_prefix_cache();
+            }
+        }
+    }
+
+    fn score_bidirectional_cpu(&mut self, prefix: &str, cands: &[&str]) -> Vec<f32> {
+        score_candidates_bidirectional_fast(
+            &self.cpu_l2r,
+            self.cpu_r2l.as_deref(),
+            prefix,
+            cands,
+            &mut self.cpu_l2r_cache,
+            self.cpu_r2l_cache.as_mut(),
+            Some(&self.cpu_pool),
+        )
+    }
+
+    fn score_bidirectional(&mut self, prefix: &str, cands: &[&str]) -> Vec<f32> {
+        #[cfg(feature = "gpu-wgpu")]
+        if let Some(ref mut gl) = self.gpu_l2r {
+            let gr_opt = &mut self.gpu_r2l;
+            let res = score_candidates_bidirectional_with_fn(
+                gr_opt.is_some(),
+                prefix,
+                cands,
+                |p, cs| gl.score_candidates_trie_fast_relative(p, cs),
+                |rev_cs| match gr_opt.as_mut() {
+                    Some(grm) => grm.score_candidates_trie_fast_relative("", rev_cs),
+                    None => Ok(Vec::new()),
+                },
+            );
+            match res {
+                Ok(scores) => return scores,
+                Err(err) => {
+                    eprintln!(
+                        "[ruhi_reranker] GPU 推論發生異常（{}），自動無感切換回 CPU SIMD！",
+                        err
+                    );
+                    self.gpu_l2r = None;
+                    self.gpu_r2l = None;
+                    self.gpu_label = None;
+                }
+            }
+        }
+        self.score_bidirectional_cpu(prefix, cands)
+    }
+}
 
 fn resolve_default_model_path() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
@@ -70,13 +316,10 @@ fn resolve_default_model_path() -> Option<PathBuf> {
 }
 
 fn run_benchmark(
-    model: &RlnmModel,
-    r2l_model: Option<&RlnmModel>,
-    pool: &RlnmThreadPool,
+    backend: &mut ActiveBackend,
     max_trie_nodes_override: Option<usize>,
+    verify_gpu: bool,
 ) {
-    let mut cache = model.alloc_kv_cache();
-    let mut r2l_cache = r2l_model.map(|m| m.alloc_kv_cache());
     let bench_cases: Vec<(&str, Vec<&str>)> = vec![
         (
             "",
@@ -203,37 +446,54 @@ fn run_benchmark(
         ),
     ];
 
-    // 暖機 1 次確保 mmap 與快取頁完成載入
-    let _ = score_candidates_bidirectional_fast(
-        model,
-        r2l_model,
-        bench_cases[0].0,
-        &bench_cases[0].1,
-        &mut cache,
-        r2l_cache.as_mut(),
-        Some(pool),
-    );
+    // 暖機 1 次確保權重分頁／GPU Compute Pipeline 與快取頁完成載入
+    let _ = backend.score_bidirectional(bench_cases[0].0, &bench_cases[0].1);
+    backend.clear_prefix_cache();
     let max_trie_nodes = max_trie_nodes_override
         .unwrap_or_else(|| NeuralRerankerConfig::default().max_trie_nodes);
 
     let mut latencies_ms = Vec::new();
+    let mut parity_max_diff = 0.0f32;
+    let mut parity_top1_matches = 0usize;
+    let mut parity_total = 0usize;
+    let mut cpu_latencies_ms = Vec::new();
+
     for round in 0..2 {
         for (idx, (pref, cands)) in bench_cases.iter().enumerate() {
             let (kept_indices, trie_nodes) =
                 select_candidates_with_trie_budget(pref, cands, max_trie_nodes);
             let active_cands: Vec<&str> = kept_indices.iter().map(|&i| cands[i]).collect();
             let t0 = Instant::now();
-            let scores = score_candidates_bidirectional_fast(
-                model,
-                r2l_model,
-                pref,
-                &active_cands,
-                &mut cache,
-                r2l_cache.as_mut(),
-                Some(pool),
-            );
+            let scores = backend.score_bidirectional(pref, &active_cands);
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             latencies_ms.push(ms);
+
+            if verify_gpu && backend.is_gpu_active() && round == 0 {
+                let tc0 = Instant::now();
+                let cpu_scores = backend.score_bidirectional_cpu(pref, &active_cands);
+                cpu_latencies_ms.push(tc0.elapsed().as_secs_f64() * 1000.0);
+                let case_diff = scores
+                    .iter()
+                    .zip(cpu_scores.iter())
+                    .map(|(g, c)| (g - c).abs())
+                    .fold(0.0f32, f32::max);
+                parity_max_diff = parity_max_diff.max(case_diff);
+                let g_top = scores
+                    .iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
+                    .map(|x| x.0);
+                let c_top = cpu_scores
+                    .iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
+                    .map(|x| x.0);
+                if g_top == c_top {
+                    parity_top1_matches += 1;
+                }
+                parity_total += 1;
+            }
+
             if round == 0 {
                 println!(
                     "  [bench #{}] kept={}/{} trie_nodes={} | top2=({:.3}, {:.3}) | {:.2} ms",
@@ -253,22 +513,36 @@ fn run_benchmark(
     let p50 = latencies_ms[n / 2];
     let p95 = latencies_ms[((n as f64 * 0.95).ceil() as usize).saturating_sub(1).min(n - 1)];
     let max_ms = latencies_ms[n - 1];
-    let total_workers = pool.num_workers();
-    let mode_str = if r2l_model.is_some() {
+    let mode_str = if backend.has_r2l() {
         "bidirectional"
     } else {
         "l2r-only"
     };
     println!(
-        "[ruhi_reranker --bench] mode={} | max_trie_nodes={} | workers={} | n={} | p50={:.2} ms | p95={:.2} ms | max={:.2} ms",
+        "[ruhi_reranker --bench] backend={} | mode={} | max_trie_nodes={} | n={} | p50={:.2} ms | p95={:.2} ms | max={:.2} ms",
+        backend.backend_label(),
         mode_str,
         max_trie_nodes,
-        total_workers,
         n,
         p50,
         p95,
         max_ms
     );
+    if verify_gpu && parity_total > 0 {
+        cpu_latencies_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let cn = cpu_latencies_ms.len();
+        let cpu_p50 = cpu_latencies_ms[cn / 2];
+        let cpu_p95 = cpu_latencies_ms[((cn as f64 * 0.95).ceil() as usize).saturating_sub(1).min(cn - 1)];
+        println!(
+            "[ruhi_reranker --verify-gpu] top1_matches={}/{} | max_abs_diff={:.2e} | cpu_p50={:.2} ms | cpu_p95={:.2} ms | gpu_speedup_p50={:.2}x",
+            parity_top1_matches,
+            parity_total,
+            parity_max_diff,
+            cpu_p50,
+            cpu_p95,
+            cpu_p50 / p50.max(0.001)
+        );
+    }
 
     // [bench #8 prefix-kv-cache] 量測 36 字跨句前綴首次失誤 (Cold Miss) vs. 命中快取 (Warm Hit)
     let cross_prefix = "這台新買的伺服器效能非常穩定而且散熱表現也很優秀，所以";
@@ -290,30 +564,13 @@ fn run_benchmark(
         "他沒天都可以穩定運作",
         "它每天都可以穩錠運作",
     ];
-    let mut kv_test_cache = model.alloc_kv_cache();
-    let mut r2l_test_cache = r2l_model.map(|m| m.alloc_kv_cache());
+    backend.clear_prefix_cache();
     let t_cold = Instant::now();
-    let sc_cold = score_candidates_bidirectional_fast(
-        model,
-        r2l_model,
-        cross_prefix,
-        &cross_cands,
-        &mut kv_test_cache,
-        r2l_test_cache.as_mut(),
-        Some(pool),
-    );
+    let sc_cold = backend.score_bidirectional(cross_prefix, &cross_cands);
     let cold_ms = t_cold.elapsed().as_secs_f64() * 1000.0;
 
     let t_warm = Instant::now();
-    let sc_warm = score_candidates_bidirectional_fast(
-        model,
-        r2l_model,
-        cross_prefix,
-        &cross_cands,
-        &mut kv_test_cache,
-        r2l_test_cache.as_mut(),
-        Some(pool),
-    );
+    let sc_warm = backend.score_bidirectional(cross_prefix, &cross_cands);
     let warm_ms = t_warm.elapsed().as_secs_f64() * 1000.0;
 
     let max_drift = sc_cold
@@ -490,9 +747,7 @@ mod win_server {
 
     pub fn serve_pipe(
         pipe_name: &str,
-        model: &RlnmModel,
-        r2l_model: Option<&RlnmModel>,
-        pool: &RlnmThreadPool,
+        backend: &mut ActiveBackend,
         once: bool,
         idle_timeout_secs: u64,
     ) -> Result<(), String> {
@@ -562,31 +817,20 @@ mod win_server {
 
         let mut wide_pipe: Vec<u16> = pipe_name.encode_utf16().collect();
         wide_pipe.push(0);
-        let mut cache = model.alloc_kv_cache();
-        let mut r2l_cache = r2l_model.map(|m| m.alloc_kv_cache());
-        // 預熱 BatchWorkSpace 與 mmap 權重分頁，避免首次按鍵推論觸發冷頁延遲
-        let _ = score_candidates_bidirectional_fast(
-            model,
-            r2l_model,
-            "",
-            &["已取消南下行程", "以取消南下行程"],
-            &mut cache,
-            r2l_cache.as_mut(),
-            Some(pool),
-        );
+        // 預熱 BatchWorkSpace／VRAM Pipeline 與 mmap 權重分頁，避免首次按鍵推論觸發冷頁延遲
+        let _ = backend.score_bidirectional("", &["已取消南下行程", "以取消南下行程"]);
 
-        let total_workers = pool.num_workers();
-        let mode_str = if r2l_model.is_some() {
+        let mode_str = if backend.has_r2l() {
             "bidirectional"
         } else {
             "l2r-only"
         };
         println!(
-            "[ruhi_reranker] 已就緒: pipe={}, mode={}, workers={}, vocab={}, idle_timeout={}s",
+            "[ruhi_reranker] 已就緒: pipe={}, backend={}, mode={}, vocab={}, idle_timeout={}s",
             pipe_name,
+            backend.backend_label(),
             mode_str,
-            total_workers,
-            model.cfg.vocab_size,
+            backend.cpu_l2r.cfg.vocab_size,
             if once { 0 } else { idle_timeout_secs }
         );
 
@@ -689,15 +933,7 @@ mod win_server {
                             if let Some((req_id, _tmo, prefix, cands)) = decode_request(&payload) {
                                 let cand_refs: Vec<&str> =
                                     cands.iter().map(|s| s.as_str()).collect();
-                                let scores = score_candidates_bidirectional_fast(
-                                    model,
-                                    r2l_model,
-                                    &prefix,
-                                    &cand_refs,
-                                    &mut cache,
-                                    r2l_cache.as_mut(),
-                                    Some(pool),
-                                );
+                                let scores = backend.score_bidirectional(&prefix, &cand_refs);
                                 let resp = encode_response(req_id, 0, &scores);
                                 let _ = write_all_pipe(h_pipe, &resp);
                             }
@@ -747,9 +983,7 @@ mod unix_server {
 
     pub fn serve_unix_socket(
         pipe_name: &str,
-        model: &RlnmModel,
-        r2l_model: Option<&RlnmModel>,
-        pool: &RlnmThreadPool,
+        backend: &mut ActiveBackend,
         once: bool,
         idle_timeout_secs: u64,
     ) -> Result<(), String> {
@@ -775,31 +1009,20 @@ mod unix_server {
         std::fs::set_permissions(&sock_path, PermissionsExt::from_mode(0o600))
             .map_err(|e| format!("set_permissions({}) failed: {}", sock_path.display(), e))?;
 
-        let mut cache = model.alloc_kv_cache();
-        let mut r2l_cache = r2l_model.map(|m| m.alloc_kv_cache());
-        // 預熱 BatchWorkSpace 與 mmap 權重分頁，避免首次按鍵推論觸發冷頁延遲
-        let _ = score_candidates_bidirectional_fast(
-            model,
-            r2l_model,
-            "",
-            &["已取消南下行程", "以取消南下行程"],
-            &mut cache,
-            r2l_cache.as_mut(),
-            Some(pool),
-        );
+        // 預熱 BatchWorkSpace／VRAM Pipeline 與 mmap 權重分頁，避免首次按鍵推論觸發冷頁延遲
+        let _ = backend.score_bidirectional("", &["已取消南下行程", "以取消南下行程"]);
 
-        let total_workers = pool.num_workers();
-        let mode_str = if r2l_model.is_some() {
+        let mode_str = if backend.has_r2l() {
             "bidirectional"
         } else {
             "l2r-only"
         };
         println!(
-            "[ruhi_reranker] 已就緒: socket={}, mode={}, workers={}, vocab={}, idle_timeout={}s",
+            "[ruhi_reranker] 已就緒: socket={}, backend={}, mode={}, vocab={}, idle_timeout={}s",
             sock_path.display(),
+            backend.backend_label(),
             mode_str,
-            total_workers,
-            model.cfg.vocab_size,
+            backend.cpu_l2r.cfg.vocab_size,
             if once { 0 } else { idle_timeout_secs }
         );
 
@@ -854,15 +1077,7 @@ mod unix_server {
                     if stream.read_exact(&mut payload).is_ok() {
                         if let Some((req_id, _tmo, prefix, cands)) = decode_request(&payload) {
                             let cand_refs: Vec<&str> = cands.iter().map(|s| s.as_str()).collect();
-                            let scores = score_candidates_bidirectional_fast(
-                                model,
-                                r2l_model,
-                                &prefix,
-                                &cand_refs,
-                                &mut cache,
-                                r2l_cache.as_mut(),
-                                Some(pool),
-                            );
+                            let scores = backend.score_bidirectional(&prefix, &cand_refs);
                             let resp = encode_response(req_id, 0, &scores);
                             let _ = stream.write_all(&resp);
                             let _ = stream.flush();
@@ -893,6 +1108,8 @@ fn main() {
     let mut threads: Option<usize> = None;
     let mut max_trie_nodes_override: Option<usize> = None;
     let mut idle_timeout_secs: u64 = 1800;
+    let mut backend_pref = BackendPref::Auto;
+    let mut verify_gpu = false;
     let mut do_bench = false;
     let mut do_once = false;
 
@@ -929,6 +1146,14 @@ fn main() {
                 }
                 i += 2;
             }
+            "--backend" if i + 1 < args.len() => {
+                backend_pref = BackendPref::from_str(&args[i + 1]);
+                i += 2;
+            }
+            "--verify-gpu" => {
+                verify_gpu = true;
+                i += 1;
+            }
             "--bench" => {
                 do_bench = true;
                 i += 1;
@@ -949,10 +1174,10 @@ fn main() {
     });
 
     let t0 = Instant::now();
-    let model = RlnmModel::open(Path::new(&resolved_model)).unwrap_or_else(|e| {
-        eprintln!("[錯誤] 無法載入 RLNM0001 模型 {}: {}", resolved_model.display(), e);
+    let model = Arc::new(RlnmModel::open(Path::new(&resolved_model)).unwrap_or_else(|e| {
+        eprintln!("[錯誤] 無法載入 RLNM0001/GLMH0001 模型 {}: {}", resolved_model.display(), e);
         std::process::exit(1);
-    });
+    }));
     println!(
         "[ruhi_reranker] 載入模型 {} ({:.2} MB) 耗時 {:.2} ms",
         resolved_model.display(),
@@ -967,10 +1192,10 @@ fn main() {
     };
     let r2l_model = resolved_r2l.as_ref().map(|r2l_p| {
         let tr = Instant::now();
-        let m = RlnmModel::open(r2l_p).unwrap_or_else(|e| {
-            eprintln!("[錯誤] 無法載入 R2L RLNM0001 模型 {}: {}", r2l_p.display(), e);
+        let m = Arc::new(RlnmModel::open(r2l_p).unwrap_or_else(|e| {
+            eprintln!("[錯誤] 無法載入 R2L 模型 {}: {}", r2l_p.display(), e);
             std::process::exit(1);
-        });
+        }));
         println!(
             "[ruhi_reranker] 載入 R2L 伴隨模型 {} ({:.2} MB) 耗時 {:.2} ms",
             r2l_p.display(),
@@ -985,18 +1210,17 @@ fn main() {
         .unwrap_or(4);
     let total_workers = threads.unwrap_or(default_threads).max(1);
     let pool = RlnmThreadPool::new(total_workers);
+    let mut backend = ActiveBackend::new(model, r2l_model, pool, backend_pref);
 
     if do_bench {
-        run_benchmark(&model, r2l_model.as_ref(), &pool, max_trie_nodes_override);
+        run_benchmark(&mut backend, max_trie_nodes_override, verify_gpu);
         return;
     }
 
     #[cfg(target_os = "windows")]
     if let Err(e) = win_server::serve_pipe(
         &pipe_name,
-        &model,
-        r2l_model.as_ref(),
-        &pool,
+        &mut backend,
         do_once,
         idle_timeout_secs,
     ) {
@@ -1007,9 +1231,7 @@ fn main() {
     #[cfg(all(unix, not(target_os = "android")))]
     if let Err(e) = unix_server::serve_unix_socket(
         &pipe_name,
-        &model,
-        r2l_model.as_ref(),
-        &pool,
+        &mut backend,
         do_once,
         idle_timeout_secs,
     ) {
@@ -1019,7 +1241,7 @@ fn main() {
 
     #[cfg(all(not(target_os = "windows"), any(not(unix), target_os = "android")))]
     {
-        let _ = (pipe_name, do_once, idle_timeout_secs);
+        let _ = (&mut backend, pipe_name, do_once, idle_timeout_secs);
         eprintln!("[提示] 目前 IPC 守護服務僅支援 Windows / Linux / macOS；可使用 --bench 執行本機推論測試。");
     }
 }

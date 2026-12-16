@@ -106,26 +106,21 @@ pub fn score_candidates_bidirectional_fast(
     score_candidates_bidirectional_impl(l2r, r2l, prefix, cands, l2r_cache, r2l_cache, pool, true)
 }
 
-fn score_candidates_bidirectional_impl(
-    l2r: &RlnmModel,
-    r2l: Option<&RlnmModel>,
+/// 共用雙向（L2R + Top-8 R2L 級聯）評分主幹，供 CPU SIMD 與 GPU Compute 後端共用。
+pub fn score_candidates_bidirectional_with_fn<FL, FR>(
+    has_r2l: bool,
     prefix: &str,
     cands: &[&str],
-    l2r_cache: &mut RlnmKvCache,
-    r2l_cache: Option<&mut RlnmKvCache>,
-    pool: Option<&RlnmThreadPool>,
-    fast_relative: bool,
-) -> Vec<f32> {
-    let l2r_scores = if fast_relative {
-        l2r.score_candidates_trie_fast_relative(prefix, cands, l2r_cache, pool)
-    } else {
-        l2r.score_candidates_trie(prefix, cands, l2r_cache, pool)
-    };
-    let (Some(r2l_m), Some(r2l_c)) = (r2l, r2l_cache) else {
-        return l2r_scores;
-    };
-    if cands.is_empty() {
-        return l2r_scores;
+    score_l2r: FL,
+    score_r2l: FR,
+) -> Result<Vec<f32>, String>
+where
+    FL: FnOnce(&str, &[&str]) -> Result<Vec<f32>, String>,
+    FR: FnOnce(&[&str]) -> Result<Vec<f32>, String>,
+{
+    let l2r_scores = score_l2r(prefix, cands)?;
+    if !has_r2l || cands.is_empty() {
+        return Ok(l2r_scores);
     }
 
     let mut prio_indices: Vec<usize> = Vec::with_capacity(cands.len().min(MAX_R2L_CANDS));
@@ -159,17 +154,13 @@ fn score_candidates_bidirectional_impl(
     let (selected_sub_indices, _) =
         select_candidates_with_trie_budget("", &rev_prio_refs, MAX_R2L_TRIE_NODES);
     if selected_sub_indices.is_empty() {
-        return l2r_scores;
+        return Ok(l2r_scores);
     }
     let rev_budget_refs: Vec<&str> = selected_sub_indices
         .iter()
         .map(|&sub_idx| rev_prio_refs[sub_idx])
         .collect();
-    let r2l_sub_scores = if fast_relative {
-        r2l_m.score_candidates_trie_fast_relative("", &rev_budget_refs, r2l_c, pool)
-    } else {
-        r2l_m.score_candidates_trie("", &rev_budget_refs, r2l_c, pool)
-    };
+    let r2l_sub_scores = score_r2l(&rev_budget_refs)?;
 
     let mut r2l_by_cand: Vec<Option<f32>> = vec![None; cands.len()];
     let mut delta_sum: f64 = 0.0;
@@ -194,7 +185,7 @@ fn score_candidates_bidirectional_impl(
         (Some(sl0), Some(sr0)) if sl0.is_finite() => Some((sl0, sr0)),
         _ => None,
     };
-    l2r_scores
+    Ok(l2r_scores
         .into_iter()
         .enumerate()
         .map(|(idx, sl)| {
@@ -207,7 +198,44 @@ fn score_candidates_bidirectional_impl(
                 sl + w * mean_delta
             }
         })
-        .collect()
+        .collect())
+}
+
+fn score_candidates_bidirectional_impl(
+    l2r: &RlnmModel,
+    r2l: Option<&RlnmModel>,
+    prefix: &str,
+    cands: &[&str],
+    l2r_cache: &mut RlnmKvCache,
+    r2l_cache: Option<&mut RlnmKvCache>,
+    pool: Option<&RlnmThreadPool>,
+    fast_relative: bool,
+) -> Vec<f32> {
+    let has_r2l = r2l.is_some() && r2l_cache.is_some();
+    score_candidates_bidirectional_with_fn(
+        has_r2l,
+        prefix,
+        cands,
+        |p, cs| {
+            Ok(if fast_relative {
+                l2r.score_candidates_trie_fast_relative(p, cs, l2r_cache, pool)
+            } else {
+                l2r.score_candidates_trie(p, cs, l2r_cache, pool)
+            })
+        },
+        |rev_cs| {
+            if let (Some(r2l_m), Some(r2l_c)) = (r2l, r2l_cache) {
+                Ok(if fast_relative {
+                    r2l_m.score_candidates_trie_fast_relative("", rev_cs, r2l_c, pool)
+                } else {
+                    r2l_m.score_candidates_trie("", rev_cs, r2l_c, pool)
+                })
+            } else {
+                Ok(Vec::new())
+            }
+        },
+    )
+    .unwrap_or_else(|_| vec![0.0; cands.len()])
 }
 
 #[derive(Debug, Clone)]

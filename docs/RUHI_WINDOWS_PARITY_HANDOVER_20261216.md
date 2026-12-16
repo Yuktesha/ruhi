@@ -140,10 +140,17 @@
    - 為維持 `ruhi` 儲存庫及 GitHub Actions CI 完全獨立自洽，已以 [`scripts/sync_atg_lib_platform.sh`](../scripts/sync_atg_lib_platform.sh) 將 `platform/{mod.rs,unix.rs,windows.rs}` 位元組零差異鏡像至 [`ruhi-settings/atg_lib/src/platform/`](../ruhi-settings/atg_lib/src/platform/)；[`ruhi-settings`](../ruhi-settings/Cargo.toml) 與 [`ibus-rs`](../ruhi-linux/ibus-rs/Cargo.toml) 已全面改委派 `atg_lib::platform` 取代散落的 OS `#[cfg]` 判斷。
    - 下次盤整並切換至 Windows 時，記得將 **`_lib_rs`** 與 **`ruhi`**（以及 **`ruVec/ruDraw`**）一併透過 `local` 中繼站拉齊即可直接編譯。
    - **跨平台 `mmap_core` 候選跨詞修復（已雙端寫入原始碼）**：[`ruhi-session/src/session.rs`](../ruhi-session/src/session.rs)、[`ruhi-tsf/src/service.rs`](../ruhi-tsf/src/service.rs#L9128)（第 9128 行動態滑動窗口探索）與 [`ruhi-core/src/engine.rs`](../ruhi-core/src/engine.rs) 全面由 `lookup_bopomofo` 升級為 `for_each_bopomofo_match`，確保啟用 `lexicon_core.bin` 時游標停在單字（如 `2|期時` 的「期」或「時」）按 `Down` 選字也能納入「其實」等多字跨詞候選。
+   - **GOLD 階層式 LM 階段一跨平台 GPU / CPU 推論引擎（已完成驗證，待切回 Windows 同步編譯）**：
+     - 統一格式契約與 Q4_K / 低秩因子容器：[`ruhi-core/src/router/glmh.rs`](../ruhi-core/src/router/glmh.rs)（`GLMH0001` 與 `GLMF0001`）、[`ruhi-core/src/router/rlnm.rs`](../ruhi-core/src/router/rlnm.rs) 相容讀取 `RLNM0001` 與 `GLMH0001`。
+     - 跨平台零 CUDA 依賴 Compute Shader 後端：[`ruhi-core/src/router/rlnm_gpu.rs`](../ruhi-core/src/router/rlnm_gpu.rs) 透過選配 `--features gpu-wgpu`（`wgpu 24.0.5`、`pollster 0.4.0`；Windows 走 DX12/Vulkan、Linux 走 Vulkan、macOS 走 Metal）執行 WGSL Compute Shaders，並保持預設 `ruhi-core` / `ruhi-tsf` / `ruhi-session` 零 `wgpu` 依賴與 COM ABI 不變。
+     - 側車進程升級：[`ruhi-core/src/bin/ruhi_reranker.rs`](../ruhi-core/src/bin/ruhi_reranker.rs) 新增 `--backend auto|gpu|cpu` 與 `--verify-gpu`（支援 Unix socket 與 Windows `CreateNamedPipeW`），啟動自動自檢數值精度，遇到無 GPU 或執行期異常自動降級 CPU SIMD。Linux 端 RTX 5070 Ti（Vulkan）實測：`bidirectional p50=5.39 ms / p95=6.68 ms`（`--no-r2l p50=2.57 ms / p95=3.38 ms`），對照 CPU SIMD（`cpu_p50=11.36 ms / cpu_p95=28.40 ms`）達 `p50 2.11x`（`p95 4.25x`）加速、`top1_matches=7/7`、`max_abs_diff=3.05e-5`、Prefix KV-cache `max_drift=0.00e0`。
 7. **切換至 Windows 後只需執行的編譯與部署指令**：
    1. 重新編譯並驗證 `lexicon_core.bin`（因 [`manager.rs`](../ruhi-core/src/lexicon/manager.rs) 修正相鄰雙連「一」變調展開索引，避免 `一一` 以 `ㄧˋ ㄧˋ` 搶奪 `意義`）：
       `cargo run --release --manifest-path C:\ATGprjs\ruhi\ruhi-core\Cargo.toml --bin ruhi_lexbin -- C:\ATGprjs\ruhi\ruhi_lexicon\data\lexicon_core.tsv C:\ATGprjs\ruhi\ruhi_lexicon\data\lexicon_core.bin --verify`（並同步覆寫 `C:\ATGprjs\ruhi\data\lexicon_core.bin` 及本機安裝資料目錄之 `lexicon_core.bin`）。
-   2. `cargo test --release --manifest-path C:\ATGprjs\ruhi\ruhi-tsf\Cargo.toml`
-   3. `cargo test --release --manifest-path C:\ATGprjs\_lib_rs\Cargo.toml --lib`
-   4. `cargo build --release --manifest-path C:\ATGprjs\ruhi\ruhi-settings\Cargo.toml`
-   5. 執行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ATGprjs\ruhi\scripts\hot_reload.ps1` 完成免登出熱重載實機驗證。
+   2. 編譯具跨平台 GPU（DX12 / Vulkan）加速之側車執行檔並跑單元檢核：
+      `cargo test --release --manifest-path C:\ATGprjs\ruhi\ruhi-core\Cargo.toml --features gpu-wgpu --lib rlnm_gpu`
+      `cargo build --release --manifest-path C:\ATGprjs\ruhi\ruhi-core\Cargo.toml --bin ruhi_reranker --features gpu-wgpu`
+   3. `cargo test --release --manifest-path C:\ATGprjs\ruhi\ruhi-tsf\Cargo.toml`
+   4. `cargo test --release --manifest-path C:\ATGprjs\_lib_rs\Cargo.toml --lib`
+   5. `cargo build --release --manifest-path C:\ATGprjs\ruhi\ruhi-settings\Cargo.toml`
+   6. 執行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ATGprjs\ruhi\scripts\hot_reload.ps1` 完成免登出熱重載實機驗證。

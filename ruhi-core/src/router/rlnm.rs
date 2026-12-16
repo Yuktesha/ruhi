@@ -30,14 +30,14 @@ fn align8(n: usize) -> usize {
 }
 
 #[inline]
-fn read_f64_le(buf: &[u8], off: usize) -> Option<f64> {
+pub(crate) fn read_f64_le(buf: &[u8], off: usize) -> Option<f64> {
     let s = slice_checked(buf, off, 8)?;
     Some(f64::from_le_bytes([
         s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
     ]))
 }
 
-fn fnv1a_64(data: &[u8]) -> u64 {
+pub(crate) fn fnv1a_64(data: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in data {
         h ^= b as u64;
@@ -67,24 +67,24 @@ pub struct RlnmConfig {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct QuantMatrixSlice {
-    off_q: usize,
-    off_s: usize,
-    rows: usize,
-    cols: usize,
+pub(crate) struct QuantMatrixSlice {
+    pub(crate) off_q: usize,
+    pub(crate) off_s: usize,
+    pub(crate) rows: usize,
+    pub(crate) cols: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct LayerOffsets {
-    off_attn_norm: usize,
-    off_ffn_norm: usize,
-    wq: QuantMatrixSlice,
-    wk: QuantMatrixSlice,
-    wv: QuantMatrixSlice,
-    wo: QuantMatrixSlice,
-    w_gate: QuantMatrixSlice,
-    w_up: QuantMatrixSlice,
-    w_down: QuantMatrixSlice,
+pub(crate) struct LayerOffsets {
+    pub(crate) off_attn_norm: usize,
+    pub(crate) off_ffn_norm: usize,
+    pub(crate) wq: QuantMatrixSlice,
+    pub(crate) wk: QuantMatrixSlice,
+    pub(crate) wv: QuantMatrixSlice,
+    pub(crate) wo: QuantMatrixSlice,
+    pub(crate) w_gate: QuantMatrixSlice,
+    pub(crate) w_up: QuantMatrixSlice,
+    pub(crate) w_down: QuantMatrixSlice,
 }
 
 pub struct RlnmModel {
@@ -119,12 +119,18 @@ impl RlnmModel {
         if buf.len() < RLNM_HEADER_BYTES {
             return Err(invalid_data("RLNM0001 header truncated"));
         }
-        if &buf[0..8] != RLNM_MAGIC {
-            return Err(invalid_data("invalid RLNM0001 magic"));
+        if &buf[0..8] != RLNM_MAGIC && &buf[0..8] != super::glmh::GLMH_MAGIC {
+            return Err(invalid_data("invalid RLNM0001/GLMH0001 magic"));
         }
         let version = read_u32_le(buf, 8).ok_or_else(|| invalid_data("header truncated"))?;
         if version != RLNM_VERSION {
-            return Err(invalid_data("unsupported RLNM version"));
+            return Err(invalid_data("unsupported RLNM/GLMH version"));
+        }
+        if &buf[0..8] == super::glmh::GLMH_MAGIC {
+            let qkind = read_u32_le(buf, 60).ok_or_else(|| invalid_data("header truncated"))?;
+            if qkind != (super::glmh::GlmhQuantKind::Q8PerRow as u32) {
+                return Err(invalid_data("GLMH0001 non-Q8 quant_kind requires Q4_K loader"));
+            }
         }
         let flags = read_u32_le(buf, 12).ok_or_else(|| invalid_data("header truncated"))?;
         let vocab_size = read_u32_le(buf, 16).ok_or_else(|| invalid_data("header truncated"))? as usize;
@@ -323,6 +329,36 @@ impl RlnmModel {
         for ch in text.chars() {
             out.push(self.token_id_for_char(ch));
         }
+    }
+
+    #[allow(dead_code)]
+    #[inline]
+    pub(crate) fn raw_bytes(&self) -> &[u8] {
+        self.mmap.as_slice()
+    }
+
+    #[allow(dead_code)]
+    #[inline]
+    pub(crate) fn tok_emb_slice(&self) -> QuantMatrixSlice {
+        self.tok_emb
+    }
+
+    #[allow(dead_code)]
+    #[inline]
+    pub(crate) fn off_norm_final(&self) -> usize {
+        self.off_norm_final
+    }
+
+    #[allow(dead_code)]
+    #[inline]
+    pub(crate) fn layer_offsets(&self) -> &[LayerOffsets] {
+        &self.layers
+    }
+
+    #[allow(dead_code)]
+    #[inline]
+    pub(crate) fn rope_tables(&self) -> (&[f32], &[f32]) {
+        (&self.rope_cos, &self.rope_sin)
     }
 
     #[inline]
@@ -3274,7 +3310,7 @@ pub enum LowRankProjKind {
 }
 
 impl LowRankProjKind {
-    fn from_u16(raw: u16) -> Option<Self> {
+    pub(crate) fn from_u16(raw: u16) -> Option<Self> {
         match raw {
             0 => Some(Self::Wq),
             1 => Some(Self::Wv),
@@ -4103,5 +4139,41 @@ mod tests {
         let bad_idx = bytes.len() - 3;
         bytes[bad_idx] ^= 0xFF;
         assert!(RlnmNeuralFactorPack::from_bytes(&bytes).is_err());
+    }
+
+    #[test]
+    fn test_rlnm_model_loads_glmh_converted_file_identically() {
+        let model_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("ruhi_lexicon/data/rlnm_zh_tw.bin");
+        if !model_path.is_file() {
+            return;
+        }
+        let m_orig = RlnmModel::open(&model_path).expect("open RLNM0001");
+        let tmp_glmh = std::env::temp_dir().join(format!(
+            "ruhi_test_glmh_parity_{}.glmh",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp_glmh);
+        super::super::glmh::convert_rlnm_file_to_glmh(&model_path, &tmp_glmh)
+            .expect("convert to GLMH0001");
+        let m_glmh = RlnmModel::open(&tmp_glmh).expect("open GLMH0001");
+        let _ = std::fs::remove_file(&tmp_glmh);
+
+        let mut c1 = m_orig.alloc_kv_cache();
+        let mut c2 = m_glmh.alloc_kv_cache();
+        let s1 = m_orig.score_candidates_trie_fast_relative(
+            "今天",
+            &["已取消南下旅程", "以取消南下旅程"],
+            &mut c1,
+            None,
+        );
+        let s2 = m_glmh.score_candidates_trie_fast_relative(
+            "今天",
+            &["已取消南下旅程", "以取消南下旅程"],
+            &mut c2,
+            None,
+        );
+        assert_eq!(s1, s2);
     }
 }
