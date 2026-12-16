@@ -1,0 +1,27 @@
+[package]
+name = "ruhi-ibus"
+version = "0.9.9"
+edition = "2021"
+authors = ["RuhOS Community"]
+description = "RuhI (如喜) Native Pure-Rust Linux IBus Engine & Floating Input Desk (Zero Python)"
+license = "Apache-2.0"
+
+[[bin]]
+name = "ibus-engine-ruhi"
+path = "src/main.rs"
+
+[dependencies]
+ruhi-core = { path = "../../ruhi-core" }
+ruhi-session = { path = "../../ruhi-session" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+
+[profile.dev]
+debug = 0
+strip = "debuginfo"

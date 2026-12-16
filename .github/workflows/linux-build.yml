@@ -58,6 +58,7 @@ jobs:
           workspaces: |
             ruhi-session
             ruhi-core
+            ruhi-linux/ibus-rs
 
       - name: Build & test ruhi-session (libruhi_session.so)
         run: |
@@ -67,7 +68,14 @@ jobs:
       - name: Test neural_reranker & build ruhi_reranker
         run: |
           cargo test --release --manifest-path ruhi-core/Cargo.toml --lib neural_reranker
+          cargo test --release --manifest-path ruhi-core/Cargo.toml --lib desk_ui
           cargo build --release --manifest-path ruhi-core/Cargo.toml --bin ruhi_reranker
+
+      - name: Build & test ruhi-ibus (pure-Rust native ibus-engine-ruhi)
+        run: |
+          cargo test --release --manifest-path ruhi-linux/ibus-rs/Cargo.toml
+          cargo build --release --manifest-path ruhi-linux/ibus-rs/Cargo.toml
+          "${{ github.workspace }}/target-linux/release/ibus-engine-ruhi" --test
 
       - name: Configure & build ruhi-linux (Fcitx5 module)
         run: |

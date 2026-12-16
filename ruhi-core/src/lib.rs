@@ -19,6 +19,7 @@ pub mod pinyin;
 pub mod reverse_coach;
 pub mod engine;
 pub mod extensions;
+pub mod desk_ui;
 
 pub use engine::{EngineResponse, RuhiEngine};
 pub use reverse_coach::{

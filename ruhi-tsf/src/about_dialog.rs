@@ -36,6 +36,7 @@ const BASE_CLIENT_H: f32 = 308.0;
 const DWMWA_USE_IMMERSIVE_DARK_MODE_19: u32 = 19;
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+const DWMWA_BORDER_COLOR: u32 = 34;
 const DWMWCP_ROUND: u32 = 2;
 const RUHI_DISPLAY_VERSION: &str = "0.9.26.12.16";
 
@@ -405,6 +406,14 @@ pub(crate) fn resolve_about_dark_theme() -> bool {
 }
 
 pub(crate) unsafe fn apply_dwm_window_theme(hwnd: HWND, is_dark: bool) {
+    apply_dwm_window_theme_with_border(hwnd, is_dark, None);
+}
+
+pub(crate) unsafe fn apply_dwm_window_theme_with_border(
+    hwnd: HWND,
+    is_dark: bool,
+    border_colorref: Option<u32>,
+) {
     type PfnDwmSetWindowAttribute = unsafe extern "system" fn(
         hwnd: HWND,
         dw_attribute: u32,
@@ -441,6 +450,14 @@ pub(crate) unsafe fn apply_dwm_window_theme(hwnd: HWND, is_dark: bool) {
             &corner as *const _ as *const c_void,
             std::mem::size_of::<u32>() as u32,
         );
+        if let Some(border_color) = border_colorref {
+            let _ = dwm_set_attr(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                &border_color as *const _ as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
     }
 }
 

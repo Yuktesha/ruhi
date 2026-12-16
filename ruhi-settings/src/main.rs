@@ -1317,6 +1317,40 @@ impl RuhiStudioApp {
                 self.auto_save_settings_quiet();
             }
         });
+
+        ui.add_space(12.0);
+        ui.group(|ui| {
+            ui.heading("↕ 拖曳輸入座底部時的行為");
+            ui.add_space(6.0);
+
+            let mut drag_changed = false;
+            if two_tier_radio(
+                ui,
+                &mut self.settings.appearance.desk_drag_behavior,
+                "temp_nudge".to_string(),
+                "當次組字暫時移開（預設推薦）",
+                "在自動判斷或游標跟隨（ㄅ）模式下拖曳輸入座底部，僅於當次組字期間暫時避開遮擋；送出、取消或切換視窗後自動恢復跟隨游標。切換至螢幕固定（ㄆ）模式時則永久記住拖曳座標。",
+                &palette,
+            ) {
+                drag_changed = true;
+            }
+            ui.add_space(4.0);
+
+            if two_tier_radio(
+                ui,
+                &mut self.settings.appearance.desk_drag_behavior,
+                "switch_to_fixed".to_string(),
+                "拖曳後自動切換為螢幕固定（ㄆ模式）",
+                "在懸浮輸入座模式下只要拖曳底部移動位置，即自動記住新座標並將上方「輸入操作模式」同步切換為「螢幕固定（ㄆ模式）」儲存；欲恢復游標跟隨時再回到本頁切回預設或ㄅ模式即可。",
+                &palette,
+            ) {
+                drag_changed = true;
+            }
+
+            if drag_changed {
+                self.auto_save_settings_quiet();
+            }
+        });
     }
 
     /// 樹狀分枝三：📐 候選座排列與字體尺寸（採用 7 欄對齊 Table 與統一自適應寬度滑桿）

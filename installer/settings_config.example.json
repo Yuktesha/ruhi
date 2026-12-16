@@ -1,6 +1,7 @@
 {
   "appearance": {
     "input_display_mode": "smart_auto",
+    "desk_drag_behavior": "temp_nudge",
     "orientation": "horizontal",
     "font_size": 32,
     "candidate_font_size": 24,

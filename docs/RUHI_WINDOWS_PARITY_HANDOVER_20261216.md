@@ -100,3 +100,42 @@
 3. `cargo test --release --manifest-path C:\ATGprjs\ruhi\ruhi-settings\Cargo.toml` 與 `cargo build --release --manifest-path C:\ATGprjs\ruhi\ruhi-settings\Cargo.toml`。
 4. 實測 `ruhi_reranker.exe --idle-timeout 1` Named Pipe 閒置退場。
 5. `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& { Get-Command -Syntax C:\ATGprjs\ruhi\scripts\hot_reload.ps1 }"` 通過後執行 `scripts/hot_reload.ps1` 完成免登出熱重載實機驗證。
+
+---
+
+## 五、2026-12-16 續修跨平台對齊（輸入座共用抽象層 `ruhi::desk_ui`、拖曳行為設定與 Win11 外框色彩統一）
+
+以下更新皆已在 Ubuntu 端於共用抽象層、C-ABI 與 Windows 原始碼層級同步完成（**嚴守 `compute_layer_a_abi_hash()` 零 COM ABI 結構變動**）；切換至 Windows 端只需拉取最新 Commit 並執行下方編譯／熱重載即可對齊生效：
+
+1. **跨平台輸入座抽象層（Single Source of Truth：[`ruhi-core/src/desk_ui.rs`](../ruhi-core/src/desk_ui.rs)）**：
+   - **第一階段**：已將輸入座深／淺色調色盤（`DeskThemePalette`、`DeskCssTokens`）、模式與拖曳正規化（`normalize_desk_display_mode`、`normalize_desk_drag_behavior`）、螢幕自適應字級預設（`compute_auto_desk_defaults`）、定位幾何（`resolve_desk_position`）與拖曳放開狀態機（`evaluate_desk_drag_release`）提取至純 Rust `ruhi::desk_ui` 模組。
+   - **第二階段（`DeskViewModel` 狀態投影與零 Python 原生 IBus 引擎）**：
+     - `ruhi::desk_ui` 新增模式鍵正規化（`normalize_mode_switch_key`）、模式切換提示與行內標記（`mode_switch_toast_hint`、`mode_switch_menu_hint`、`build_inline_headless_aux_text`），以及統一輸入座畫面投影模型 `DeskViewModel` / `DeskViewInput` / `build_desk_view_model()`（決定 `Hidden` / `CompactSettingsBar` / `FullDesk` 三種版面型態、組字列、候選分頁、模式徽章與左下動作按鈕）。
+     - [`ruhi-session/src/ffi.rs`](../ruhi-session/src/ffi.rs) 新增第 5 支無狀態 JSON C-ABI `ruhi_desk_build_view_model_json`（已匯出至 [`ruhi_session.h`](../ruhi-session/include/ruhi_session.h)）。
+     - 新增純 Rust 原生 Linux IBus 引擎 [`ruhi-linux/ibus-rs`](../ruhi-linux/ibus-rs/Cargo.toml)（產出 `ibus-engine-ruhi` 單一執行檔，透過執行期動態載入系統 `libibus-1.0.so.5` / `libgtk-3.so.0` / `libgdk-3.so.0` / `libpango-1.0.so.0` 與 `ruhi::desk_ui`、`ruhi_session::RuhiSession`，**零 Python 依賴**；原 [`ibus_engine_ruhi.py`](../ruhi-linux/ibus/ibus_engine_ruhi.py) 保留於儲存庫作回退參考）。
+   - **薄翻譯層接軌**：
+     - [`ruhi-session/src/ffi.rs`](../ruhi-session/src/ffi.rs) 匯出 5 支無狀態 JSON C-ABI（`ruhi_desk_theme_json`、`ruhi_desk_auto_defaults_json`、`ruhi_desk_resolve_position_json`、`ruhi_desk_evaluate_drag_release_json`、`ruhi_desk_build_view_model_json`），可供 C/C++/Fcitx5 或外部前端直接呼叫渲染 CSS 與計算定位／拖曳／畫面模型。
+     - [`ruhi-settings/src/config_sync.rs`](../ruhi-settings/src/config_sync.rs) 與 [`ruhi-tsf/src/service.rs`](../ruhi-tsf/src/service.rs) 直接委派 `ruhi::desk_ui::normalize_desk_drag_behavior`。
+     - [`ruhi-tsf/src/candidate_window.rs`](../ruhi-tsf/src/candidate_window.rs) 之 `paint_candidate_window`、`desk_border_colorref`、`compute_desk_geometry` 與 `evaluate_desk_drag_release` 直接讀取 `ruhi::desk_ui`，消除雙平台色碼、定位與拖曳邏輯重複。
+   - 後續調整色盤、定位規則、拖曳狀態機或 `DeskViewModel` 時，只需修改 `ruhi-core/src/desk_ui.rs` 並重編各平台目標檔即可自動同步對齊。
+2. **拖曳輸入座底部行為設定（`desk_drag_behavior`，雙端已同步寫入原始碼）**：
+   - `ruhi-settings`（[`config_sync.rs`](../ruhi-settings/src/config_sync.rs)、[`main.rs`](../ruhi-settings/src/main.rs)）已於「外觀設定 → 輸入操作模式」新增「↕ 拖曳輸入座底部時的行為」雙層選項（`"temp_nudge"` 當次組字暫時移開 vs `"switch_to_fixed"` 拖曳後自動切換為螢幕固定ㄆ模式），並於 [`installer/config.example.json`](../installer/config.example.json) 與 [`installer/settings_config.example.json`](../installer/settings_config.example.json) 補齊預設值。
+   - Linux（[`ibus_engine_ruhi.py`](../ruhi-linux/ibus/ibus_engine_ruhi.py)）與 Windows TSF（[`service.rs`](../ruhi-tsf/src/service.rs) 原子旁表 `DESK_DRAG_BEHAVIOR_CODE`、[`candidate_window.rs`](../ruhi-tsf/src/candidate_window.rs) 旁表 `TEMP_DRAG_POS` / `DRAG_MOVED` / `save_desk_position_with_mode`）已共用 `ruhi::desk_ui::evaluate_desk_drag_release` 同一套語意：
+     - `"temp_nudge"`：在 `smart_auto` / `floating_follow` 下拖曳僅寫入暫時座標，於 `hide()` 或 `apply_config()` 清除並恢復跟隨游標。
+     - `"switch_to_fixed"`：拖曳放開後自動記住 `desk_x` / `desk_y` 並將 `config.json` 與 `settings_config.json` 的 `input_display_mode` 同步更新為 `"floating_fixed"`。
+3. **Windows 11 輸入座外框色彩統一（`DWMWA_BORDER_COLOR = 34`）**：
+   - 先前 Windows 僅設定 `DWMWCP_ROUND` 圓角而未指定 `DWMWA_BORDER_COLOR`，導致 Win11 DWM 在 `FrameRect` 外側繪製系統預設灰／強調色圓角外框，與 Linux `.ruhi-desk` 香檳金邊框不同。
+   - 現已於 [`about_dialog.rs`](../ruhi-tsf/src/about_dialog.rs) 新增 `apply_dwm_window_theme_with_border`，並由 [`candidate_window.rs`](../ruhi-tsf/src/candidate_window.rs) 直接讀取 `ruhi::desk_ui::DeskThemePalette::for_theme(is_dark).border` 注入一致之香檳金外框色彩（深色 `#A38552` / `0x005285A3`、淺色 `#B0863E` / `0x003E86B0`）。
+4. **微軟新注音行內模式（`inline_underline`）設定入口說明**：
+   - Linux IBus 端因 GNOME Shell 原生 `auxiliary_text` 不支援按鈕點擊，已改為精簡版 `RuhiInputDeskWindow(inline_mode=True)`（隱藏組字列，僅顯示候選字列與含可點擊 `⚙` 按鈕之底部狀態列）。
+   - Windows TSF 端原已具備系統匣 `RI` 圖示右鍵／左鍵選單（含「偏好設定中心 (&S)...」）與 `show_candidates_only` 輕巧卡片，維持原有極致相容行為。
+5. **輸入座外部貼上推斷、`Shift+Tab` 手動斷詞與全句聯合重算雙端對齊**：
+   - [`ruhi-core/src/lexicon/manager.rs`](../ruhi-core/src/lexicon/manager.rs) 新增共用方法 `is_cjk_hanzi`、`infer_syllables_and_segments_for_text`（最長詞界匹配推斷外部貼上漢字讀音，不釘選不強改原字）與 `backfill_missing_hanzi_syllables`（僅回補缺漏注音槽位，絕不覆寫手打注音）；[`ruhi-core/src/engine.rs`](../ruhi-core/src/engine.rs) 抽出共用視窗輔助 `should_skip_joint_reeval_on_key` 與 `compute_joint_reeval_window`。
+   - [`ruhi-session/src/session.rs`](../ruhi-session/src/session.rs) 與 [`ruhi-tsf/src/service.rs`](../ruhi-tsf/src/service.rs) 同步完成：
+     - `paste_text` / `paste_text_into_desk` 貼上外部文字時保留原文並即時推斷注音與詞段，不寫入釘選集合。
+     - `toggle_manual_cut_at_cursor`（`Shift+Tab`）會自動回補缺失漢字注音、釋放橫跨斷詞點 `cur` 的選字鎖定（同時保留句中其餘遠距鎖定），並呼叫全句聯合 Viterbi（`28+20` 視窗＋`compute_joint_reeval_prefix`）重新計算前後字詞（`session.rs` 亦移除 `handle_tab_key` 重複 `push_undo`）。
+     - 句中補字、選字確認（含多字候選完整保留各字音節）、`Q` 輪換與 `BackSpace` / `Ctrl+BackSpace` / `Delete` / `Ctrl+Delete` 刪除後一律觸發 `re_evaluate_joint_pending_and_engine()` 聯合重算。
+6. **切換至 Windows 後只需執行的編譯與部署指令**：
+   1. `cargo test --release --manifest-path C:\ATGprjs\ruhi\ruhi-tsf\Cargo.toml`
+   2. `cargo build --release --manifest-path C:\ATGprjs\ruhi\ruhi-settings\Cargo.toml`
+   3. 執行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ATGprjs\ruhi\scripts\hot_reload.ps1` 完成免登出熱重載實機驗證。

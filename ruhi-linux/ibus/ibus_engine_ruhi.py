@@ -20,6 +20,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -124,6 +125,7 @@ def _load_user_config_dict(data_dir: str, user_data_dir: str) -> dict[str, Any]:
         cfg["mount_extensions"] = True
 
     cfg["mode_switch_key"] = normalize_mode_switch_key(cfg.get("mode_switch_key"))
+    cfg["desk_drag_behavior"] = normalize_desk_drag_behavior(cfg.get("desk_drag_behavior"))
     if not str(cfg.get("backspace_mode") or "").strip():
         cfg["backspace_mode"] = "three_tier"
 
@@ -191,10 +193,121 @@ def evaluate_shift_release(mode_switch_key: str, held_sec: float, tainted: bool)
     return False
 
 
+_DESK_UI_LIB: Optional[ctypes.CDLL] = None
+
+
+def _get_desk_ui_lib() -> Optional[ctypes.CDLL]:
+    global _DESK_UI_LIB
+    if _DESK_UI_LIB is not None:
+        return _DESK_UI_LIB
+    lib: Optional[ctypes.CDLL] = None
+    if _SHARED_BRIDGE is not None:
+        lib = _SHARED_BRIDGE.lib
+    else:
+        try:
+            lib = ctypes.CDLL(_resolve_lib_path())
+        except Exception as exc:
+            log.warning("Failed to load libruhi_session for desk_ui helpers: %s", exc)
+            return None
+    required = (
+        "ruhi_session_free_string",
+        "ruhi_desk_theme_json",
+        "ruhi_desk_auto_defaults_json",
+        "ruhi_desk_resolve_position_json",
+        "ruhi_desk_evaluate_drag_release_json",
+    )
+    if not all(hasattr(lib, name) for name in required):
+        return None
+    lib.ruhi_session_free_string.argtypes = [ctypes.c_void_p]
+    lib.ruhi_session_free_string.restype = None
+    lib.ruhi_desk_theme_json.argtypes = [ctypes.c_int32, ctypes.c_int32]
+    lib.ruhi_desk_theme_json.restype = ctypes.c_void_p
+    lib.ruhi_desk_auto_defaults_json.argtypes = [ctypes.c_int32, ctypes.c_int32]
+    lib.ruhi_desk_auto_defaults_json.restype = ctypes.c_void_p
+    lib.ruhi_desk_resolve_position_json.argtypes = [ctypes.c_char_p]
+    lib.ruhi_desk_resolve_position_json.restype = ctypes.c_void_p
+    lib.ruhi_desk_evaluate_drag_release_json.argtypes = [ctypes.c_char_p]
+    lib.ruhi_desk_evaluate_drag_release_json.restype = ctypes.c_void_p
+    _DESK_UI_LIB = lib
+    return lib
+
+
+def _call_desk_ui_json(fn_name: str, *args: Any) -> Optional[dict[str, Any]]:
+    lib = _get_desk_ui_lib()
+    if lib is None:
+        return None
+    ptr = getattr(lib, fn_name)(*args)
+    if not ptr:
+        return None
+    try:
+        raw = ctypes.cast(ptr, ctypes.c_char_p).value
+        if not raw:
+            return None
+        parsed = json.loads(raw.decode("utf-8"))
+        return parsed if isinstance(parsed, dict) else None
+    except Exception as exc:
+        log.warning("Failed to decode %s JSON: %s", fn_name, exc)
+        return None
+    finally:
+        lib.ruhi_session_free_string(ptr)
+
+
+def get_desk_theme_css(is_dark: bool, desk_opacity: int) -> dict[str, Any]:
+    """Fetch unified CSS theme tokens from `ruhi::desk_ui` via `libruhi_session.so`."""
+    bundle = _call_desk_ui_json(
+        "ruhi_desk_theme_json", 1 if is_dark else 0, int(desk_opacity)
+    )
+    if isinstance(bundle, dict) and isinstance(bundle.get("css"), dict):
+        return bundle["css"]
+    alpha = max(20, min(100, int(desk_opacity))) / 100.0
+    if is_dark:
+        return {
+            "bg": f"rgba(18, 20, 26, {alpha:.2f})",
+            "fg": "#F6F3EC",
+            "border": "#A38552",
+            "badge_bg": "rgba(210, 174, 109, 0.22)",
+            "badge_fg": "#E6C98F",
+            "meta_fg": "#A8A094",
+            "sep_bg": "#554A37",
+            "sep_subtle": "rgba(163, 133, 82, 0.22)",
+            "cand_active_bg": "rgba(210, 174, 109, 0.30)",
+            "cand_active_fg": "#FFFFFF",
+            "cand_fg": "#EAE6DC",
+            "caret": "#D2AE6D",
+            "ovr_fg": "#FFD3AE",
+            "corner_radius_px": 16,
+            "border_width_px": 1.5,
+        }
+    return {
+        "bg": f"rgba(250, 248, 243, {alpha:.2f})",
+        "fg": "#1D1B18",
+        "border": "#B0863E",
+        "badge_bg": "rgba(148, 107, 38, 0.28)",
+        "badge_fg": "#6D4F16",
+        "meta_fg": "#7B726A",
+        "sep_bg": "#E0D0B4",
+        "sep_subtle": "rgba(176, 134, 62, 0.25)",
+        "cand_active_bg": "rgba(148, 107, 38, 0.40)",
+        "cand_active_fg": "#111111",
+        "cand_fg": "#2A2620",
+        "caret": "#946B26",
+        "ovr_fg": "#8A3300",
+        "corner_radius_px": 16,
+        "border_width_px": 1.5,
+    }
+
+
 def compute_auto_desk_defaults(mon_w: int, mon_h: int) -> tuple[int, int, int]:
     """Compute comfortable (font_size, candidate_font_size, max_composition_chars)
-    from GTK logical monitor geometry (gw, gh).
+    from GTK logical monitor geometry (gw, gh), backed by `ruhi::desk_ui`.
     """
+    data = _call_desk_ui_json("ruhi_desk_auto_defaults_json", int(mon_w), int(mon_h))
+    if data is not None:
+        return (
+            int(data["font_size"]),
+            int(data["candidate_font_size"]),
+            int(data["max_composition_chars"]),
+        )
     h = max(600, int(mon_h))
     w = max(800, int(mon_w))
     font_size = max(22, min(50, int(round(h * 0.024))))
@@ -209,6 +322,166 @@ def compute_effective_max_comp_chars(mon_w: int, font_size: int, max_comp_chars:
     usable_px = max(240, avail_px - 60)
     fit_chars = int(usable_px / max(1.0, float(font_size) * 1.02))
     return max(4, min(int(max_comp_chars), fit_chars))
+
+
+def normalize_desk_drag_behavior(raw: Any) -> str:
+    val = str(raw or "").strip().lower()
+    if val in ("switch_to_fixed", "pin_on_drag", "fixed_on_drag", "auto_fixed"):
+        return "switch_to_fixed"
+    return "temp_nudge"
+
+
+def evaluate_desk_drag_release(
+    display_mode: str,
+    drag_behavior: str,
+    fixed_pos: Optional[tuple[int, int]],
+    temp_drag_pos: Optional[tuple[int, int]],
+    moved: bool,
+) -> tuple[
+    str,
+    Optional[tuple[int, int]],
+    Optional[tuple[int, int]],
+    Optional[tuple[int, int, bool]],
+]:
+    """Resolve post-drag mode, positions, and optional (x, y, switch_to_fixed) save action."""
+    req = {
+        "display_mode": (display_mode or "smart_auto"),
+        "drag_behavior": str(drag_behavior or "temp_nudge"),
+        "fixed_pos": {"x": int(fixed_pos[0]), "y": int(fixed_pos[1])}
+        if fixed_pos is not None
+        else None,
+        "temp_drag_pos": {"x": int(temp_drag_pos[0]), "y": int(temp_drag_pos[1])}
+        if temp_drag_pos is not None
+        else None,
+        "moved": bool(moved),
+    }
+    res = _call_desk_ui_json(
+        "ruhi_desk_evaluate_drag_release_json",
+        json.dumps(req, ensure_ascii=False).encode("utf-8"),
+    )
+    if res is not None:
+        out_fixed = (
+            (int(res["fixed_pos"]["x"]), int(res["fixed_pos"]["y"]))
+            if isinstance(res.get("fixed_pos"), dict)
+            else None
+        )
+        out_temp = (
+            (int(res["temp_drag_pos"]["x"]), int(res["temp_drag_pos"]["y"]))
+            if isinstance(res.get("temp_drag_pos"), dict)
+            else None
+        )
+        sa = res.get("save_action")
+        out_save = (
+            (int(sa["x"]), int(sa["y"]), bool(sa["switch_to_fixed"]))
+            if isinstance(sa, dict)
+            else None
+        )
+        return (str(res["display_mode"]), out_fixed, out_temp, out_save)
+
+    mode = (display_mode or "smart_auto").strip().lower()
+    beh = normalize_desk_drag_behavior(drag_behavior)
+    if not moved:
+        return (mode, fixed_pos, temp_drag_pos, None)
+    if mode == "floating_fixed" and fixed_pos is not None:
+        return (mode, fixed_pos, None, (fixed_pos[0], fixed_pos[1], False))
+    if (
+        mode in ("smart_auto", "floating_follow")
+        and beh == "switch_to_fixed"
+        and temp_drag_pos is not None
+    ):
+        return (
+            "floating_fixed",
+            temp_drag_pos,
+            None,
+            (temp_drag_pos[0], temp_drag_pos[1], True),
+        )
+    return (mode, fixed_pos, temp_drag_pos, None)
+
+
+def parse_fixed_desk_pos(cfg: dict[str, Any]) -> Optional[tuple[int, int]]:
+    """Parse persisted (desk_x, desk_y) coordinates from config if both are valid numbers."""
+    raw_x = cfg.get("desk_x")
+    raw_y = cfg.get("desk_y")
+    if (
+        isinstance(raw_x, (int, float))
+        and not isinstance(raw_x, bool)
+        and isinstance(raw_y, (int, float))
+        and not isinstance(raw_y, bool)
+    ):
+        return (int(round(raw_x)), int(round(raw_y)))
+    return None
+
+
+def resolve_desk_position(
+    display_mode: str,
+    fixed_pos: Optional[tuple[int, int]],
+    temp_drag_pos: Optional[tuple[int, int]],
+    has_valid_caret: bool,
+    caret: tuple[int, int, int, int],
+    monitor_geo: tuple[int, int, int, int],
+    win_size: tuple[int, int],
+    max_comp_chars: int,
+    font_size: int,
+) -> tuple[int, int]:
+    """Compute clamped (tx, ty) for the Floating Input Desk via `ruhi::desk_ui`."""
+    gx, gy, gw, gh = monitor_geo
+    win_w, win_h = win_size
+    cx, cy, cw, ch = caret
+    req = {
+        "display_mode": (display_mode or "smart_auto"),
+        "fixed_pos": {"x": int(fixed_pos[0]), "y": int(fixed_pos[1])}
+        if fixed_pos is not None
+        else None,
+        "temp_drag_pos": {"x": int(temp_drag_pos[0]), "y": int(temp_drag_pos[1])}
+        if temp_drag_pos is not None
+        else None,
+        "has_valid_caret": bool(has_valid_caret),
+        "caret": {"x": int(cx), "y": int(cy), "w": int(cw), "h": max(int(ch), 20)},
+        "caret_gap": 4,
+        "extra_grow_h": 0,
+        "monitor": {"x": int(gx), "y": int(gy), "w": int(gw), "h": int(gh)},
+        "win_w": int(win_w),
+        "win_h": int(win_h),
+        "max_comp_chars": int(max_comp_chars),
+        "font_size": int(font_size),
+    }
+    res = _call_desk_ui_json(
+        "ruhi_desk_resolve_position_json",
+        json.dumps(req, ensure_ascii=False).encode("utf-8"),
+    )
+    if res is not None and "x" in res and "y" in res:
+        return (int(res["x"]), int(res["y"]))
+
+    max_w = max(320, gw - 32)
+    mode = (display_mode or "smart_auto").strip().lower()
+
+    ref_w = min(max_w, int(max_comp_chars * font_size * 1.02) + 52)
+    fb_x = gx + max(16, (gw - ref_w) // 2)
+    if fb_x + win_w > gx + gw - 16:
+        fb_x = max(gx + 16, gx + gw - win_w - 16)
+    fb_y = gy + gh - win_h - 110
+
+    if mode == "floating_fixed":
+        tx, ty = fixed_pos if fixed_pos is not None else (fb_x, fb_y)
+    elif temp_drag_pos is not None:
+        tx, ty = temp_drag_pos
+    elif has_valid_caret:
+        tx = cx
+        if tx + win_w > gx + gw - 8:
+            tx = max(gx + 8, gx + gw - win_w - 8)
+        below_y = cy + max(ch, 20) + 4
+        if below_y + win_h <= gy + gh - 8:
+            ty = below_y
+        else:
+            ty = cy - win_h - 4
+    else:
+        tx, ty = fb_x, fb_y
+
+    max_x = max(gx + 8, gx + gw - win_w - 8)
+    max_y = max(gy + 8, gy + gh - win_h - 8)
+    tx = max(gx + 8, min(tx, max_x))
+    ty = max(gy + 8, min(ty, max_y))
+    return (tx, ty)
 
 
 def _arm_linux_parent_death_signal() -> None:
@@ -361,6 +634,77 @@ class RuhiSessionBridge:
             if kb_snap:
                 snap = kb_snap
         return snap
+
+    @staticmethod
+    def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(data, indent=2, ensure_ascii=False)
+        tmp_path: Optional[Path] = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=".config.",
+                suffix=".tmp",
+                delete=False,
+            ) as tf:
+                tf.write(payload)
+                tmp_path = Path(tf.name)
+            os.replace(tmp_path, path)
+        except Exception:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
+
+    def save_desk_position(self, x: int, y: int, switch_to_fixed: bool = False) -> None:
+        """Persist fixed desk (desk_x, desk_y) and optional floating_fixed mode to config files."""
+        ix, iy = int(x), int(y)
+        try:
+            data: dict[str, Any] = {}
+            if self._cfg_path.is_file():
+                try:
+                    loaded = json.loads(self._cfg_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        data = loaded
+                except Exception as exc:
+                    log.warning("Failed to parse %s before saving desk pos: %s", self._cfg_path, exc)
+            data["desk_x"] = ix
+            data["desk_y"] = iy
+            if switch_to_fixed:
+                data["input_display_mode"] = "floating_fixed"
+            self._atomic_write_json(self._cfg_path, data)
+
+            self.config_dict["desk_x"] = ix
+            self.config_dict["desk_y"] = iy
+            if switch_to_fixed:
+                self.config_dict["input_display_mode"] = "floating_fixed"
+            self.config_json = json.dumps(self.config_dict, ensure_ascii=False)
+            self._cfg_mtime = self._cfg_path.stat().st_mtime
+
+            if switch_to_fixed:
+                settings_cfg_path = self._cfg_path.parent / "settings_config.json"
+                if settings_cfg_path.is_file():
+                    try:
+                        s_loaded = json.loads(settings_cfg_path.read_text(encoding="utf-8"))
+                        if isinstance(s_loaded, dict):
+                            app = s_loaded.get("appearance")
+                            if not isinstance(app, dict):
+                                app = {}
+                                s_loaded["appearance"] = app
+                            app["input_display_mode"] = "floating_fixed"
+                            self._atomic_write_json(settings_cfg_path, s_loaded)
+                    except Exception as exc:
+                        log.warning(
+                            "Failed to update %s for floating_fixed: %s",
+                            settings_cfg_path,
+                            exc,
+                        )
+        except OSError as exc:
+            log.warning("Failed to save desk position to %s: %s", self._cfg_path, exc)
 
     def process_key(self, key_str: str) -> Optional[dict[str, Any]]:
         return self._take_json(
@@ -519,11 +863,17 @@ class RuhiInputDeskWindow:
         self._on_select_cb: Optional[Callable[[int], None]] = None
         self._on_action_cb: Optional[Callable[[str], None]] = None
         self._on_open_settings_cb: Optional[Callable[[], None]] = None
+        self._on_save_fixed_pos_cb: Optional[Callable[[int, int, bool], None]] = None
+        self.display_mode: str = "smart_auto"
+        self.drag_behavior: str = "temp_nudge"
         self._caret: tuple[int, int, int, int] = (0, 0, 0, 0)
         self._has_valid_caret: bool = False
         self._last_logged_caret: tuple[int, int, int, int] = (-1, -1, -1, -1)
-        self._custom_pos: Optional[tuple[int, int]] = None
+        self._fixed_pos: Optional[tuple[int, int]] = None
+        self._temp_drag_pos: Optional[tuple[int, int]] = None
         self._dragging = False
+        self._drag_moved = False
+        self._drag_origin = (0, 0)
         self._drag_offset = (0, 0)
         self._toast_timer_id: Optional[int] = None
         self._reposition_idle_id: Optional[int] = None
@@ -666,6 +1016,10 @@ class RuhiInputDeskWindow:
 
     def _resolve_appearance_defaults(self, cfg: dict[str, Any]) -> None:
         self.display_mode = str(cfg.get("input_display_mode", "smart_auto")).strip().lower()
+        self.drag_behavior = normalize_desk_drag_behavior(cfg.get("desk_drag_behavior"))
+        parsed_fixed = parse_fixed_desk_pos(cfg)
+        if parsed_fixed is not None:
+            self._fixed_pos = parsed_fixed
         _gx, _gy, gw, gh = self._get_monitor_geometry()
         auto_font, auto_cand, auto_max_chars = compute_auto_desk_defaults(gw, gh)
 
@@ -709,12 +1063,18 @@ class RuhiInputDeskWindow:
     def set_open_settings_cb(self, cb: Optional[Callable[[], None]]) -> None:
         self._on_open_settings_cb = cb
 
+    def set_save_fixed_pos_cb(self, cb: Optional[Callable[[int, int, bool], None]]) -> None:
+        self._on_save_fixed_pos_cb = cb
+
     def _emit_open_settings(self) -> None:
         if self._on_open_settings_cb is not None:
             self._on_open_settings_cb()
 
     def apply_config(self, cfg: dict[str, Any]) -> None:
         self.cfg = cfg
+        self._temp_drag_pos = None
+        self._dragging = False
+        self._drag_moved = False
         self._resolve_appearance_defaults(cfg)
         if hasattr(self, "cand_box"):
             cand_orient = (
@@ -724,33 +1084,26 @@ class RuhiInputDeskWindow:
             )
             self.cand_box.set_orientation(cand_orient)
         self._install_css()
+        if hasattr(self, "win") and self.win.get_visible():
+            self._schedule_layout()
 
     def _install_css(self) -> None:
-        alpha = self.desk_opacity / 100.0
-        if self.is_dark:
-            bg = f"rgba(18, 20, 26, {alpha:.2f})"
-            fg = "#F6F3EC"
-            border = "rgba(210, 174, 109, 0.72)"
-            badge_bg = "rgba(210, 174, 109, 0.22)"
-            badge_fg = "#E6C98F"
-            meta_fg = "rgba(235, 228, 214, 0.65)"
-            sep_bg = "rgba(210, 174, 109, 0.35)"
-            sep_subtle = "rgba(210, 174, 109, 0.16)"
-            cand_active_bg = "rgba(210, 174, 109, 0.30)"
-            cand_active_fg = "#FFFFFF"
-            cand_fg = "#EAE6DC"
-        else:
-            bg = f"rgba(250, 248, 243, {alpha:.2f})"
-            fg = "#1D1B18"
-            border = "rgba(176, 134, 62, 0.78)"
-            badge_bg = "rgba(210, 174, 109, 0.28)"
-            badge_fg = "#6D4F16"
-            meta_fg = "rgba(55, 48, 38, 0.65)"
-            sep_bg = "rgba(176, 134, 62, 0.35)"
-            sep_subtle = "rgba(176, 134, 62, 0.18)"
-            cand_active_bg = "rgba(210, 174, 109, 0.40)"
-            cand_active_fg = "#111111"
-            cand_fg = "#2A2620"
+        tok = get_desk_theme_css(self.is_dark, self.desk_opacity)
+        bg = tok["bg"]
+        fg = tok["fg"]
+        border = tok["border"]
+        badge_bg = tok["badge_bg"]
+        badge_fg = tok["badge_fg"]
+        meta_fg = tok["meta_fg"]
+        sep_bg = tok["sep_bg"]
+        sep_subtle = tok["sep_subtle"]
+        cand_active_bg = tok["cand_active_bg"]
+        cand_active_fg = tok["cand_active_fg"]
+        cand_fg = tok["cand_fg"]
+        caret_col = tok["caret"]
+        ovr_fg = tok["ovr_fg"]
+        corner_r = int(tok.get("corner_radius_px", 16))
+        border_w = float(tok.get("border_width_px", 1.5))
 
         badge_px = max(13, min(20, int(self.cand_font_size * 0.56)))
         meta_px = max(12, min(18, int(self.cand_font_size * 0.50)))
@@ -760,8 +1113,8 @@ class RuhiInputDeskWindow:
         }}
         .ruhi-desk {{
             background-color: {bg};
-            border: 1.5px solid {border};
-            border-radius: 16px;
+            border: {border_w}px solid {border};
+            border-radius: {corner_r}px;
             padding: 14px 22px 12px 22px;
         }}
         .ruhi-comp {{
@@ -772,7 +1125,7 @@ class RuhiInputDeskWindow:
             padding: 2px 4px 4px 2px;
         }}
         .ruhi-caret {{
-            background-color: {"#D2AE6D" if self.is_dark else "#946B26"};
+            background-color: {caret_col};
             border-radius: 1px;
         }}
         .ruhi-sep {{
@@ -820,7 +1173,7 @@ class RuhiInputDeskWindow:
         }}
         .ruhi-ovr {{
             background-color: rgba(235, 130, 66, 0.32);
-            color: {"#FFD3AE" if self.is_dark else "#8A3300"};
+            color: {ovr_fg};
             border: 1px solid rgba(235, 130, 66, 0.78);
             border-radius: 999px;
             padding: 2px 9px;
@@ -870,20 +1223,50 @@ class RuhiInputDeskWindow:
         if event.button == 1:
             wx, wy = self.win.get_position()
             self._dragging = True
+            self._drag_moved = False
+            self._drag_origin = (wx, wy)
             self._drag_offset = (int(event.x_root - wx), int(event.y_root - wy))
             return True
         return False
 
     def _on_status_release(self, _widget: Any, _event: Any) -> bool:
+        was_dragging = self._dragging
+        was_moved = self._drag_moved
         self._dragging = False
+        self._drag_moved = False
+        new_mode, new_fixed, new_temp, save_action = evaluate_desk_drag_release(
+            self.display_mode,
+            self.drag_behavior,
+            self._fixed_pos,
+            self._temp_drag_pos,
+            was_dragging and was_moved,
+        )
+        self.display_mode = new_mode
+        self._fixed_pos = new_fixed
+        self._temp_drag_pos = new_temp
+        if save_action is not None:
+            sx, sy, switched = save_action
+            if switched and not self.cand_box.get_visible():
+                self.meta_label.set_text("↓ 選字 · ↑ 選詞 · Enter 送出 · 拖曳底部固定位置")
+            if self._on_save_fixed_pos_cb is not None:
+                self._on_save_fixed_pos_cb(sx, sy, switched)
         return True
 
     def _on_status_motion(self, _widget: Any, event: Any) -> bool:
         if self._dragging:
             nx = int(event.x_root - self._drag_offset[0])
             ny = int(event.y_root - self._drag_offset[1])
-            self._custom_pos = (nx, ny)
-            self.win.move(nx, ny)
+            if not self._drag_moved and (
+                abs(nx - self._drag_origin[0]) >= 2
+                or abs(ny - self._drag_origin[1]) >= 2
+            ):
+                self._drag_moved = True
+            if self._drag_moved:
+                if self.display_mode == "floating_fixed":
+                    self._fixed_pos = (nx, ny)
+                else:
+                    self._temp_drag_pos = (nx, ny)
+                self.win.move(nx, ny)
             return True
         return False
 
@@ -901,9 +1284,14 @@ class RuhiInputDeskWindow:
         display = Gdk.Display.get_default()
         if display is None:
             return (0, 0, 1920, 1080)
-        mon = None
-        if self._has_valid_caret:
-            mon = display.get_monitor_at_point(self._caret[0], self._caret[1])
+        ref_pt: Optional[tuple[int, int]] = None
+        if self.display_mode == "floating_fixed" and self._fixed_pos is not None:
+            ref_pt = self._fixed_pos
+        elif self._temp_drag_pos is not None:
+            ref_pt = self._temp_drag_pos
+        elif self._has_valid_caret:
+            ref_pt = (self._caret[0], self._caret[1])
+        mon = display.get_monitor_at_point(ref_pt[0], ref_pt[1]) if ref_pt is not None else None
         if mon is None:
             mon = display.get_primary_monitor() or display.get_monitor(0)
         if mon is None:
@@ -974,38 +1362,24 @@ class RuhiInputDeskWindow:
             return False
         gx, gy, gw, gh = self._get_monitor_geometry()
         max_w = max(320, gw - 32)
+        compact_bar = not self.comp_overlay.get_visible() and not self.cand_box.get_visible()
         _min_w, nat_w = self.card.get_preferred_width()
-        win_w = max(320, min(nat_w, max_w))
+        win_w = max(220 if compact_bar else 320, min(nat_w, max_w))
         _min_h, nat_h = self.card.get_preferred_height_for_width(win_w)
-        win_h = max(nat_h, 58)
+        win_h = max(nat_h, 36 if compact_bar else 58)
         self.win.resize(win_w, win_h)
 
-        if self._custom_pos is not None:
-            # Keep user-dragged left edge fixed; if near bottom half, expand upward cleanly
-            tx, ty = self._custom_pos
-        elif self.display_mode != "floating_fixed" and self._has_valid_caret:
-            cx, cy, _cw, ch = self._caret
-            # Spec Rule 1: Top-left aligned to target caret bottom edge if it fits completely
-            tx = cx
-            if tx + win_w > gx + gw - 8:
-                tx = max(gx + 8, gx + gw - win_w - 8)
-            below_y = cy + max(ch, 20) + 4
-            if below_y + win_h <= gy + gh - 8:
-                ty = below_y
-            else:
-                # Spec Rule 2: Cannot fit below -> bottom-left aligned to target cell top-left!
-                ty = cy - win_h - 4
-        else:
-            # Fallback when app does not expose global caret coordinates (e.g. pure Wayland surface):
-            # Anchor left edge steadily (never re-center on every char!) and grow upward from bottom anchor.
-            ref_w = min(max_w, int(self.max_comp_chars * self.font_size * 1.02) + 52)
-            tx = gx + max(16, (gw - ref_w) // 2)
-            if tx + win_w > gx + gw - 16:
-                tx = max(gx + 16, gx + gw - win_w - 16)
-            ty = gy + gh - win_h - 110
-
-        tx = max(gx + 8, min(tx, gx + gw - win_w - 8))
-        ty = max(gy + 8, min(ty, gy + gh - win_h - 8))
+        tx, ty = resolve_desk_position(
+            self.display_mode,
+            self._fixed_pos,
+            self._temp_drag_pos,
+            self._has_valid_caret,
+            self._caret,
+            (gx, gy, gw, gh),
+            (win_w, win_h),
+            self.max_comp_chars,
+            self.font_size,
+        )
         self.win.move(tx, ty)
         self._update_caret_overlay()
         return False
@@ -1018,6 +1392,7 @@ class RuhiInputDeskWindow:
     def show_mode_toast(self, mode_badge: str, fullwidth_mode: bool) -> None:
         """Briefly show a 1.2s mini status capsule when switching modes on an empty buffer."""
         self._cancel_toast_timer()
+        self._temp_drag_pos = None
         self.comp_overlay.hide()
         self.comp_label.hide()
         self.caret_bar.hide()
@@ -1061,6 +1436,7 @@ class RuhiInputDeskWindow:
         fullwidth_mode: bool,
         on_select: Callable[[int], None],
         on_action: Optional[Callable[[str], None]] = None,
+        inline_mode: bool = False,
     ) -> None:
         self._cancel_toast_timer()
         self._on_select_cb = on_select
@@ -1077,8 +1453,8 @@ class RuhiInputDeskWindow:
 
         self._insert_mode = bool(snap.get("insert_mode", True))
 
-        # Row 1 (Top): Composition text
-        if display_text:
+        # Row 1 (Top): Composition text (hidden in inline compatibility mode)
+        if display_text and not inline_mode:
             cursor_pos = int(snap.get("cursor_pos", len(display_text)))
             sel_start = int(snap.get("selection_start", -1)) if composed else -1
             sel_end = int(snap.get("selection_end", -1)) if composed else -1
@@ -1088,6 +1464,7 @@ class RuhiInputDeskWindow:
             self.comp_label.show()
             self._update_caret_overlay()
         else:
+            self._caret_byte_idx = None
             self.comp_overlay.hide()
             self.comp_label.hide()
             self.caret_bar.hide()
@@ -1097,7 +1474,8 @@ class RuhiInputDeskWindow:
             self.cand_box.remove(child)
 
         candidates = snap.get("candidates") or []
-        if show_candidates and isinstance(candidates, list) and candidates:
+        has_visible_cands = bool(show_candidates and isinstance(candidates, list) and candidates)
+        if has_visible_cands:
             page_size = int(snap.get("page_size", 9))
             eff_page_size = page_size if 1 <= page_size <= 10 else 9
             cand_idx = int(snap.get("candidate_idx", 0))
@@ -1133,7 +1511,10 @@ class RuhiInputDeskWindow:
                 ev.connect("button-press-event", self._make_cand_click(global_idx))
                 self.cand_box.pack_start(ev, False, False, 0)
 
-            self.cand_sep.show()
+            if inline_mode:
+                self.cand_sep.hide()
+            else:
+                self.cand_sep.show()
             self.cand_box.show_all()
         else:
             status_msg = str(snap.get("status_message") or "").strip()
@@ -1143,8 +1524,14 @@ class RuhiInputDeskWindow:
                 self.meta_label.set_text(status_msg)
             elif sel_s >= 0 and sel_e > sel_s:
                 self.meta_label.set_text("Enter 加／退詞 · Shift+Enter 抑制 · Esc 取消標記")
+            elif inline_mode:
+                self.meta_label.set_text("↓ 選字 · Enter 送出 · 點右側 ⚙ 開啟設定")
+            elif self.display_mode == "floating_fixed":
+                self.meta_label.set_text("↓ 選字 · ↑ 選詞 · Enter 送出 · 拖曳底部固定位置")
+            elif self.drag_behavior == "switch_to_fixed":
+                self.meta_label.set_text("↓ 選字 · ↑ 選詞 · Enter 送出 · 拖曳底部切換固定")
             else:
-                self.meta_label.set_text("↓ 選字 · ↑ 選詞 · Enter 送出 · 拖曳底部可移動")
+                self.meta_label.set_text("↓ 選字 · ↑ 選詞 · Enter 送出 · 拖曳底部可暫移")
             self.cand_sep.hide()
             self.cand_box.hide()
 
@@ -1160,7 +1547,10 @@ class RuhiInputDeskWindow:
             self.ins_label.set_text("覆蓋")
             ctx_ins.remove_class("ruhi-ins")
             ctx_ins.add_class("ruhi-ovr")
-        self.status_sep.show()
+        if not inline_mode or has_visible_cands:
+            self.status_sep.show()
+        else:
+            self.status_sep.hide()
         self.status_ev.show_all()
         if has_buffer:
             self.lock_btn.show()
@@ -1185,6 +1575,9 @@ class RuhiInputDeskWindow:
 
     def hide(self) -> None:
         self._cancel_toast_timer()
+        self._dragging = False
+        self._drag_moved = False
+        self._temp_drag_pos = None
         self.win.hide()
 
     def destroy(self) -> None:
@@ -1488,12 +1881,13 @@ class RuhiIBusEngine(IBus.Engine):
                     self._bridge.config_dict.get("input_display_mode", "smart_auto")
                 ).strip().lower()
                 self._use_floating_desk = GTK_AVAILABLE and (mode_cfg != "inline_underline")
-                if self._use_floating_desk:
+                if GTK_AVAILABLE:
                     self._desk = get_shared_desk(self._bridge.config_dict)
                     if self._desk is None:
                         self._use_floating_desk = False
                     else:
                         self._desk.set_open_settings_cb(self._open_settings)
+                        self._desk.set_save_fixed_pos_cb(self._bridge.save_desk_position)
                 snap = self._bridge.get_state()
                 if snap:
                     self._sync_cached_state(snap)
@@ -1520,10 +1914,12 @@ class RuhiIBusEngine(IBus.Engine):
         if self._desk is not None:
             self._desk.apply_config(bridge.config_dict)
             self._desk.set_open_settings_cb(self._open_settings)
-        elif self._use_floating_desk and GTK_AVAILABLE:
+            self._desk.set_save_fixed_pos_cb(bridge.save_desk_position)
+        elif GTK_AVAILABLE:
             self._desk = get_shared_desk(bridge.config_dict)
             if self._desk is not None:
                 self._desk.set_open_settings_cb(self._open_settings)
+                self._desk.set_save_fixed_pos_cb(bridge.save_desk_position)
         self._sync_cached_state(snap)
         self._refresh_status_props()
 
@@ -1610,20 +2006,38 @@ class RuhiIBusEngine(IBus.Engine):
                     self._on_desk_candidate_clicked,
                     self._on_desk_action_clicked,
                 )
+        elif self._desk is not None:
+            self._update_inline_preedit_only(snap)
+            self.hide_auxiliary_text()
+            self.hide_lookup_table()
+            if (
+                is_mode_toggle
+                and not self._has_buffer
+                and not snap.get("show_candidates", False)
+            ):
+                self._desk.show_mode_toast(self._mode_badge, self._fullwidth_mode)
+            else:
+                self._desk.update(
+                    snap,
+                    self._mode_badge,
+                    self._fullwidth_mode,
+                    self._on_desk_candidate_clicked,
+                    self._on_desk_action_clicked,
+                    inline_mode=True,
+                )
         else:
-            if self._desk is not None:
-                self._desk.hide()
             self._apply_inline_ibus_ui(snap)
 
         if prev_badge != self._mode_badge or prev_fw != self._fullwidth_mode:
             self._refresh_status_props()
 
-    def _apply_inline_ibus_ui(self, snap: dict[str, Any]) -> None:
+    def _update_inline_preedit_only(self, snap: dict[str, Any]) -> tuple[str, int, int]:
         has_buffer = self._has_buffer
-        show_candidates = bool(snap.get("show_candidates", False))
         composed = snap.get("composed", "") or ""
         preedit_raw = snap.get("preedit", "") or ""
         display_text = composed if composed else preedit_raw
+        sel_start = -1
+        sel_end = -1
 
         if has_buffer and display_text:
             text_len = len(display_text)
@@ -1647,6 +2061,12 @@ class RuhiIBusEngine(IBus.Engine):
             )
         else:
             self.hide_preedit_text()
+        return (composed, sel_start, sel_end)
+
+    def _apply_inline_ibus_ui(self, snap: dict[str, Any]) -> None:
+        has_buffer = self._has_buffer
+        show_candidates = bool(snap.get("show_candidates", False))
+        composed, sel_start, sel_end = self._update_inline_preedit_only(snap)
 
         status_msg = str(snap.get("status_message") or "").strip()
         if has_buffer or show_candidates or status_msg:
@@ -1655,7 +2075,7 @@ class RuhiIBusEngine(IBus.Engine):
             elif composed and sel_start >= 0 and sel_end > sel_start:
                 aux = f"[如喜 | {self._mode_badge}{'·全' if self._fullwidth_mode else ''}] Enter 加／退詞 · Shift+Enter 抑制"
             else:
-                aux = f"[如喜 | {self._mode_badge}{'·全' if self._fullwidth_mode else ''}]"
+                aux = f"[如喜 | {self._mode_badge}{'·全' if self._fullwidth_mode else ''}] 設定：系統列輸入法選單 → ⚙ 如喜偏好設定中心"
             self.update_auxiliary_text(IBus.Text.new_from_string(aux), True)
         else:
             self.hide_auxiliary_text()
@@ -1740,10 +2160,11 @@ class RuhiIBusEngine(IBus.Engine):
             self._apply_snapshot(bridge.toggle_fullwidth(), is_mode_toggle=True)
         elif prop_name == "DeskMode" and GTK_AVAILABLE:
             self._use_floating_desk = not self._use_floating_desk
-            if self._use_floating_desk and self._desk is None:
+            if self._desk is None:
                 self._desk = get_shared_desk(bridge.config_dict)
             if self._desk is not None:
                 self._desk.set_open_settings_cb(self._open_settings)
+                self._desk.set_save_fixed_pos_cb(bridge.save_desk_position)
             self._clear_ui()
             self._apply_snapshot(bridge.get_state())
             self._refresh_status_props()
@@ -2121,7 +2542,84 @@ def _self_test() -> int:
     assert evaluate_shift_release("capslock_and_long_shift", 0.36, False)
     assert not evaluate_shift_release("capslock_and_long_shift", 0.50, True)
 
-    # 3. Session C-ABI typing + commit sanity check
+    # 3. Fixed desk config parsing & position resolution assertions
+    assert parse_fixed_desk_pos({}) is None
+    assert parse_fixed_desk_pos({"desk_x": True, "desk_y": 200}) is None
+    assert parse_fixed_desk_pos({"desk_x": 410, "desk_y": 620.4}) == (410, 620)
+
+    mon = (0, 0, 1920, 1080)
+    win = (400, 140)
+    caret = (300, 200, 2, 24)
+    # Switching back to smart_auto / floating_follow with a saved fixed_pos and cleared temp_drag_pos follows caret
+    assert resolve_desk_position("smart_auto", (500, 300), None, True, caret, mon, win, 15, 64) == (300, 228)
+    assert resolve_desk_position("floating_follow", (500, 300), None, True, caret, mon, win, 15, 64) == (300, 228)
+    # Temporary drag during an active composition overrides caret until cleared
+    assert resolve_desk_position("smart_auto", (500, 300), (650, 400), True, caret, mon, win, 15, 64) == (650, 400)
+    # floating_fixed uses fixed_pos even when valid caret is present; None falls back to bottom-center anchor
+    assert resolve_desk_position("floating_fixed", (500, 300), None, True, caret, mon, win, 15, 64) == (500, 300)
+    fb_pos = resolve_desk_position("floating_fixed", None, None, True, caret, mon, win, 15, 64)
+    assert fb_pos != (300, 228) and fb_pos[1] == 1080 - 140 - 110
+    # Caret near bottom flips desk above caret
+    assert resolve_desk_position("smart_auto", None, None, True, (300, 980, 2, 24), mon, win, 15, 64) == (300, 980 - 140 - 4)
+    # Clamping to monitor bounds
+    assert resolve_desk_position("floating_fixed", (-50, 5000), None, False, (0, 0, 0, 0), mon, win, 15, 64) == (8, 1080 - 140 - 8)
+    assert resolve_desk_position("floating_fixed", (5000, -20), None, False, (0, 0, 0, 0), mon, win, 15, 64) == (1920 - 400 - 8, 8)
+    # inline_underline follows caret even if fixed_pos is set
+    assert resolve_desk_position("inline_underline", (500, 300), None, True, caret, mon, win, 15, 64) == (300, 228)
+
+    # 3b. Drag behavior normalization & release state-transition assertions
+    assert normalize_desk_drag_behavior(None) == "temp_nudge"
+    assert normalize_desk_drag_behavior("temp_nudge") == "temp_nudge"
+    assert normalize_desk_drag_behavior("switch_to_fixed") == "switch_to_fixed"
+    assert normalize_desk_drag_behavior("pin_on_drag") == "switch_to_fixed"
+    assert normalize_desk_drag_behavior("unknown") == "temp_nudge"
+
+    assert evaluate_desk_drag_release("smart_auto", "temp_nudge", (100, 100), (620, 410), True) == (
+        "smart_auto",
+        (100, 100),
+        (620, 410),
+        None,
+    )
+    assert evaluate_desk_drag_release("smart_auto", "switch_to_fixed", (100, 100), (620, 410), True) == (
+        "floating_fixed",
+        (620, 410),
+        None,
+        (620, 410, True),
+    )
+    assert evaluate_desk_drag_release("floating_follow", "switch_to_fixed", None, (700, 500), True) == (
+        "floating_fixed",
+        (700, 500),
+        None,
+        (700, 500, True),
+    )
+    assert evaluate_desk_drag_release("inline_underline", "switch_to_fixed", (100, 100), (620, 410), True) == (
+        "inline_underline",
+        (100, 100),
+        (620, 410),
+        None,
+    )
+    assert evaluate_desk_drag_release("floating_fixed", "temp_nudge", (620, 410), None, True) == (
+        "floating_fixed",
+        (620, 410),
+        None,
+        (620, 410, False),
+    )
+    assert evaluate_desk_drag_release("smart_auto", "switch_to_fixed", (100, 100), (620, 410), False) == (
+        "smart_auto",
+        (100, 100),
+        (620, 410),
+        None,
+    )
+
+    # 3c. Unified Rust SSOT theme palette tokens via libruhi_session.so
+    assert _get_desk_ui_lib() is not None, "libruhi_session.so must expose ruhi_desk_* C-ABI"
+    dark_css = get_desk_theme_css(True, 85)
+    light_css = get_desk_theme_css(False, 85)
+    assert dark_css["border"] == "#A38552", f"unexpected dark border: {dark_css}"
+    assert light_css["border"] == "#B0863E", f"unexpected light border: {light_css}"
+    assert dark_css["bg"] == "rgba(18, 20, 26, 0.85)"
+
+    # 4. Session C-ABI typing + commit sanity check
     bridge = get_shared_bridge()
     try:
         st0 = bridge.get_state()

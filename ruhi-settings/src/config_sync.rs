@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AppearanceSettings {
     pub input_display_mode: String,
+    #[serde(default = "default_desk_drag_behavior")]
+    pub desk_drag_behavior: String,
     pub orientation: String,
     pub font_size: i32,
     #[serde(default = "default_candidate_font_size")]
@@ -82,10 +84,19 @@ fn default_desk_opacity() -> i32 {
     95
 }
 
+pub fn default_desk_drag_behavior() -> String {
+    "temp_nudge".to_string()
+}
+
+pub fn normalize_desk_drag_behavior(raw: &str) -> String {
+    ruhi::desk_ui::normalize_desk_drag_behavior(raw).to_string()
+}
+
 impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             input_display_mode: "smart_auto".to_string(),
+            desk_drag_behavior: default_desk_drag_behavior(),
             orientation: "horizontal".to_string(),
             font_size: 32,
             candidate_font_size: 24,
@@ -749,6 +760,9 @@ fn merge_settings_from_value(settings: &mut RuhiSettings, val: &Value) {
         if let Some(v) = app.get("input_display_mode").and_then(Value::as_str) {
             settings.appearance.input_display_mode = v.to_string();
         }
+        if let Some(v) = app.get("desk_drag_behavior").and_then(Value::as_str) {
+            settings.appearance.desk_drag_behavior = normalize_desk_drag_behavior(v);
+        }
         if let Some(v) = app.get("orientation").and_then(Value::as_str) {
             settings.appearance.orientation = v.to_string();
         }
@@ -1003,6 +1017,9 @@ fn merge_settings_from_value(settings: &mut RuhiSettings, val: &Value) {
 fn sync_from_flat_map(settings: &mut RuhiSettings, map: &Map<String, Value>) {
     if let Some(v) = map.get("input_display_mode").and_then(Value::as_str) {
         settings.appearance.input_display_mode = v.to_string();
+    }
+    if let Some(v) = map.get("desk_drag_behavior").and_then(Value::as_str) {
+        settings.appearance.desk_drag_behavior = normalize_desk_drag_behavior(v);
     }
     if let Some(v) = map.get("orientation").and_then(Value::as_str) {
         settings.appearance.orientation = v.to_string();
@@ -1266,6 +1283,8 @@ pub fn mount_single_keyboard_mode_only(settings: &mut RuhiSettings, code: &str) 
 /// 儲存 `settings_config.json` 並同步所有 `config.json` 路徑（供 `ruhi-tsf` 即時讀取）
 pub fn save_settings(root: &Path, settings: &mut RuhiSettings) -> Result<(), String> {
     ensure_keyboard_modes_consistent(settings);
+    settings.appearance.desk_drag_behavior =
+        normalize_desk_drag_behavior(&settings.appearance.desk_drag_behavior);
     settings.grammar.classical_mode = normalize_classical_mode(&settings.grammar.classical_mode);
     settings.grammar.variant_preset = normalize_variant_preset(&settings.grammar.variant_preset);
     settings.grammar.neural_reranker_lambda = settings.grammar.neural_reranker_lambda.clamp(0.1, 10.0);
@@ -1319,6 +1338,12 @@ pub fn save_settings(root: &Path, settings: &mut RuhiSettings) -> Result<(), Str
         map.insert(
             "input_display_mode".to_string(),
             json!(settings.appearance.input_display_mode),
+        );
+        map.insert(
+            "desk_drag_behavior".to_string(),
+            json!(normalize_desk_drag_behavior(
+                &settings.appearance.desk_drag_behavior
+            )),
         );
         map.insert(
             "orientation".to_string(),
@@ -2033,6 +2058,57 @@ mod tests {
         let reloaded = load_settings(&tmp_dir);
         assert_eq!(reloaded.keyboard.mode_switch_key, "shift");
         assert_eq!(reloaded.keyboard.backspace_mode, "char");
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_desk_drag_behavior_config_roundtrip() {
+        assert_eq!(
+            normalize_desk_drag_behavior("switch_to_fixed"),
+            "switch_to_fixed"
+        );
+        assert_eq!(
+            normalize_desk_drag_behavior("pin_on_drag"),
+            "switch_to_fixed"
+        );
+        assert_eq!(normalize_desk_drag_behavior("temp_nudge"), "temp_nudge");
+        assert_eq!(normalize_desk_drag_behavior("unknown"), "temp_nudge");
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "ruhi_settings_drag_behavior_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+
+        let mut loaded = load_settings(&tmp_dir);
+        assert_eq!(loaded.appearance.desk_drag_behavior, "temp_nudge");
+
+        loaded.appearance.desk_drag_behavior = "switch_to_fixed".to_string();
+        save_settings(&tmp_dir, &mut loaded).unwrap();
+
+        let saved_flat: Value =
+            serde_json::from_str(&fs::read_to_string(tmp_dir.join("config.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            saved_flat.get("desk_drag_behavior"),
+            Some(&json!("switch_to_fixed"))
+        );
+
+        let saved_nested: Value = serde_json::from_str(
+            &fs::read_to_string(tmp_dir.join("settings_config.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            saved_nested
+                .get("appearance")
+                .and_then(|a| a.get("desk_drag_behavior")),
+            Some(&json!("switch_to_fixed"))
+        );
+
+        let reloaded = load_settings(&tmp_dir);
+        assert_eq!(reloaded.appearance.desk_drag_behavior, "switch_to_fixed");
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

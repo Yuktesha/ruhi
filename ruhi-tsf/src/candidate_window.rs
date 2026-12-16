@@ -764,9 +764,79 @@ impl CandidateState {
     }
 }
 
+pub(crate) fn desk_border_colorref(is_dark: bool) -> u32 {
+    ruhi::desk_ui::DeskThemePalette::for_theme(is_dark)
+        .border
+        .to_colorref_bgr()
+}
+
 static IS_DRAGGING: AtomicBool = AtomicBool::new(false);
+static DRAG_MOVED: AtomicBool = AtomicBool::new(false);
 static DRAG_START_CURSOR: Mutex<(i32, i32)> = Mutex::new((0, 0));
 static DRAG_START_WINDOW: Mutex<(i32, i32)> = Mutex::new((0, 0));
+static TEMP_DRAG_POS: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+
+fn current_temp_drag_pos() -> Option<(i32, i32)> {
+    TEMP_DRAG_POS.lock().map(|g| *g).unwrap_or(None)
+}
+
+fn set_temp_drag_pos(pos: Option<(i32, i32)>) {
+    if let Ok(mut g) = TEMP_DRAG_POS.lock() {
+        *g = pos;
+    }
+}
+
+pub(crate) fn evaluate_desk_drag_release(
+    display_mode: &str,
+    drag_behavior: &str,
+    fixed_pos: (i32, i32),
+    temp_drag_pos: Option<(i32, i32)>,
+    moved: bool,
+) -> (&'static str, (i32, i32), Option<(i32, i32)>, Option<(i32, i32, bool)>) {
+    let decision = ruhi::desk_ui::evaluate_desk_drag_release(&ruhi::desk_ui::DeskDragReleaseInput {
+        display_mode: display_mode.to_string(),
+        drag_behavior: drag_behavior.to_string(),
+        fixed_pos: Some(ruhi::desk_ui::DeskPos {
+            x: fixed_pos.0,
+            y: fixed_pos.1,
+        }),
+        temp_drag_pos: temp_drag_pos.map(|(x, y)| ruhi::desk_ui::DeskPos { x, y }),
+        moved,
+    });
+    let norm_mode = ruhi::desk_ui::normalize_desk_display_mode(&decision.display_mode);
+    let out_fixed = decision
+        .fixed_pos
+        .map(|p| (p.x, p.y))
+        .unwrap_or(fixed_pos);
+    let out_temp = decision.temp_drag_pos.map(|p| (p.x, p.y));
+    let out_save = decision
+        .save_action
+        .map(|a| (a.x, a.y, a.switch_to_fixed));
+    (norm_mode, out_fixed, out_temp, out_save)
+}
+
+fn finish_desk_drag() {
+    let moved = DRAG_MOVED.swap(false, Ordering::SeqCst);
+    let (mode, fixed_x, fixed_y) = read_candidate_state(|s| {
+        (s.input_display_mode.clone(), s.fixed_x, s.fixed_y)
+    })
+    .unwrap_or_else(|_| ("smart_auto".to_string(), 350, 550));
+    let beh = crate::service::current_desk_drag_behavior();
+    let temp_pos = current_temp_drag_pos();
+    let (_new_mode, _new_fixed, new_temp, save_action) =
+        evaluate_desk_drag_release(&mode, beh, (fixed_x, fixed_y), temp_pos, moved);
+    set_temp_drag_pos(new_temp);
+    if let Some((sx, sy, switched)) = save_action {
+        if switched {
+            let _ = write_candidate_state(|s| {
+                s.input_display_mode = "floating_fixed".to_string();
+                s.fixed_x = sx;
+                s.fixed_y = sy;
+            });
+        }
+        save_desk_position_with_mode(sx, sy, switched);
+    }
+}
 
 fn default_candidate_state() -> CandidateState {
     CandidateState {
@@ -960,7 +1030,11 @@ impl CandidateWindow {
             })
             .unwrap_or(95);
             apply_window_opacity(hwnd, init_opacity);
-            crate::about_dialog::apply_dwm_window_theme(hwnd, is_dark_theme);
+            crate::about_dialog::apply_dwm_window_theme_with_border(
+                hwnd,
+                is_dark_theme,
+                Some(desk_border_colorref(is_dark_theme)),
+            );
             TLS_BOUND_HWND.with(|c| c.set(hwnd.0 as isize));
 
             // 徹底移除舊版隱藏於「^」溢位匣之 Shell_NotifyIconW 圖示，將功能 100% 整合至右下角工作列 TSF 圖示本身
@@ -984,6 +1058,7 @@ impl CandidateWindow {
     }
 
     fn apply_config_to_state(state: &mut CandidateState, cfg: &RuhiConfig, is_dark: bool, dpi_scale: Option<f32>) -> u32 {
+        set_temp_drag_pos(None);
         if let Some(ds) = dpi_scale {
             state.dpi_scale = ds;
         }
@@ -1039,7 +1114,11 @@ impl CandidateWindow {
             })
             .unwrap_or(95);
             apply_window_opacity(self.hwnd, opacity);
-            crate::about_dialog::apply_dwm_window_theme(self.hwnd, is_dark);
+            crate::about_dialog::apply_dwm_window_theme_with_border(
+                self.hwnd,
+                is_dark,
+                Some(desk_border_colorref(is_dark)),
+            );
             TLS_BOUND_HWND.with(|c| c.set(hwnd_val));
             logger::log(&format!(
                 "CandidateWindow rebound WndProc & TLS to current module: hwnd={:?}, dpi={}",
@@ -1078,7 +1157,11 @@ impl CandidateWindow {
         .unwrap_or(95);
         unsafe {
             apply_window_opacity(self.hwnd, opacity);
-            crate::about_dialog::apply_dwm_window_theme(self.hwnd, is_dark);
+            crate::about_dialog::apply_dwm_window_theme_with_border(
+                self.hwnd,
+                is_dark,
+                Some(desk_border_colorref(is_dark)),
+            );
         }
     }
 
@@ -1430,8 +1513,18 @@ impl CandidateWindow {
         let cand_font_h = (state.candidate_font_size * 0.9 * dpi_scale).clamp(13.0 * dpi_scale, 68.0 * dpi_scale);
 
         let (resolved_cx, resolved_cy) = Self::resolve_valid_caret_or_cursor(state, caret_x, caret_y);
-        let ref_x = if state.input_display_mode == "floating_fixed" { state.fixed_x } else { resolved_cx };
-        let ref_y = if state.input_display_mode == "floating_fixed" { state.fixed_y } else { resolved_cy };
+        let temp_pos = if state.input_display_mode == "floating_fixed" {
+            None
+        } else {
+            current_temp_drag_pos()
+        };
+        let (ref_x, ref_y) = if state.input_display_mode == "floating_fixed" {
+            (state.fixed_x, state.fixed_y)
+        } else if let Some((tx, ty)) = temp_pos {
+            (tx, ty)
+        } else {
+            (resolved_cx, resolved_cy)
+        };
         let (screen_l, screen_t, screen_r, screen_b) = Self::get_monitor_work_area(ref_x, ref_y);
         let screen_avail_w = ((screen_r - screen_l) - 16).max(320) as f32;
 
@@ -1525,36 +1618,36 @@ impl CandidateWindow {
         let single_line_height = single_row1_h + row2_h + row_coach_h + row_tuner_h + row3_h + (16.0 * dpi_scale) as i32;
         let extra_grow_h = (height - single_line_height).max(0);
 
-        let min_x = screen_l + 8;
-        let max_x = (screen_r - width - 8).max(min_x);
-        let min_y = screen_t + 8;
-        let max_y = (screen_b - height - 8).max(min_y);
+        let caret_line_h = (28.0 * dpi_scale).round() as i32;
+        let resolved = ruhi::desk_ui::resolve_desk_position(&ruhi::desk_ui::DeskPositionInput {
+            display_mode: state.input_display_mode.clone(),
+            fixed_pos: Some(ruhi::desk_ui::DeskPos {
+                x: state.fixed_x,
+                y: state.fixed_y,
+            }),
+            temp_drag_pos: temp_pos.map(|(x, y)| ruhi::desk_ui::DeskPos { x, y }),
+            has_valid_caret: true,
+            caret: ruhi::desk_ui::DeskRect {
+                x: resolved_cx,
+                y: resolved_cy - caret_line_h,
+                w: 0,
+                h: caret_line_h,
+            },
+            caret_gap: 0,
+            extra_grow_h,
+            monitor: ruhi::desk_ui::DeskRect {
+                x: screen_l,
+                y: screen_t,
+                w: (screen_r - screen_l).max(320),
+                h: (screen_b - screen_t).max(240),
+            },
+            win_w: width,
+            win_h: height,
+            max_comp_chars: configured_max_chars as i32,
+            font_size: state.font_size.round() as i32,
+        });
 
-        let (final_x, final_y) = if state.input_display_mode == "floating_fixed" {
-            let fx = state.fixed_x.clamp(min_x, max_x);
-            let screen_mid_y = (screen_t + screen_b) / 2;
-            let raw_fy = if state.fixed_y >= screen_mid_y {
-                state.fixed_y - extra_grow_h
-            } else {
-                state.fixed_y
-            };
-            let fy = raw_fy.clamp(min_y, max_y);
-            (fx, fy)
-        } else {
-            // 精確跨平台定位規格：
-            // 1. 可完整顯示於游標下方時：輸入座左上角對齊目標游標下緣 (resolved_cx, resolved_cy)
-            // 2. 下方無法完整顯示時：輸入座左下角對齊目標文字格左上角 (resolved_cy - caret_line_h - height)
-            let fx = resolved_cx.clamp(min_x, max_x);
-            let caret_line_h = (28.0 * dpi_scale).round() as i32;
-            let fy = if resolved_cy + height > screen_b - 8 {
-                (resolved_cy - caret_line_h - height).clamp(min_y, max_y)
-            } else {
-                resolved_cy.clamp(min_y, max_y)
-            };
-            (fx, fy)
-        };
-
-        (final_x, final_y, width, height)
+        (resolved.x, resolved.y, width, height)
     }
 
     /// 顯示如喜輸入座 (RuhI Floating Input Desk) — 支援多行自動換行、獨立字級、透明度與內嵌即時調校列
@@ -1720,6 +1813,7 @@ impl CandidateWindow {
     }
 
     pub fn hide(&mut self) {
+        set_temp_drag_pos(None);
         let _ = write_candidate_state(|state| {
             state.composition_text.clear();
             state.pending_syllable.clear();
@@ -1945,19 +2039,62 @@ pub unsafe fn apply_window_opacity(hwnd: HWND, opacity_pct: u32) {
     let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
 }
 
-pub fn save_desk_position(x: i32, y: i32) {
+pub fn save_desk_position_with_mode(x: i32, y: i32, switch_to_fixed: bool) {
     let paths = crate::service::RuhiPaths::resolve();
-    if paths.config.exists() {
-        if let Ok(content) = std::fs::read_to_string(&paths.config) {
-            if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(content.trim_start_matches('\u{feff}')) {
-                val["desk_x"] = serde_json::Value::from(x);
-                val["desk_y"] = serde_json::Value::from(y);
-                if let Ok(new_content) = serde_json::to_string_pretty(&val) {
-                    let _ = std::fs::write(&paths.config, new_content);
+    let mut flat_targets = vec![
+        paths.config.clone(),
+        paths.sandbox_dir.join("scripts").join("config.json"),
+        paths.sandbox_dir.join("dist").join("config.json"),
+    ];
+    flat_targets.dedup();
+
+    for cfg_path in &flat_targets {
+        if cfg_path.exists() {
+            if let Ok(content) = std::fs::read_to_string(cfg_path) {
+                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(content.trim_start_matches('\u{feff}')) {
+                    val["desk_x"] = serde_json::Value::from(x);
+                    val["desk_y"] = serde_json::Value::from(y);
+                    if switch_to_fixed {
+                        val["input_display_mode"] = serde_json::Value::from("floating_fixed");
+                    }
+                    if let Ok(new_content) = serde_json::to_string_pretty(&val) {
+                        let _ = std::fs::write(cfg_path, new_content);
+                    }
                 }
             }
         }
     }
+
+    if switch_to_fixed {
+        let mut studio_targets = vec![
+            paths.sandbox_dir.join("settings_config.json"),
+            paths.sandbox_dir.join("scripts").join("settings_config.json"),
+            paths.sandbox_dir.join("dist").join("settings_config.json"),
+        ];
+        studio_targets.dedup();
+        for st_path in &studio_targets {
+            if st_path.exists() {
+                if let Ok(content) = std::fs::read_to_string(st_path) {
+                    if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(content.trim_start_matches('\u{feff}')) {
+                        if let Some(app) = val.get_mut("appearance").and_then(|v| v.as_object_mut()) {
+                            app.insert(
+                                "input_display_mode".to_string(),
+                                serde_json::Value::from("floating_fixed"),
+                            );
+                            if let Ok(new_content) = serde_json::to_string_pretty(&val) {
+                                let _ = std::fs::write(st_path, new_content);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        crate::service::invalidate_config_cache();
+    }
+}
+
+pub fn save_desk_position(x: i32, y: i32) {
+    save_desk_position_with_mode(x, y, false);
 }
 
 /// 將輸入座 UI 上直接調整之字體大小、候選字體大小、透明度與單行最大字數即時寫入 config.json 與 settings_config.json
@@ -2861,39 +2998,20 @@ unsafe fn paint_candidate_window(hwnd: HWND, hdc: HDC) {
     }
     let old_bmp = SelectObject(mem_dc, mem_bmp);
 
-    // 【跨平台統一深曜石＋香檳金調色盤 (Aligned with Linux RuhI Input Desk #D2AE6D)】
-    let (bg_main, bg_comp, bg_cand, ink_primary, ink_secondary, ink_muted, accent_commit, accent_blue, accent_num, border_color) = if state.is_dark_theme {
-        (
-            COLORREF(0x001A1412), // #12141A 深曜石主底色
-            COLORREF(0x00221A17), // #171A22 組字區底色
-            COLORREF(0x001F1714), // #14171F 候選欄底色
-            COLORREF(0x00DCE6EA), // #EAE6DC 溫潤象牙主墨色 (候選字)
-            COLORREF(0x008FC9E6), // #E6C98F 香檳金副墨色 (如喜 · 通/許)
-            COLORREF(0x0094A0A8), // #A8A094 暖石淡墨色 (狀態列提示)
-            COLORREF(0x00ECF3F6), // #F6F3EC 柔白象牙組字色 (高辨識度大字)
-            COLORREF(0x0029566E), // #6E5629 古銅金選中底色 (配白字高對比)
-            COLORREF(0x006DAED2), // #D2AE6D 品牌金 (候選序號與游標)
-            COLORREF(0x005285A3), // #A38552 典雅金邊框
-        )
-    } else {
-        (
-            COLORREF(0x00F3F8FA), // #FAF8F3 溫潤宣紙底色
-            COLORREF(0x00F7FBFF), // #FFFBF7 組字區底色
-            COLORREF(0x00EBEFF2), // #F2EFEB 候選欄底色
-            COLORREF(0x0020262A), // #2A2620 暖炭主墨色
-            COLORREF(0x00164F6D), // #6D4F16 深金徽章色
-            COLORREF(0x006A727B), // #7B726A 暖灰淡墨色
-            COLORREF(0x00181B1D), // #1D1B18 深墨組字色
-            COLORREF(0x002A769E), // #9E762A 典雅金選中底色 (配白字高對比)
-            COLORREF(0x00266B94), // #946B26 沉穩金序號與游標
-            COLORREF(0x003E86B0), // #B0863E 暖金邊框
-        )
-    };
-    let (sep_color, badge_bg) = if state.is_dark_theme {
-        (COLORREF(0x00374A55), COLORREF(0x002C363C))
-    } else {
-        (COLORREF(0x00B4D0E0), COLORREF(0x00CDE3EF))
-    };
+    // 【跨平台統一深曜石＋香檳金調色盤 (Single Source of Truth: ruhi::desk_ui::DeskThemePalette)】
+    let pal = ruhi::desk_ui::DeskThemePalette::for_theme(state.is_dark_theme);
+    let bg_main = COLORREF(pal.bg_main.to_colorref_bgr());
+    let bg_comp = COLORREF(pal.bg_comp.to_colorref_bgr());
+    let bg_cand = COLORREF(pal.bg_cand.to_colorref_bgr());
+    let ink_primary = COLORREF(pal.cand_fg.to_colorref_bgr());
+    let ink_secondary = COLORREF(pal.badge_fg.to_colorref_bgr());
+    let ink_muted = COLORREF(pal.meta_fg.to_colorref_bgr());
+    let accent_commit = COLORREF(pal.comp_fg.to_colorref_bgr());
+    let accent_blue = COLORREF(pal.cand_active_bg.to_colorref_bgr());
+    let accent_num = COLORREF(pal.caret_and_num.to_colorref_bgr());
+    let border_color = COLORREF(pal.border.to_colorref_bgr());
+    let sep_color = COLORREF(pal.sep.to_colorref_bgr());
+    let badge_bg = COLORREF(pal.badge_bg.to_colorref_bgr());
 
     // 1. 填滿整體底色 (bg_main) 與外圍細緻邊框
     let main_brush = cached_gdi_brush(bg_main);
@@ -5339,7 +5457,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
 
                 let mode = read_candidate_state(|s| s.input_display_mode.clone()).unwrap_or_default();
-                if mode == "floating_fixed" || mode == "floating_follow" {
+                if mode == "floating_fixed" || mode == "floating_follow" || mode == "smart_auto" {
                     // 鐵律：嚴禁調用 SendMessageW(WM_NCLBUTTONDOWN, HTCAPTION)！
                     // 原因：WM_NCLBUTTONDOWN 會強制奪取視窗焦點 (NCACTIVATE) 並進入 Win32 模態拖曳迴圈，
                     // 在輸入座有組字內容時，會導致宿主進程 (如 Chromium/Antigravity/Electron) 的 IME 狀態機陷入死鎖凍結！
@@ -5353,6 +5471,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         if let Ok(mut start_win) = DRAG_START_WINDOW.lock() {
                             *start_win = (win_rect.left, win_rect.top);
                         }
+                        DRAG_MOVED.store(false, Ordering::SeqCst);
                         IS_DRAGGING.store(true, Ordering::SeqCst);
                         let _ = SetCapture(hwnd);
                     }
@@ -5368,24 +5487,35 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         let (start_wx, start_wy) = DRAG_START_WINDOW.lock().map(|g| *g).unwrap_or((0, 0));
                         let dx = cursor_pt.x - start_cx;
                         let dy = cursor_pt.y - start_cy;
-                        let new_x = start_wx + dx;
-                        let new_y = start_wy + dy;
+                        if dx.abs() >= 2 || dy.abs() >= 2 {
+                            DRAG_MOVED.store(true, Ordering::SeqCst);
+                        }
+                        if DRAG_MOVED.load(Ordering::SeqCst) {
+                            let new_x = start_wx + dx;
+                            let new_y = start_wy + dy;
 
-                        // 鐵律：使用 SWP_NOACTIVATE 保證絕不搶奪焦點，杜絕目標視窗與 TSF 凍結死鎖
-                        let _ = SetWindowPos(
-                            hwnd,
-                            None,
-                            new_x,
-                            new_y,
-                            0,
-                            0,
-                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                        );
+                            // 鐵律：使用 SWP_NOACTIVATE 保證絕不搶奪焦點，杜絕目標視窗與 TSF 凍結死鎖
+                            let _ = SetWindowPos(
+                                hwnd,
+                                None,
+                                new_x,
+                                new_y,
+                                0,
+                                0,
+                                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                            );
 
-                        let _ = write_candidate_state(|state| {
-                            state.fixed_x = new_x;
-                            state.fixed_y = new_y;
-                        });
+                            let is_fixed_mode = read_candidate_state(|s| s.input_display_mode == "floating_fixed")
+                                .unwrap_or(false);
+                            if is_fixed_mode {
+                                let _ = write_candidate_state(|state| {
+                                    state.fixed_x = new_x;
+                                    state.fixed_y = new_y;
+                                });
+                            } else {
+                                set_temp_drag_pos(Some((new_x, new_y)));
+                            }
+                        }
                     }
                     return LRESULT(0);
                 }
@@ -5394,18 +5524,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             WM_LBUTTONUP => {
                 if IS_DRAGGING.swap(false, Ordering::SeqCst) {
                     let _ = ReleaseCapture();
-                    let (cur_x, cur_y) = read_candidate_state(|s| (s.fixed_x, s.fixed_y))
-                        .unwrap_or((0, 0));
-                    save_desk_position(cur_x, cur_y);
+                    finish_desk_drag();
                     return LRESULT(0);
                 }
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             WM_CAPTURECHANGED => {
                 if IS_DRAGGING.swap(false, Ordering::SeqCst) {
-                    let (cur_x, cur_y) = read_candidate_state(|s| (s.fixed_x, s.fixed_y))
-                        .unwrap_or((0, 0));
-                    save_desk_position(cur_x, cur_y);
+                    finish_desk_drag();
                 }
                 LRESULT(0)
             }
@@ -5702,6 +5828,50 @@ mod tests {
         assert_eq!(
             split_menu_label_shortcut("偏好設定中心 (&S)..."),
             ("偏好設定中心 (&S)...", None)
+        );
+    }
+
+    #[test]
+    fn test_desk_drag_release_and_border_colorref_parity() {
+        assert_eq!(desk_border_colorref(true), 0x005285A3);
+        assert_eq!(desk_border_colorref(false), 0x003E86B0);
+
+        assert_eq!(
+            crate::service::normalize_desk_drag_behavior("switch_to_fixed"),
+            "switch_to_fixed"
+        );
+        assert_eq!(
+            crate::service::normalize_desk_drag_behavior("pin_on_drag"),
+            "switch_to_fixed"
+        );
+        assert_eq!(
+            crate::service::normalize_desk_drag_behavior("unknown"),
+            "temp_nudge"
+        );
+
+        assert_eq!(
+            evaluate_desk_drag_release("smart_auto", "temp_nudge", (100, 100), Some((620, 410)), true),
+            ("smart_auto", (100, 100), Some((620, 410)), None)
+        );
+        assert_eq!(
+            evaluate_desk_drag_release("smart_auto", "switch_to_fixed", (100, 100), Some((620, 410)), true),
+            ("floating_fixed", (620, 410), None, Some((620, 410, true)))
+        );
+        assert_eq!(
+            evaluate_desk_drag_release("floating_follow", "switch_to_fixed", (100, 100), Some((700, 500)), true),
+            ("floating_fixed", (700, 500), None, Some((700, 500, true)))
+        );
+        assert_eq!(
+            evaluate_desk_drag_release("inline_underline", "switch_to_fixed", (100, 100), Some((620, 410)), true),
+            ("inline_underline", (100, 100), Some((620, 410)), None)
+        );
+        assert_eq!(
+            evaluate_desk_drag_release("floating_fixed", "temp_nudge", (620, 410), None, true),
+            ("floating_fixed", (620, 410), None, Some((620, 410, false)))
+        );
+        assert_eq!(
+            evaluate_desk_drag_release("smart_auto", "switch_to_fixed", (100, 100), Some((620, 410)), false),
+            ("smart_auto", (100, 100), Some((620, 410)), None)
         );
     }
 }

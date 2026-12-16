@@ -1947,6 +1947,129 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
         best.map(|(_, bpm)| bpm)
     }
 
+    /// 判斷字元是否為 CJK 統一表意文字（含擴展區）
+    pub fn is_cjk_hanzi(ch: char) -> bool {
+        matches!(
+            ch,
+            '\u{3400}'..='\u{4DBF}'
+                | '\u{4E00}'..='\u{9FFF}'
+                | '\u{F900}'..='\u{FAFF}'
+                | '\u{20000}'..='\u{2FA1F}'
+        )
+    }
+
+    /// 依詞庫為外部貼上或無注音漢字推斷逐字注音與最長詞界分段（非漢字為 `None`）
+    pub fn infer_syllables_and_segments_for_text(
+        &self,
+        text: &str,
+    ) -> (Vec<Option<String>>, Vec<(usize, usize, String, String)>) {
+        let chars: Vec<char> = text.chars().collect();
+        let total = chars.len();
+        let mut syllables = vec![None; total];
+        let mut segments = Vec::new();
+        let mut i = 0usize;
+        while i < total {
+            if !Self::is_cjk_hanzi(chars[i]) {
+                i += 1;
+                continue;
+            }
+            let mut run_end = i + 1;
+            while run_end < total && Self::is_cjk_hanzi(chars[run_end]) {
+                run_end += 1;
+            }
+            while i < run_end {
+                let max_len = (run_end - i).min(6);
+                let mut matched = false;
+                for len in (2..=max_len).rev() {
+                    let sub: String = chars[i..i + len].iter().collect();
+                    if let Some(bpm) = self.best_bopomofo_for_word(&sub) {
+                        let parts: Vec<&str> = bpm.split_whitespace().collect();
+                        if parts.len() == len
+                            && parts
+                                .iter()
+                                .all(|p| crate::fsm::HsuSyllable::from_bopomofo_display(p).is_some())
+                        {
+                            for (off, part) in parts.into_iter().enumerate() {
+                                syllables[i + off] = Some(part.to_string());
+                            }
+                            segments.push((i, i + len, sub, bpm));
+                            i += len;
+                            matched = true;
+                            break;
+                        }
+                    }
+                }
+                if !matched {
+                    let single: String = chars[i].to_string();
+                    if let Some(bpm) = self.best_bopomofo_for_word(&single) {
+                        if bpm.split_whitespace().count() == 1
+                            && crate::fsm::HsuSyllable::from_bopomofo_display(&bpm).is_some()
+                        {
+                            syllables[i] = Some(bpm.clone());
+                            segments.push((i, i + 1, single, bpm));
+                        }
+                    }
+                    i += 1;
+                }
+            }
+        }
+        (syllables, segments)
+    }
+
+    /// 僅回補 `range_start..range_end` 內缺少或無法解析注音的漢字槽位（絕不覆寫既有手打注音）
+    pub fn backfill_missing_hanzi_syllables(
+        &self,
+        chars: &[char],
+        syls: &mut Vec<Option<String>>,
+        range_start: usize,
+        range_end: usize,
+    ) -> bool {
+        let total = chars.len();
+        if syls.len() < total {
+            syls.resize(total, None);
+        } else if syls.len() > total {
+            syls.truncate(total);
+        }
+        let rs = range_start.min(total);
+        let re = range_end.min(total);
+        if rs >= re {
+            return false;
+        }
+        let is_valid_syl = |slot: &Option<String>| -> bool {
+            slot.as_deref()
+                .and_then(crate::fsm::HsuSyllable::from_bopomofo_display)
+                .is_some()
+        };
+        let mut updated = false;
+        let mut pos = rs;
+        while pos < re {
+            if !Self::is_cjk_hanzi(chars[pos]) {
+                pos += 1;
+                continue;
+            }
+            let mut run_end = pos + 1;
+            while run_end < re && Self::is_cjk_hanzi(chars[run_end]) {
+                run_end += 1;
+            }
+            let has_missing = (pos..run_end).any(|idx| !is_valid_syl(&syls[idx]));
+            if has_missing {
+                let run_str: String = chars[pos..run_end].iter().collect();
+                let (inferred, _) = self.infer_syllables_and_segments_for_text(&run_str);
+                for (off, inf_slot) in inferred.into_iter().enumerate() {
+                    let abs_idx = pos + off;
+                    if !is_valid_syl(&syls[abs_idx]) {
+                        if let Some(bpm) = inf_slot {
+                            syls[abs_idx] = Some(bpm);
+                            updated = true;
+                        }
+                    }
+                }
+            }
+            pos = run_end;
+        }
+        updated
+    }
+
     pub fn max_word_weight(&self, word: &str) -> Option<u32> {
         let mut best: Option<u32> = None;
         self.for_each_word_match(word, |e| {
@@ -4567,6 +4690,73 @@ mod tests {
             resp.candidates.first().map(String::as_str),
             Some("CorelDRAW")
         );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_infer_and_backfill_hanzi_syllables_polyphones_and_preserve_existing() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "ruhi_infer_syls_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let dict = tmp_dir.join("lex.tsv");
+        let content = "\
+# WORD\tBOPOMOFO\tWEIGHT\tCATEGORY
+銀\tㄧㄣˊ\t500\tchar
+行\tㄒㄧㄥˊ\t500\tchar
+行\tㄏㄤˊ\t300\tchar
+銀行\tㄧㄣˊ ㄏㄤˊ\t900\tword
+長\tㄔㄤˊ\t500\tchar
+大\tㄉㄚˋ\t500\tchar
+長大\tㄓㄤˇ ㄉㄚˋ\t880\tword
+音\tㄧㄣ\t500\tchar
+樂\tㄌㄜˋ\t500\tchar
+音樂\tㄧㄣ ㄩㄝˋ\t920\tword
+測\tㄘㄜˋ\t400\tchar
+";
+        std::fs::write(&dict, content.as_bytes()).unwrap();
+        let mut mgr = LexiconManager::new();
+        mgr.load_tsv(&dict, "core").unwrap();
+
+        let text = "銀行,長大AB音樂";
+        let (syls, segs) = mgr.infer_syllables_and_segments_for_text(text);
+        let expected = vec![
+            Some("ㄧㄣˊ".to_string()),
+            Some("ㄏㄤˊ".to_string()),
+            None,
+            Some("ㄓㄤˇ".to_string()),
+            Some("ㄉㄚˋ".to_string()),
+            None,
+            None,
+            Some("ㄧㄣ".to_string()),
+            Some("ㄩㄝˋ".to_string()),
+        ];
+        assert_eq!(syls, expected);
+        assert_eq!(segs.len(), 3);
+        assert_eq!(segs[0].2, "銀行");
+        assert_eq!(segs[1].2, "長大");
+        assert_eq!(segs[2].2, "音樂");
+
+        // backfill 僅補 None 槽位，不可覆寫既有「ㄒㄧㄥˊ」等手打音節
+        let chars: Vec<char> = "銀行測".chars().collect();
+        let mut partial = vec![None, Some("ㄒㄧㄥˊ".to_string()), None];
+        assert!(mgr.backfill_missing_hanzi_syllables(&chars, &mut partial, 0, 3));
+        assert_eq!(
+            partial,
+            vec![
+                Some("ㄧㄣˊ".to_string()),
+                Some("ㄒㄧㄥˊ".to_string()),
+                Some("ㄘㄜˋ".to_string()),
+            ]
+        );
+        assert!(!mgr.backfill_missing_hanzi_syllables(&chars, &mut partial, 0, 3));
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

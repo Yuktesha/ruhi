@@ -106,10 +106,40 @@ char *ruhi_session_set_cursor_pos(RuhiSessionHandle *handle, int32_t pos);
 char *ruhi_session_paste_text(RuhiSessionHandle *handle, const char *text_str);
 
 /**
- * Free a UTF-8 JSON string returned by any ruhi_session_* function.
+ * Free a UTF-8 JSON string returned by any ruhi_session_* or ruhi_desk_* function.
  * Safe to call with NULL.
  */
 void ruhi_session_free_string(char *ptr);
+
+/**
+ * Return unified Input Desk theme palette & CSS tokens as JSON (`DeskThemeBundle`).
+ * Returned JSON string MUST be freed with ruhi_session_free_string().
+ */
+char *ruhi_desk_theme_json(int32_t is_dark, int32_t desk_opacity);
+
+/**
+ * Compute monitor-adaptive default desk typography (`DeskAutoDefaults`) as JSON.
+ * Returned JSON string MUST be freed with ruhi_session_free_string().
+ */
+char *ruhi_desk_auto_defaults_json(int32_t mon_w, int32_t mon_h);
+
+/**
+ * Resolve clamped Input Desk (x, y) coordinates from a `DeskPositionInput` JSON request.
+ * Returned JSON string MUST be freed with ruhi_session_free_string().
+ */
+char *ruhi_desk_resolve_position_json(const char *req_json);
+
+/**
+ * Evaluate post-drag state transitions (`DeskDragReleaseDecision`) from a `DeskDragReleaseInput` JSON request.
+ * Returned JSON string MUST be freed with ruhi_session_free_string().
+ */
+char *ruhi_desk_evaluate_drag_release_json(const char *req_json);
+
+/**
+ * Build declarative Input Desk view model (`DeskViewModel`) from a `DeskViewInput` JSON request.
+ * Returned JSON string MUST be freed with ruhi_session_free_string().
+ */
+char *ruhi_desk_build_view_model_json(const char *req_json);
 
 #ifdef __cplusplus
 }

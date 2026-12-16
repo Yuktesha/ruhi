@@ -1899,6 +1899,44 @@ impl RuhiSession {
             self.engine.western.record_candidate_choice(&rejected, &chosen);
         }
 
+        let mut chosen_syls: Vec<Option<String>> = if treat_as_sym || is_wrap_pair {
+            vec![None; chosen_len]
+        } else if replace_end.saturating_sub(replace_start) == chosen_len && !is_shift_down_lk {
+            let existing_slice: Vec<Option<String>> = (replace_start..replace_end)
+                .map(|idx| self.pending_syllables.get(idx).cloned().flatten())
+                .collect();
+            if existing_slice.iter().all(|s| s.is_some()) {
+                existing_slice
+            } else {
+                let (inferred, _) = self.engine.lexicon.infer_syllables_and_segments_for_text(&chosen);
+                existing_slice
+                    .into_iter()
+                    .enumerate()
+                    .map(|(off, cur_s)| {
+                        cur_s.or_else(|| inferred.get(off).cloned().flatten()).or_else(|| {
+                            if chosen_len == 1 {
+                                eff_char_syl.clone()
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                    .collect()
+            }
+        } else {
+            let (mut inferred, _) = self.engine.lexicon.infer_syllables_and_segments_for_text(&chosen);
+            if inferred.len() != chosen_len {
+                inferred.resize(chosen_len, None);
+            }
+            if chosen_len == 1 && inferred.first().and_then(|s| s.as_ref()).is_none() {
+                inferred[0] = eff_char_syl.clone();
+            }
+            inferred
+        };
+        if chosen_syls.len() != chosen_len {
+            chosen_syls.resize(chosen_len, None);
+        }
+
         let saved_fused = if is_shift_down_lk && chosen_len == 1 {
             Some((replace_start, self.pending_cand_list.clone()))
         } else {
@@ -1907,16 +1945,40 @@ impl RuhiSession {
         if has_active_shape_buf && target_range.0 == target_range.1 {
             self.engine.reset_buffer();
         }
-        self.replace_pending_range(replace_start, replace_end, &chosen, eff_char_syl, true);
+        self.replace_pending_range(replace_start, replace_end, &chosen, None, true);
+        self.sync_pending_syllables_len();
+        let chosen_bpm_parts: Vec<String> = chosen_syls
+            .iter()
+            .filter_map(|s| s.as_ref().cloned())
+            .collect();
+        for (off, syl_opt) in chosen_syls.into_iter().enumerate() {
+            if let Some(slot) = self.pending_syllables.get_mut(replace_start + off) {
+                *slot = syl_opt;
+            }
+        }
+        if !treat_as_sym && !is_wrap_pair && chosen_len >= 2 && chosen_bpm_parts.len() == chosen_len {
+            self.pending_segments.push((
+                replace_start,
+                replace_start + chosen_len,
+                chosen.clone(),
+                chosen_bpm_parts.join(" "),
+            ));
+            self.pending_segments.sort_by_key(|s| s.0);
+        }
         for i in replace_start..(replace_start + chosen_len) {
             self.pending_pinned.insert(i);
         }
-        self.pending_cursor = if is_wrap_pair && chosen_len == 2 {
+        let next_cursor = if is_wrap_pair && chosen_len == 2 {
             replace_start + 1
         } else {
             (replace_start + chosen_len).min(self.pending_char_len())
         };
+        self.pending_cursor = next_cursor;
         self.clear_pending_candidates();
+        if !treat_as_sym && !is_wrap_pair && chosen.chars().any(LexiconManager::is_cjk_hanzi) {
+            self.re_evaluate_joint_pending_and_engine();
+            self.pending_cursor = next_cursor.min(self.pending_char_len());
+        }
         if let Some(fused) = saved_fused {
             self.engine.set_last_fused_longkan(Some(fused));
         }
@@ -2264,6 +2326,17 @@ impl RuhiSession {
                     .iter()
                     .map(|sy| Some(sy.bopomofo_display()))
                     .collect()
+            } else if !is_jp_chunk
+                && !is_kr_chunk
+                && !self.engine.is_english_keyboard_mode()
+                && !self.engine.is_latin_mode
+            {
+                let (inf_syls, inf_segs) =
+                    self.engine.lexicon.infer_syllables_and_segments_for_text(&s);
+                if bounds.is_empty() && !inf_segs.is_empty() {
+                    bounds = inf_segs;
+                }
+                inf_syls
             } else {
                 Vec::new()
             };
@@ -2443,26 +2516,380 @@ impl RuhiSession {
         self.snapshot_from_response(&resp)
     }
 
+    fn re_evaluate_joint_pending_and_engine(&mut self) {
+        let _ = self.re_evaluate_joint_pending_and_engine_inner(false);
+    }
+
+    /// 跨「engine 正在組字區」與「pending_compose 前後上下文」執行連續音節區間聯合 Viterbi 求解；
+    /// 缺漏注音之外貼漢字自動回補，同時保留未跨越斷點之 `pending_pinned` 與 `engine.user_pinned`
+    fn re_evaluate_joint_pending_and_engine_inner(
+        &mut self,
+        force_even_if_non_bpm: bool,
+    ) -> bool {
+        let mut p_chars: Vec<char> = self.pending_compose.chars().collect();
+        let p_len = p_chars.len();
+        self.sync_pending_syllables_len();
+        if p_len == 0 || self.pending_syllables.len() != p_len {
+            return false;
+        }
+        let cur = self.pending_cursor.min(p_len);
+
+        let is_non_bpm_mode = matches!(
+            self.engine.keyboard_mode.as_str(),
+            "japanese"
+                | "jp"
+                | "romaji"
+                | "korean"
+                | "ko"
+                | "hangul"
+                | "romaja"
+                | "cangjie"
+                | "cj"
+                | "array30"
+                | "ar30"
+                | "four_corner"
+                | "4corner"
+                | "fc"
+                | "longkan"
+                | "lk"
+        ) || self.engine.inline_longkan_active
+            || self.engine.is_latin_mode
+            || self.engine.is_english_keyboard_mode()
+            || matches!(
+                self.engine.mode,
+                EngineMode::QuickNum
+                    | EngineMode::TemplateSelect
+                    | EngineMode::LexiconSwitch
+                    | EngineMode::SymbolTree
+            );
+        if is_non_bpm_mode && !force_even_if_non_bpm {
+            return false;
+        }
+
+        let eng_syls = self.engine.fsm.syllables.clone();
+        let eng_len = eng_syls.len();
+        if eng_len != self.engine.sentence_chars.len() {
+            return false;
+        }
+
+        let _ = self.engine.lexicon.backfill_missing_hanzi_syllables(
+            &p_chars,
+            &mut self.pending_syllables,
+            cur.saturating_sub(36),
+            (cur + 36).min(p_len),
+        );
+
+        let mut block_start = cur;
+        while block_start > 0 {
+            if let Some(ref bpm) = self.pending_syllables[block_start - 1] {
+                if HsuSyllable::from_bopomofo_display(bpm).is_some() {
+                    block_start -= 1;
+                    continue;
+                }
+            }
+            break;
+        }
+        let mut block_end = cur;
+        while block_end < p_len {
+            if let Some(ref bpm) = self.pending_syllables[block_end] {
+                if HsuSyllable::from_bopomofo_display(bpm).is_some() {
+                    block_end += 1;
+                    continue;
+                }
+            }
+            break;
+        }
+
+        const JOINT_REEVAL_MAX_LEFT: usize = 28;
+        const JOINT_REEVAL_MAX_RIGHT: usize = 20;
+        let (win_start, win_end) = RuhiEngine::compute_joint_reeval_window(
+            block_start,
+            cur,
+            eng_len,
+            block_end,
+            &self.pending_segments,
+            JOINT_REEVAL_MAX_LEFT,
+            JOINT_REEVAL_MAX_RIGHT,
+        );
+
+        let left_len = cur - win_start;
+        let right_len = win_end - cur;
+        if left_len == 0 && right_len == 0 && win_start == 0 && eng_len == 0 {
+            return false;
+        }
+        let total_len = left_len + eng_len + right_len;
+        if total_len == 0 || (total_len < 2 && eng_len == 0) {
+            return false;
+        }
+
+        let mut joint_syls = Vec::with_capacity(total_len);
+        for i in win_start..cur {
+            if let Some(ref bpm) = self.pending_syllables[i] {
+                if let Some(hs) = HsuSyllable::from_bopomofo_display(bpm) {
+                    joint_syls.push(hs);
+                } else {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        for hs in &eng_syls {
+            joint_syls.push(hs.clone());
+        }
+        for i in cur..win_end {
+            if let Some(ref bpm) = self.pending_syllables[i] {
+                if let Some(hs) = HsuSyllable::from_bopomofo_display(bpm) {
+                    joint_syls.push(hs);
+                } else {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+
+        let mut joint_cuts = HashSet::new();
+        for &c in &self.pending_manual_cuts {
+            if c > win_start && c <= cur {
+                if !(c == cur && eng_len > 0) {
+                    joint_cuts.insert(c - win_start);
+                }
+            } else if c > cur && c < win_end {
+                joint_cuts.insert(c - win_start + eng_len);
+            }
+        }
+        for &c in &self.engine.manual_cuts {
+            if c > 0 && c < eng_len {
+                joint_cuts.insert(left_len + c);
+            }
+        }
+
+        let mut joint_pinned: std::collections::HashMap<usize, char> =
+            std::collections::HashMap::new();
+        for i in win_start..cur {
+            if self.pending_pinned.contains(&i) {
+                joint_pinned.insert(i - win_start, p_chars[i]);
+            }
+        }
+        for (&idx, pinned_w) in &self.engine.user_pinned {
+            if idx < eng_len {
+                if let Some(ch) = pinned_w.chars().next() {
+                    joint_pinned.insert(left_len + idx, ch);
+                }
+            }
+        }
+        for i in cur..win_end {
+            if self.pending_pinned.contains(&i) {
+                joint_pinned.insert(left_len + eng_len + (i - cur), p_chars[i]);
+            }
+        }
+
+        let left_pending_slice: String = if win_start > 0 {
+            p_chars[..win_start].iter().collect()
+        } else {
+            String::new()
+        };
+        let prefix_str: String = if win_start == 0 && !self.fed_left_ctx_signature.is_empty() {
+            String::new()
+        } else {
+            self.engine
+                .compute_joint_reeval_prefix(&left_pending_slice)
+                .unwrap_or_default()
+        };
+        let prefix_opt = if prefix_str.is_empty() {
+            None
+        } else {
+            Some(prefix_str.as_str())
+        };
+
+        let RuhiEngine {
+            ref router,
+            ref mut transitions,
+            ref lexicon,
+            ..
+        } = self.engine;
+        let dag_builder = LatticeDAG::new(lexicon);
+        let mut dag = dag_builder.build_dag_with_cuts(&joint_syls, true, &joint_cuts);
+        if !joint_pinned.is_empty() {
+            for node_list in dag.values_mut() {
+                let matching_count = node_list
+                    .iter()
+                    .filter(|n| {
+                        let n_chars: Vec<char> = n.word.chars().collect();
+                        (n.start_idx..n.end_idx).all(|pos| {
+                            joint_pinned
+                                .get(&pos)
+                                .map_or(true, |&p_ch| n_chars.get(pos - n.start_idx) == Some(&p_ch))
+                        })
+                    })
+                    .count();
+                if matching_count > 0 {
+                    node_list.retain(|n| {
+                        let n_chars: Vec<char> = n.word.chars().collect();
+                        (n.start_idx..n.end_idx).all(|pos| {
+                            joint_pinned
+                                .get(&pos)
+                                .map_or(true, |&p_ch| n_chars.get(pos - n.start_idx) == Some(&p_ch))
+                        })
+                    });
+                }
+            }
+        }
+        let (nodes, _) =
+            router.solve_best_path_with_prefix(total_len, &dag, Some(transitions), prefix_opt);
+        if nodes.is_empty() {
+            return false;
+        }
+
+        let solved_text: String = nodes.iter().map(|n| n.word.as_str()).collect();
+        let mut solved_chars: Vec<char> = solved_text.chars().collect();
+        if solved_chars.len() != total_len {
+            return false;
+        }
+        for (&pos, &p_ch) in &joint_pinned {
+            if pos < solved_chars.len() {
+                solved_chars[pos] = p_ch;
+            }
+        }
+
+        for i in win_start..cur {
+            p_chars[i] = solved_chars[i - win_start];
+        }
+        for i in cur..win_end {
+            p_chars[i] = solved_chars[left_len + eng_len + (i - cur)];
+        }
+        self.pending_compose = p_chars.iter().collect();
+
+        self.pending_segments
+            .retain(|s| s.1 <= win_start || s.0 >= win_end);
+        for n in &nodes {
+            if eng_len == 0 {
+                let w: String = solved_chars[n.start_idx..n.end_idx].iter().collect();
+                self.pending_segments.push((
+                    win_start + n.start_idx,
+                    win_start + n.end_idx,
+                    w,
+                    n.bopomofo.clone(),
+                ));
+            } else {
+                let left_e = n.end_idx.min(left_len);
+                if n.start_idx < left_e {
+                    let w: String = solved_chars[n.start_idx..left_e].iter().collect();
+                    let bpm: String = joint_syls[n.start_idx..left_e]
+                        .iter()
+                        .map(|hs| hs.bopomofo_display())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    self.pending_segments
+                        .push((win_start + n.start_idx, win_start + left_e, w, bpm));
+                }
+                let right_s = n.start_idx.max(left_len + eng_len);
+                if right_s < n.end_idx {
+                    let w: String = solved_chars[right_s..n.end_idx].iter().collect();
+                    let bpm: String = joint_syls[right_s..n.end_idx]
+                        .iter()
+                        .map(|hs| hs.bopomofo_display())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    self.pending_segments.push((
+                        win_start + right_s - eng_len,
+                        win_start + n.end_idx - eng_len,
+                        w,
+                        bpm,
+                    ));
+                }
+            }
+        }
+        self.pending_segments.sort_by_key(|s| s.0);
+
+        if eng_len > 0 {
+            self.engine.sentence_chars = solved_chars[left_len..(left_len + eng_len)]
+                .iter()
+                .map(|c| c.to_string())
+                .collect();
+            self.engine.composed_sentence = self.engine.sentence_chars.join("");
+            self.engine.viterbi_raw_sentence = self.engine.composed_sentence.clone();
+            let mut eng_nodes = Vec::new();
+            for n in &nodes {
+                let s = n.start_idx.max(left_len);
+                let e = n.end_idx.min(left_len + eng_len);
+                if s < e {
+                    let sub_w: String = solved_chars[s..e].iter().collect();
+                    let sub_bpm: String = joint_syls[s..e]
+                        .iter()
+                        .map(|hs| hs.bopomofo_display())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    eng_nodes.push(ruhi::router::LatticeNode {
+                        start_idx: s - left_len,
+                        end_idx: e - left_len,
+                        word: sub_w,
+                        bopomofo: sub_bpm,
+                        weight: n.weight,
+                    });
+                }
+            }
+            self.engine.segments = eng_nodes;
+            self.engine.update_active_candidates();
+        }
+        true
+    }
+
     fn toggle_manual_cut_at_cursor(&mut self, cur: usize) -> bool {
         self.sync_pending_syllables_len();
         let total = self.pending_char_len();
         if cur == 0 || cur >= total || self.pending_syllables.len() != total {
             return false;
         }
-        if self.pending_syllables[cur - 1].is_none() || self.pending_syllables[cur].is_none() {
+        let chars: Vec<char> = self.pending_compose.chars().collect();
+        if LexiconManager::is_cjk_hanzi(chars[cur - 1]) && LexiconManager::is_cjk_hanzi(chars[cur]) {
+            let mut run_start = cur - 1;
+            while run_start > 0 && LexiconManager::is_cjk_hanzi(chars[run_start - 1]) {
+                run_start -= 1;
+            }
+            let mut run_end = cur + 1;
+            while run_end < total && LexiconManager::is_cjk_hanzi(chars[run_end]) {
+                run_end += 1;
+            }
+            let _ = self.engine.lexicon.backfill_missing_hanzi_syllables(
+                &chars,
+                &mut self.pending_syllables,
+                run_start.max(cur.saturating_sub(36)),
+                run_end.min((cur + 36).min(total)),
+            );
+        }
+        let has_valid_left = self.pending_syllables[cur - 1]
+            .as_deref()
+            .and_then(HsuSyllable::from_bopomofo_display)
+            .is_some();
+        let has_valid_right = self.pending_syllables[cur]
+            .as_deref()
+            .and_then(HsuSyllable::from_bopomofo_display)
+            .is_some();
+        if !has_valid_left || !has_valid_right {
             return false;
         }
 
         let mut block_start = cur;
-        while block_start > 0 && self.pending_syllables[block_start - 1].is_some() {
+        while block_start > 0
+            && self.pending_syllables[block_start - 1]
+                .as_deref()
+                .and_then(HsuSyllable::from_bopomofo_display)
+                .is_some()
+        {
             block_start -= 1;
         }
         let mut block_end = cur;
-        while block_end < total && self.pending_syllables[block_end].is_some() {
+        while block_end < total
+            && self.pending_syllables[block_end]
+                .as_deref()
+                .and_then(HsuSyllable::from_bopomofo_display)
+                .is_some()
+        {
             block_end += 1;
         }
-        let block_len = block_end - block_start;
-        if block_len < 2 {
+        if block_end - block_start < 2 {
             return false;
         }
 
@@ -2475,97 +2902,25 @@ impl RuhiSession {
             self.pending_manual_cuts.insert(cur);
         }
 
-        let block_cuts: HashSet<usize> = self
-            .pending_manual_cuts
+        // 若使用者對先前鎖定過之詞段中間下手動斷詞點，釋放橫跨 cur 之鎖定以允許重新選詞
+        let straddling_ranges: Vec<(usize, usize)> = self
+            .pending_segments
             .iter()
-            .filter(|&&c| c > block_start && c < block_end)
-            .map(|&c| c - block_start)
+            .filter(|s| s.0 < cur && cur < s.1)
+            .map(|s| (s.0, s.1))
             .collect();
-
-        let mut block_syls = Vec::with_capacity(block_len);
-        for i in block_start..block_end {
-            if let Some(ref bpm) = self.pending_syllables[i] {
-                if let Some(hs) = HsuSyllable::from_bopomofo_display(bpm) {
-                    block_syls.push(hs);
-                } else {
-                    return false;
-                }
-            } else {
-                return false;
+        for (s, e) in straddling_ranges {
+            for pos in s..e {
+                self.pending_pinned.remove(&pos);
             }
         }
+        self.pending_pinned.remove(&(cur - 1));
+        self.pending_pinned.remove(&cur);
 
-        let block_chars: Vec<char> = self
-            .pending_compose
-            .chars()
-            .skip(block_start)
-            .take(block_len)
-            .collect();
-        let block_pinned: std::collections::HashMap<usize, char> = (0..block_len)
-            .filter(|&rel| self.pending_pinned.contains(&(block_start + rel)))
-            .filter_map(|rel| block_chars.get(rel).copied().map(|ch| (rel, ch)))
-            .collect();
-
-        let RuhiEngine {
-            ref router,
-            ref mut transitions,
-            ref lexicon,
-            ..
-        } = self.engine;
-        let dag_builder = LatticeDAG::new(lexicon);
-        let mut dag = dag_builder.build_dag_with_cuts(&block_syls, true, &block_cuts);
-        if !block_pinned.is_empty() {
-            for node_list in dag.values_mut() {
-                let matching_count = node_list
-                    .iter()
-                    .filter(|n| {
-                        let n_chars: Vec<char> = n.word.chars().collect();
-                        (n.start_idx..n.end_idx).all(|pos| {
-                            block_pinned
-                                .get(&pos)
-                                .map_or(true, |&p_ch| n_chars.get(pos - n.start_idx) == Some(&p_ch))
-                        })
-                    })
-                    .count();
-                if matching_count > 0 {
-                    node_list.retain(|n| {
-                        let n_chars: Vec<char> = n.word.chars().collect();
-                        (n.start_idx..n.end_idx).all(|pos| {
-                            block_pinned
-                                .get(&pos)
-                                .map_or(true, |&p_ch| n_chars.get(pos - n.start_idx) == Some(&p_ch))
-                        })
-                    });
-                }
-            }
-        }
-        let (nodes, _) = router.solve_best_path(block_syls.len(), &dag, Some(transitions));
-        if nodes.is_empty() {
-            return false;
-        }
-
-        let new_block_text: String = nodes.iter().map(|n| n.word.as_str()).collect();
-        if new_block_text.chars().count() == block_len {
-            let sb = Self::char_to_byte_idx(&self.pending_compose, block_start);
-            let eb = Self::char_to_byte_idx(&self.pending_compose, block_end);
-            self.pending_compose.replace_range(sb..eb, &new_block_text);
-        }
-
-        self.pending_segments
-            .retain(|s| !(s.0 >= block_start && s.1 <= block_end));
-        for n in &nodes {
-            self.pending_segments.push((
-                block_start + n.start_idx,
-                block_start + n.end_idx,
-                n.word.clone(),
-                n.bopomofo.clone(),
-            ));
-        }
-        self.pending_segments.sort_by_key(|s| s.0);
         self.pending_cursor = cur.min(self.pending_char_len());
         self.pending_sel_anchor = None;
         self.clear_pending_candidates();
-        true
+        self.re_evaluate_joint_pending_and_engine_inner(true)
     }
 
     fn handle_tab_key(&mut self, key_str: &str) -> RuhiSessionSnapshot {
@@ -2925,7 +3280,6 @@ impl RuhiSession {
         }
 
         // Manual Word Boundary Cut (Shift+Tab by default, or Tab when tab_key_mode == "boundary_cut")
-        self.push_undo();
         self.consolidate_engine_to_pending();
         let cur = self.pending_cursor.min(self.pending_char_len());
         if self.toggle_manual_cut_at_cursor(cur) {
@@ -3029,13 +3383,19 @@ impl RuhiSession {
                 let next_word = w_cands.swap_remove(next_idx);
                 let prev_ctx: String = chars[..seg_start].iter().collect();
                 let next_ctx: String = chars[seg_end..].iter().collect();
+                let prev_cur = self.pending_cursor;
                 self.replace_pending_range(seg_start, seg_end, &next_word, Some(bpm.clone()), true);
+                for idx in seg_start..seg_end {
+                    self.pending_pinned.insert(idx);
+                }
                 self.pending_segments
                     .retain(|s| s.1 <= seg_start || s.0 >= seg_end);
                 self.pending_segments
                     .push((seg_start, seg_end, next_word.clone(), bpm.clone()));
                 self.pending_segments.sort_by_key(|s| s.0);
                 self.engine.record_revision(&bpm, &cur_seg, &next_word, &prev_ctx, &next_ctx);
+                self.re_evaluate_joint_pending_and_engine();
+                self.pending_cursor = prev_cur.min(self.pending_char_len());
                 let resp = self.engine.build_response("cycle_candidate", "");
                 return Some(self.snapshot_from_response(&resp));
             }
@@ -3063,7 +3423,9 @@ impl RuhiSession {
             let next_ch_str = ch_cands[next_idx].clone();
             let prev_ctx: String = chars[..target_idx].iter().collect();
             let next_ctx: String = chars[(target_idx + 1).min(chars.len())..].iter().collect();
+            let prev_cur = self.pending_cursor;
             self.replace_pending_range(target_idx, target_idx + 1, &next_ch_str, char_syl.clone(), true);
+            self.pending_pinned.insert(target_idx);
             self.engine.record_revision(
                 char_syl.as_deref().unwrap_or(""),
                 &cur_str,
@@ -3071,6 +3433,8 @@ impl RuhiSession {
                 &prev_ctx,
                 &next_ctx,
             );
+            self.re_evaluate_joint_pending_and_engine();
+            self.pending_cursor = prev_cur.min(self.pending_char_len());
             let resp = self.engine.build_response("cycle_candidate", "");
             return Some(self.snapshot_from_response(&resp));
         }
@@ -4135,6 +4499,7 @@ impl RuhiSession {
                     if let Some((s, e)) = self.pending_selection_range() {
                         self.push_undo();
                         self.remove_pending_range(s, e);
+                        self.re_evaluate_joint_pending_and_engine();
                         let resp = self.engine.build_response("backspace_pending", "");
                         return self.snapshot_from_response(&resp);
                     }
@@ -4152,6 +4517,7 @@ impl RuhiSession {
                         let target = self.pending_cursor - 1;
                         if self.remove_pending_char_at(target) {
                             self.pending_cursor -= 1;
+                            self.re_evaluate_joint_pending_and_engine();
                         }
                         let resp = self.engine.build_response("backspace_pending", "");
                         return self.snapshot_from_response(&resp);
@@ -4163,6 +4529,7 @@ impl RuhiSession {
                     if let Some((s, e)) = self.pending_selection_range() {
                         self.push_undo();
                         self.remove_pending_range(s, e);
+                        self.re_evaluate_joint_pending_and_engine();
                         let resp = self.engine.build_response("backspace_pending", "");
                         return self.snapshot_from_response(&resp);
                     }
@@ -4171,6 +4538,7 @@ impl RuhiSession {
                     if cur > prev_w {
                         self.push_undo();
                         self.remove_pending_range(prev_w, cur);
+                        self.re_evaluate_joint_pending_and_engine();
                         let resp = self.engine.build_response("backspace_pending", "");
                         return self.snapshot_from_response(&resp);
                     }
@@ -4181,6 +4549,7 @@ impl RuhiSession {
                     if let Some((s, e)) = self.pending_selection_range() {
                         self.push_undo();
                         self.remove_pending_range(s, e);
+                        self.re_evaluate_joint_pending_and_engine();
                         let resp = self.engine.build_response("delete_pending", "");
                         return self.snapshot_from_response(&resp);
                     }
@@ -4188,6 +4557,7 @@ impl RuhiSession {
                     if cur < self.pending_char_len() {
                         self.push_undo();
                         if self.remove_pending_char_at(cur) {
+                            self.re_evaluate_joint_pending_and_engine();
                             let resp = self.engine.build_response("delete_pending", "");
                             return self.snapshot_from_response(&resp);
                         }
@@ -4199,6 +4569,7 @@ impl RuhiSession {
                     if let Some((s, e)) = self.pending_selection_range() {
                         self.push_undo();
                         self.remove_pending_range(s, e);
+                        self.re_evaluate_joint_pending_and_engine();
                         let resp = self.engine.build_response("delete_pending", "");
                         return self.snapshot_from_response(&resp);
                     }
@@ -4207,6 +4578,7 @@ impl RuhiSession {
                     if next_w > cur {
                         self.push_undo();
                         self.remove_pending_range(cur, next_w);
+                        self.re_evaluate_joint_pending_and_engine();
                         let resp = self.engine.build_response("delete_pending", "");
                         return self.snapshot_from_response(&resp);
                     }
@@ -4244,6 +4616,7 @@ impl RuhiSession {
                 if cur > prev_w {
                     self.push_undo();
                     self.remove_pending_range(prev_w, cur);
+                    self.re_evaluate_joint_pending_and_engine();
                 }
                 let resp = self.engine.build_response("backspace_pending", "");
                 return self.snapshot_from_response(&resp);
@@ -4255,6 +4628,7 @@ impl RuhiSession {
                 if next_w > cur {
                     self.push_undo();
                     self.remove_pending_range(cur, next_w);
+                    self.re_evaluate_joint_pending_and_engine();
                 }
                 let resp = self.engine.build_response("delete_pending", "");
                 return self.snapshot_from_response(&resp);
@@ -4264,7 +4638,9 @@ impl RuhiSession {
                 let cur = self.pending_cursor;
                 if cur < self.pending_char_len() {
                     self.push_undo();
-                    let _ = self.remove_pending_char_at(cur);
+                    if self.remove_pending_char_at(cur) {
+                        self.re_evaluate_joint_pending_and_engine();
+                    }
                 }
                 let resp = self.engine.build_response("delete_pending", "");
                 return self.snapshot_from_response(&resp);
@@ -4281,6 +4657,7 @@ impl RuhiSession {
                     let target = self.pending_cursor - 1;
                     if self.remove_pending_char_at(target) {
                         self.pending_cursor -= 1;
+                        self.re_evaluate_joint_pending_and_engine();
                     }
                 }
                 let resp = self.engine.build_response("backspace_pending", "");
@@ -4325,12 +4702,34 @@ impl RuhiSession {
 
         let is_explicit_enter =
             matches!(key_str, "Enter" | "Return" | "enter" | "return" | "\r" | "\n");
+        let pre_has_pending = self.engine.fsm.has_pending();
+        let pre_syl_len = self.engine.fsm.syllables.len();
+        let pre_composed_len = self.engine.composed_sentence.len();
         let pre_eng_chars: Vec<char> = if matches!(self.engine.mode, EngineMode::Normal) {
             self.engine.composed_sentence.chars().collect()
         } else {
             Vec::new()
         };
-        let resp = self.engine.process_key_str(key_str);
+        let mut resp = self.engine.process_key_str(key_str);
+        if resp.committed_chunk.is_empty() && !self.pending_compose.is_empty() {
+            let post_has_pending = self.engine.fsm.has_pending();
+            let post_syl_len = self.engine.fsm.syllables.len();
+            let post_composed_len = self.engine.composed_sentence.len();
+            if !RuhiEngine::should_skip_joint_reeval_on_key(
+                pre_has_pending,
+                post_has_pending,
+                pre_syl_len,
+                post_syl_len,
+                pre_composed_len,
+                post_composed_len,
+                &resp.action,
+            ) && self.re_evaluate_joint_pending_and_engine_inner(false)
+            {
+                let action_saved = resp.action.clone();
+                let committed_saved = resp.committed_chunk.clone();
+                resp = self.engine.build_response(&action_saved, &committed_saved);
+            }
+        }
         if !pre_eng_chars.is_empty()
             && resp.committed_chunk.is_empty()
             && matches!(self.engine.mode, EngineMode::Normal)
@@ -4364,7 +4763,29 @@ impl RuhiSession {
             return self.get_state();
         }
         self.consolidate_engine_to_pending();
+        let insert_at = self
+            .pending_selection_range()
+            .map(|(s, _)| s)
+            .unwrap_or_else(|| self.pending_cursor.min(self.pending_char_len()));
         self.splice_into_pending(&normalized);
+        self.sync_pending_syllables_len();
+        let (inferred_syls, inferred_segs) = self
+            .engine
+            .lexicon
+            .infer_syllables_and_segments_for_text(&normalized);
+        for (offset, syl_opt) in inferred_syls.into_iter().enumerate() {
+            if let Some(bpm) = syl_opt {
+                if let Some(slot) = self.pending_syllables.get_mut(insert_at + offset) {
+                    *slot = Some(bpm);
+                }
+            }
+        }
+        for (s, e, w, b) in inferred_segs {
+            if e > s {
+                self.pending_segments.push((insert_at + s, insert_at + e, w, b));
+            }
+        }
+        self.pending_segments.sort_by_key(|s| s.0);
         let resp = self.engine.build_response("paste_text", "");
         self.snapshot_from_response(&resp)
     }
@@ -6375,8 +6796,9 @@ pub(crate) mod tests {
 
         // 2. Shift+Tab 斷詞重算必須寫入 undo_stack，讓 Ctrl+Z 立即救回重算前文字
         let _ = sess.reset();
-        let before_cut = type_chars(&mut sess, "xcmji3"); // 沒有... wait let's check "今天" (`j,i,n / t,i,a,n` in Hsu: `k,e,n / w,e,d`) -> or any 2+ syllable phrase
+        let before_cut = type_chars(&mut sess, "xcmji3");
         let orig_txt = before_cut.composed.clone();
+        let _ = sess.process_key_str("Left");
         let _ = sess.process_key_str("Left");
         let _ = sess.process_key_str("Shift+Tab");
         let z_after_cut = sess.process_key_str("Ctrl+Z");
@@ -6481,5 +6903,141 @@ pub(crate) mod tests {
 
         let s3 = sess.process_key_str("Shift+BackSpace");
         assert_eq!(s3.composed, "ㄖㄨ", "char 模式 Shift+BackSpace 應退回注音符號");
+    }
+
+    #[test]
+    fn test_paste_text_shift_tab_recomputes_surrounding_words() {
+        let _guard = lock_test_runtime();
+        let mut sess = make_session();
+
+        // 貼上「研究生命」：未手動斷詞前預設成詞包含「研究生」（或 2+2），且會自動推斷全數漢字注音
+        let pasted = sess.paste_text("研究生命");
+        assert_eq!(pasted.composed, "研究生命");
+        assert!(
+            sess.pending_syllables.iter().all(|s| s.is_some()),
+            "paste_text 後應推斷並填入所有漢字注音：{:?}",
+            sess.pending_syllables
+        );
+
+        // 貼上「我門今天」（含錯字「門」，經手動斷詞重算應改選為合理字詞，驗證非原字不動）
+        let _ = sess.reset();
+        let pasted_typo = sess.paste_text("我門今天");
+        assert_eq!(pasted_typo.composed, "我門今天");
+        assert_eq!(pasted_typo.cursor_pos, 4);
+
+        // 游標移至「我」與「門」之間 (cur = 1)，按 Shift+Tab：應立即重算鄰近字詞（「我門」➔「我們」）且不跨過索引 1
+        let _ = sess.process_key_str("Home");
+        let _ = sess.process_key_str("Right");
+        assert_eq!(sess.pending_cursor, 1);
+
+        let cut = sess.process_key_str("Shift+Tab");
+        assert_eq!(cut.action, "toggle_manual_cut");
+        assert!(sess.pending_manual_cuts.contains(&1));
+        assert!(
+            !sess.pending_segments.iter().any(|s| s.0 < 1 && s.1 > 1),
+            "Shift+Tab 斷詞點 1 不得有詞段跨越：{:?}",
+            sess.pending_segments
+        );
+        assert_ne!(
+            cut.composed, "我門今天",
+            "Shift+Tab 對貼上漢字斷詞後應重新計算前後選字（不能只斷詞卻沒重算）: {:?}",
+            cut
+        );
+
+        // 單次 Ctrl+Z 應一次撤銷整步斷詞與重算（驗證無重複 push_undo）
+        let undone = sess.process_key_str("Ctrl+Z");
+        assert_eq!(undone.action, "undo");
+        assert_eq!(undone.composed, "我門今天");
+        assert!(!sess.pending_manual_cuts.contains(&1));
+    }
+
+    #[test]
+    fn test_shift_tab_inside_pinned_segment_releases_pin_and_recomputes() {
+        let _guard = lock_test_runtime();
+        let mut sess = make_session();
+
+        let _ = sess.paste_text("研究生我們");
+        // 模擬選字鎖定「研究生」[0..3) 與遠處「們」[4]
+        sess.pending_pinned.insert(0);
+        sess.pending_pinned.insert(1);
+        sess.pending_pinned.insert(2);
+        sess.pending_pinned.insert(4);
+        sess.pending_cursor = 2; // 位於「研|究|生」內部索引 2
+
+        let cut = sess.process_key_str("Shift+Tab");
+        assert_eq!(cut.action, "toggle_manual_cut");
+        assert!(sess.pending_manual_cuts.contains(&2));
+        assert!(
+            !sess.pending_segments.iter().any(|s| s.0 < 2 && s.1 > 2),
+            "被鎖定詞段內部按 Shift+Tab 應解除跨界鎖定並切斷：{:?}",
+            sess.pending_segments
+        );
+        // 遠處「們」[4] 之鎖定應保留，而跨點 [0..3) / [1,2] 應被釋放
+        assert!(sess.pending_pinned.contains(&4));
+        assert!(!sess.pending_pinned.contains(&1));
+        assert!(!sess.pending_pinned.contains(&2));
+    }
+
+    #[test]
+    fn test_joint_recompute_on_middle_insert_backspace_delete_and_candidate_select() {
+        let _guard = lock_test_runtime();
+        let mut sess = make_session();
+
+        // a) 許氏輸入「基隆和一路」，游標回退 3 格至「基隆|和一路」後補打「市」(cj)，聯合 Viterbi 應解為「基隆市和一路」
+        let s0 = type_chars(&mut sess, "je lxldhgde lxj");
+        assert_eq!(s0.composed, "基隆和一路");
+        let _ = sess.process_key_str("Left");
+        let _ = sess.process_key_str("Left");
+        let _ = sess.process_key_str("Left");
+        let typed_geo = type_chars(&mut sess, "cj");
+        assert_eq!(
+            typed_geo.composed, "基隆市和一路",
+            "許氏句中補打 `cj`（ㄕˋ）應與 consolidated pending 聯合 Viterbi 重算為「基隆市和一路」: {:?}",
+            typed_geo.composed
+        );
+
+        // b) 貼上外部文字「我們今去公園」，游標移至「我們今|去公園」(cur = 3) 後補打「天」(tem )，應聯合重算為「我們今天去公園」
+        let _ = sess.reset();
+        let p = sess.paste_text("我們今去公園");
+        assert_eq!(p.composed, "我們今去公園");
+        let _ = sess.process_key_str("Home");
+        let _ = sess.process_key_str("Right");
+        let _ = sess.process_key_str("Right");
+        let _ = sess.process_key_str("Right");
+        assert_eq!(sess.pending_cursor, 3);
+        let typed_ins = type_chars(&mut sess, "tem ");
+        assert_eq!(
+            typed_ins.composed, "我們今天去公園",
+            "貼上外部文字後句中補打 `tem `（ㄊㄧㄢ）應聯合 Viterbi 重算為「我們今天去公園」: {:?}",
+            typed_ins.composed
+        );
+
+        // c) 合併後選取多字候選，所有 pending_syllables 皆須完整保留（不得清空為 None）
+        let _ = sess.process_key_str("Right");
+        let _ = sess.process_key_str("Home");
+        let down = sess.process_key_str("Down");
+        assert!(down.show_candidates);
+        let picked = sess.select_candidate(0);
+        assert!(
+            sess.pending_syllables.iter().all(|s| s.is_some()),
+            "選取多字候選後不得清除多字詞剩餘音節：{:?}",
+            sess.pending_syllables
+        );
+        assert!(!picked.composed.is_empty());
+
+        // d) 句中 BackSpace 與 Delete 應維持音節長度一致且對干擾字刪除後重算（「我天們」刪「天」➔「我們」）
+        sess.pending_cursor = 3;
+        let bs = sess.process_key_str("BackSpace");
+        assert_eq!(bs.action, "backspace_pending");
+        assert_eq!(bs.composed.chars().count(), sess.pending_syllables.len());
+
+        let _ = sess.reset();
+        let _ = sess.paste_text("我天們");
+        let _ = sess.process_key_str("Home");
+        let _ = sess.process_key_str("Right");
+        let del = sess.process_key_str("Delete");
+        assert_eq!(del.action, "delete_pending");
+        assert_eq!(del.composed, "我們");
+        assert_eq!(del.composed.chars().count(), sess.pending_syllables.len());
     }
 }

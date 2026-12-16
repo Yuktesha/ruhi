@@ -245,7 +245,7 @@ pub(crate) fn context_host_newline_kind(ctx: &ITfContext) -> HostNewlineKind {
 }
 
 pub(crate) fn should_skip_joint_reeval_on_key(
-    _pre_has_pending: bool,
+    pre_has_pending: bool,
     post_has_pending: bool,
     pre_syl_len: usize,
     post_syl_len: usize,
@@ -253,13 +253,15 @@ pub(crate) fn should_skip_joint_reeval_on_key(
     post_composed_len: usize,
     action: &str,
 ) -> bool {
-    if action.is_empty() || action == "none" {
-        return true;
-    }
-    if post_has_pending && pre_syl_len == post_syl_len && pre_composed_len == post_composed_len {
-        return true;
-    }
-    false
+    ruhi::engine::RuhiEngine::should_skip_joint_reeval_on_key(
+        pre_has_pending,
+        post_has_pending,
+        pre_syl_len,
+        post_syl_len,
+        pre_composed_len,
+        post_composed_len,
+        action,
+    )
 }
 
 pub(crate) fn compute_joint_reeval_window(
@@ -271,39 +273,15 @@ pub(crate) fn compute_joint_reeval_window(
     max_left: usize,
     max_right: usize,
 ) -> (usize, usize) {
-    if block_end <= block_start {
-        return (block_start, block_end);
-    }
-    if block_end - block_start <= max_left + max_right && eng_syl_len == 0 {
-        return (block_start, block_end);
-    }
-
-    let raw_left = cur.saturating_sub(max_left).max(block_start);
-    let mut win_start = raw_left;
-    for s in segs {
-        if s.0 < raw_left && raw_left < s.1 {
-            win_start = s.0.max(block_start);
-            break;
-        }
-    }
-    if win_start > cur {
-        win_start = cur;
-    }
-
-    let right_allowance = max_right.saturating_sub(eng_syl_len);
-    let raw_right = (cur + right_allowance).min(block_end);
-    let mut win_end = raw_right;
-    for s in segs {
-        if s.0 < raw_right && raw_right < s.1 {
-            win_end = s.1.min(block_end);
-            break;
-        }
-    }
-    if win_end < cur {
-        win_end = cur;
-    }
-
-    (win_start.clamp(block_start, cur), win_end.clamp(cur, block_end))
+    ruhi::engine::RuhiEngine::compute_joint_reeval_window(
+        block_start,
+        cur,
+        eng_syl_len,
+        block_end,
+        segs,
+        max_left,
+        max_right,
+    )
 }
 
 pub(crate) fn upgrade_an_before_ascii_key_in_buffers(
@@ -429,6 +407,8 @@ static MODE_SWITCH_KEY_CODE: std::sync::atomic::AtomicU8 =
     std::sync::atomic::AtomicU8::new(0);
 static BACKSPACE_MODE_CODE: std::sync::atomic::AtomicU8 =
     std::sync::atomic::AtomicU8::new(0);
+static DESK_DRAG_BEHAVIOR_CODE: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(0);
 pub(crate) const SHIFT_LONG_PRESS_MS: u64 = 350;
 
 #[derive(Clone, Copy, Debug)]
@@ -479,6 +459,33 @@ fn sync_mode_switch_key_from_raw(raw: &serde_json::Value) {
         .and_then(|v| v.as_str())
         .unwrap_or("capslock_and_long_shift");
     set_mode_switch_key_runtime(val);
+}
+
+pub(crate) fn normalize_desk_drag_behavior(raw: &str) -> &'static str {
+    ruhi::desk_ui::normalize_desk_drag_behavior(raw)
+}
+
+pub(crate) fn current_desk_drag_behavior() -> &'static str {
+    match DESK_DRAG_BEHAVIOR_CODE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => "switch_to_fixed",
+        _ => "temp_nudge",
+    }
+}
+
+pub(crate) fn set_desk_drag_behavior_runtime(raw: &str) {
+    let code = match normalize_desk_drag_behavior(raw) {
+        "switch_to_fixed" => 1,
+        _ => 0,
+    };
+    DESK_DRAG_BEHAVIOR_CODE.store(code, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn sync_desk_drag_behavior_from_raw(raw: &serde_json::Value) {
+    let val = raw
+        .get("desk_drag_behavior")
+        .and_then(|v| v.as_str())
+        .unwrap_or("temp_nudge");
+    set_desk_drag_behavior_runtime(val);
 }
 
 pub(crate) fn current_backspace_mode() -> &'static str {
@@ -1655,6 +1662,7 @@ pub fn load_ruhi_config(paths: &RuhiPaths) -> RuhiConfig {
                         sync_korean_layout_from_raw(&raw);
                         sync_mode_switch_key_from_raw(&raw);
                         sync_backspace_mode_from_raw(&raw);
+                        sync_desk_drag_behavior_from_raw(&raw);
                         let env_default =
                             ruhi::router::neural_reranker::NeuralRerankerConfig::default();
                         let enabled = raw
@@ -3458,6 +3466,7 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                             set_clipboard_text(&text);
                             self.push_undo();
                             self.delete_selection_if_any();
+                            self.re_evaluate_joint_pending_and_engine();
                             let (after_full, _) = self.get_full_display_and_cursor();
                             if !after_full.is_empty() {
                                 self.sync_input_display(ctx)?;
@@ -4854,6 +4863,10 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                         }
                         drop(q_count);
                         drop(last_idx);
+                        let prev_cur = *self.sentence_cursor.lock().unwrap();
+                        self.re_evaluate_joint_pending_and_engine();
+                        let p_len = self.pending_compose.lock().unwrap().chars().count();
+                        *self.sentence_cursor.lock().unwrap() = prev_cur.min(p_len);
                         self.sync_input_display(ctx)?;
                         return Ok(BOOL::from(true));
                     } else if !cands.is_empty() {
@@ -4879,6 +4892,10 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                         }
                         drop(q_count);
                         drop(last_idx);
+                        let prev_cur = *self.sentence_cursor.lock().unwrap();
+                        self.re_evaluate_joint_pending_and_engine();
+                        let p_len = self.pending_compose.lock().unwrap().chars().count();
+                        *self.sentence_cursor.lock().unwrap() = prev_cur.min(p_len);
                         self.sync_input_display(ctx)?;
                         return Ok(BOOL::from(true));
                     }
@@ -5315,6 +5332,7 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                     self.push_undo();
                 }
                 if self.delete_selection_if_any() {
+                    self.re_evaluate_joint_pending_and_engine();
                     let (full, _) = self.get_full_display_and_cursor();
                     if !full.is_empty() {
                         self.sync_input_display(ctx)?;
@@ -5467,6 +5485,7 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                                     *self.sentence_cursor.lock().unwrap() = cur_now - 1;
                                 }
                             }
+                            self.re_evaluate_joint_pending_and_engine();
                         } else {
                             self.remove_pending_char_at(cur_val - 1);
                             *self.sentence_cursor.lock().unwrap() = cur_val - 1;
@@ -5502,6 +5521,7 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                     }
                     self.push_undo();
                     self.delete_selection_if_any();
+                    self.re_evaluate_joint_pending_and_engine();
                     let (full, _) = self.get_full_display_and_cursor();
                     if !full.is_empty() {
                         self.sync_input_display(ctx)?;
@@ -6101,23 +6121,48 @@ impl RuhiTextService_Impl {
         }
         self.consolidate_engine_to_pending();
         let p_chars: Vec<char> = normalized.chars().collect();
+        let (p_syls, p_segs) = {
+            let eng = self.engine.lock().unwrap_or_else(|e| e.into_inner());
+            eng.lexicon.infer_syllables_and_segments_for_text(&normalized)
+        };
         if let Some((start, end)) = self.get_manual_selection_range() {
             if start < end {
                 self.replace_pending_range(start, end, &p_chars, None);
                 {
-                    let mut syls = self.pending_syllables.lock().unwrap();
-                    let clear_end = (start + p_chars.len()).min(syls.len());
-                    for item in syls[start..clear_end].iter_mut() {
-                        *item = None;
+                    let mut pinned = self.pending_pinned.lock().unwrap();
+                    for i in start..(start + p_chars.len()) {
+                        pinned.remove(&i);
                     }
+                }
+                {
+                    let mut syls = self.pending_syllables.lock().unwrap();
+                    let needed = start + p_chars.len();
+                    if syls.len() < needed {
+                        syls.resize(needed, None);
+                    }
+                    for (off, inf) in p_syls.into_iter().enumerate() {
+                        if let Some(bpm) = inf {
+                            syls[start + off] = Some(bpm);
+                        } else {
+                            syls[start + off] = None;
+                        }
+                    }
+                }
+                {
+                    let mut segs = self.pending_segments.lock().unwrap();
+                    for (s, e, w, b) in p_segs {
+                        if e > s {
+                            segs.push((start + s, start + e, w, b));
+                        }
+                    }
+                    segs.sort_by_key(|s| s.0);
                 }
                 *self.sel_anchor.lock().unwrap() = None;
                 *self.sentence_cursor.lock().unwrap() = start + p_chars.len();
                 return true;
             }
         }
-        let p_syls: Vec<Option<String>> = vec![None; p_chars.len()];
-        self.splice_pending_chunk(&p_chars, &p_syls, &[]);
+        self.splice_pending_chunk(&p_chars, &p_syls, &p_segs);
         true
     }
 
@@ -7440,8 +7485,35 @@ impl RuhiTextService_Impl {
             eng.western.record_candidate_choice(&rejected, chosen);
         }
 
+        let chosen_syls: Vec<Option<String>> = if treat_as_sym || is_wrap_pair {
+            vec![None; chosen_len]
+        } else {
+            let eng = self.engine.lock().unwrap();
+            let (mut inf, _) = eng.lexicon.infer_syllables_and_segments_for_text(chosen);
+            drop(eng);
+            if inf.len() != chosen_len {
+                inf.resize(chosen_len, None);
+            }
+            if chosen_len == 1 && inf.first().and_then(|s| s.as_ref()).is_none() {
+                inf[0] = eff_char_syl.clone();
+            }
+            inf
+        };
+
         let replacement: Vec<char> = chosen.chars().collect();
-        self.replace_pending_range(replace_start, replace_end, &replacement, eff_char_syl);
+        self.replace_pending_range(replace_start, replace_end, &replacement, eff_char_syl.clone());
+        {
+            let mut syls = self.pending_syllables.lock().unwrap();
+            let needed = replace_start + chosen_len;
+            if syls.len() < needed {
+                syls.resize(needed, None);
+            }
+            for (off, slot_val) in chosen_syls.iter().enumerate() {
+                if slot_val.is_some() || treat_as_sym || is_wrap_pair {
+                    syls[replace_start + off] = slot_val.clone();
+                }
+            }
+        }
         {
             let mut eng = self.engine.lock().unwrap();
             eng.reset_buffer();
@@ -7449,14 +7521,20 @@ impl RuhiTextService_Impl {
                 eng.set_last_fused_longkan(Some((replace_start, cands.to_vec())));
             }
         }
-        *self.sentence_cursor.lock().unwrap() = if is_wrap_pair && chosen_len == 2 {
+        let next_cur = if is_wrap_pair && chosen_len == 2 {
             replace_start + 1
         } else {
             replace_start + chosen_len
         };
+        *self.sentence_cursor.lock().unwrap() = next_cur;
 
         *self.sel_anchor.lock().unwrap() = None;
         *self.candidate_selecting.lock().unwrap() = false;
+        if !treat_as_sym && !is_wrap_pair && chosen.chars().any(ruhi::lexicon::LexiconManager::is_cjk_hanzi) {
+            self.re_evaluate_joint_pending_and_engine();
+            let p_len = self.pending_compose.lock().unwrap().chars().count();
+            *self.sentence_cursor.lock().unwrap() = next_cur.min(p_len);
+        }
     }
 
     fn western_instance_key(&self) -> usize {
@@ -7819,18 +7897,27 @@ impl RuhiTextService_Impl {
     /// 視為同一個連續漢字音節區間進行聯合 Viterbi 求解（同時嚴格保留 `pending_pinned` 與 `engine.user_pinned` 手動選字鎖定），
     /// 解決句中補字（如於「基隆｜河一路13號」插入「市」➔「基隆市和一路13號」，而非孤立解碼為「是」）的問題。
     fn re_evaluate_joint_pending_and_engine(&self) {
+        self.re_evaluate_joint_pending_and_engine_inner(false);
+    }
+
+    fn re_evaluate_joint_pending_and_engine_inner(&self, force_even_if_non_bpm: bool) {
         let p_str = self
             .pending_compose
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let mut p_chars: Vec<char> = p_str.chars().collect();
-        let p_syls = self
+        let mut p_syls = self
             .pending_syllables
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let p_len = p_chars.len();
+        if p_syls.len() < p_len {
+            p_syls.resize(p_len, None);
+        } else if p_syls.len() > p_len {
+            p_syls.truncate(p_len);
+        }
         if p_len == 0 || p_syls.len() != p_len {
             return;
         }
@@ -7877,6 +7964,7 @@ impl RuhiTextService_Impl {
                 | "lk"
         ) || engine.inline_longkan_active
             || engine.is_latin_mode
+            || engine.is_english_keyboard_mode()
             || matches!(
                 engine.mode,
                 ruhi::engine::EngineMode::QuickNum
@@ -7884,7 +7972,7 @@ impl RuhiTextService_Impl {
                     | ruhi::engine::EngineMode::LexiconSwitch
                     | ruhi::engine::EngineMode::SymbolTree
             );
-        if is_non_bpm_mode {
+        if is_non_bpm_mode && !force_even_if_non_bpm {
             return;
         }
 
@@ -7893,6 +7981,13 @@ impl RuhiTextService_Impl {
         if eng_len != engine.sentence_chars.len() {
             return;
         }
+
+        let backfill_changed = engine.lexicon.backfill_missing_hanzi_syllables(
+            &p_chars,
+            &mut p_syls,
+            cur.saturating_sub(36),
+            (cur + 36).min(p_len),
+        );
 
         let mut block_start = cur;
         while block_start > 0 {
@@ -7933,7 +8028,7 @@ impl RuhiTextService_Impl {
             return;
         }
         let total_len = left_len + eng_len + right_len;
-        if total_len == 0 || (total_len < 2 && win_start == 0 && eng_len == 0) {
+        if total_len == 0 || (total_len < 2 && eng_len == 0) {
             return;
         }
 
@@ -8110,6 +8205,13 @@ impl RuhiTextService_Impl {
         }
         drop(engine);
 
+        if backfill_changed {
+            *self
+                .pending_syllables
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = p_syls;
+        }
+
         *self
             .pending_compose
             .lock()
@@ -8252,32 +8354,73 @@ impl RuhiTextService_Impl {
             return Ok(());
         }
 
-        // 1. 尋找包含 cur 的連續漢字音節區間 [block_start, block_end)
-        let syls = self.pending_syllables.lock().unwrap().clone();
-        if syls.len() != total {
-            return Ok(());
+        let mut syls = self.pending_syllables.lock().unwrap().clone();
+        if syls.len() < total {
+            syls.resize(total, None);
+        } else if syls.len() > total {
+            syls.truncate(total);
         }
 
-        // 檢查 cur 前後是否都有有效音節（即斷詞點兩側均為有注音的漢字）
-        if syls[cur - 1].is_none() || syls[cur].is_none() {
+        if ruhi::lexicon::LexiconManager::is_cjk_hanzi(chars[cur - 1])
+            && ruhi::lexicon::LexiconManager::is_cjk_hanzi(chars[cur])
+        {
+            let mut run_start = cur - 1;
+            while run_start > 0 && ruhi::lexicon::LexiconManager::is_cjk_hanzi(chars[run_start - 1]) {
+                run_start -= 1;
+            }
+            let mut run_end = cur + 1;
+            while run_end < total && ruhi::lexicon::LexiconManager::is_cjk_hanzi(chars[run_end]) {
+                run_end += 1;
+            }
+            let updated = {
+                let eng = self.engine.lock().unwrap();
+                eng.lexicon.backfill_missing_hanzi_syllables(
+                    &chars,
+                    &mut syls,
+                    run_start.max(cur.saturating_sub(36)),
+                    run_end.min((cur + 36).min(total)),
+                )
+            };
+            if updated {
+                *self.pending_syllables.lock().unwrap() = syls.clone();
+            }
+        }
+
+        let has_valid_left = syls[cur - 1]
+            .as_deref()
+            .and_then(HsuSyllable::from_bopomofo_display)
+            .is_some();
+        let has_valid_right = syls[cur]
+            .as_deref()
+            .and_then(HsuSyllable::from_bopomofo_display)
+            .is_some();
+        if !has_valid_left || !has_valid_right {
             return Ok(());
         }
 
         let mut block_start = cur;
-        while block_start > 0 && syls[block_start - 1].is_some() {
+        while block_start > 0
+            && syls[block_start - 1]
+                .as_deref()
+                .and_then(HsuSyllable::from_bopomofo_display)
+                .is_some()
+        {
             block_start -= 1;
         }
         let mut block_end = cur;
-        while block_end < total && syls[block_end].is_some() {
+        while block_end < total
+            && syls[block_end]
+                .as_deref()
+                .and_then(HsuSyllable::from_bopomofo_display)
+                .is_some()
+        {
             block_end += 1;
         }
-
-        let block_len = block_end - block_start;
-        if block_len < 2 {
+        if block_end - block_start < 2 {
             return Ok(());
         }
 
-        // 2. 切換本游標處的手動斷詞點 (Toggle)
+        // 切換本游標處的手動斷詞點 (Toggle)
         {
             let mut cuts_guard = self.manual_cuts.lock().unwrap();
             if cuts_guard.contains(&cur) {
@@ -8287,69 +8430,25 @@ impl RuhiTextService_Impl {
             }
         }
 
-        let cuts_snapshot = self.manual_cuts.lock().unwrap().clone();
-        // 收集屬於此 block 的相對斷詞點
-        let block_cuts: std::collections::HashSet<usize> = cuts_snapshot
-            .iter()
-            .filter(|&&c| c > block_start && c < block_end)
-            .map(|&c| c - block_start)
-            .collect();
-
-        // 3. 轉換區間音節為 HsuSyllable
-        let mut block_syls = Vec::new();
-        for i in block_start..block_end {
-            if let Some(ref bpm) = syls[i] {
-                if let Some(hs) = HsuSyllable::from_bopomofo_display(bpm) {
-                    block_syls.push(hs);
-                } else {
-                    return Ok(());
+        // 若對已鎖定詞段中間下手動斷詞點，釋放橫跨 cur 之鎖定以允許重新選詞
+        let segs_snapshot = self.pending_segments.lock().unwrap().clone();
+        {
+            let mut pinned = self.pending_pinned.lock().unwrap();
+            for s in &segs_snapshot {
+                if s.0 < cur && cur < s.1 {
+                    for pos in s.0..s.1 {
+                        pinned.remove(&pos);
+                    }
                 }
-            } else {
-                return Ok(());
             }
+            pinned.remove(&(cur - 1));
+            pinned.remove(&cur);
         }
 
-        // 4. 構建帶 cuts 約束的 DAG 並由 Viterbi 求解最佳路徑
-        let mut engine = self.engine.lock().unwrap();
-        let RuhiEngine { ref router, ref mut transitions, ref lexicon, .. } = *engine;
-        let dag_builder = LatticeDAG::new(lexicon);
-        let dag = dag_builder.build_dag_with_cuts(&block_syls, true, &block_cuts);
-        let (nodes, _) = router.solve_best_path(block_syls.len(), &dag, Some(transitions));
-        drop(engine);
+        *self.sentence_cursor.lock().unwrap() = cur;
+        self.re_evaluate_joint_pending_and_engine_inner(true);
 
-        if nodes.is_empty() {
-            return Ok(());
-        }
-
-        // 5. 替換 pending_compose 中 block 範圍的字元
-        let new_block_text: String = nodes.iter().map(|n| n.word.as_str()).collect();
-        let new_chars: Vec<char> = new_block_text.chars().collect();
-        if new_chars.len() == block_len {
-            let mut pending = self.pending_compose.lock().unwrap();
-            let mut p_chars: Vec<char> = pending.chars().collect();
-            if block_end <= p_chars.len() {
-                for i in 0..block_len {
-                    p_chars[block_start + i] = new_chars[i];
-                }
-                *pending = p_chars.into_iter().collect();
-            }
-        }
-
-        // 6. 更新 pending_segments 中的分段
-        let mut segs = self.pending_segments.lock().unwrap();
-        segs.retain(|s| !(s.0 >= block_start && s.1 <= block_end));
-        for n in &nodes {
-            segs.push((
-                block_start + n.start_idx,
-                block_start + n.end_idx,
-                n.word.clone(),
-                n.bopomofo.clone(),
-            ));
-        }
-        segs.sort_by_key(|s| s.0);
-        drop(segs);
-
-        // 7. 同步畫面並維持游標在 cur 處
+        // 同步畫面並維持游標在 cur 處
         self.sync_input_display(ctx)?;
         Ok(())
     }

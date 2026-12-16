@@ -10,6 +10,7 @@
   "cloud_sheet_webhook_url": "https://script.google.com/macros/s/AKfycbzH-n5YhBFSUPZUiUWfZXw46qp9OYliLlnijGmHMpIs4F0Ve_2ZM6k2mNpeoSnU6NMt/exec",
   "custom_base_url": "http://127.0.0.1:8080/v1",
   "custom_model": "",
+  "desk_drag_behavior": "temp_nudge",
   "desk_opacity": 95,
   "enable_array30_coach": false,
   "enable_mixed_english": true,

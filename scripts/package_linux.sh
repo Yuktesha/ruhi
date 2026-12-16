@@ -96,8 +96,9 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
     echo "[*] 1/4 編譯 ruhi-session (libruhi_session.so)..."
     cargo build --release --manifest-path "$ROOT/ruhi-session/Cargo.toml"
 
-    echo "[*] 2/4 編譯 ruhi-core 神經重排守護進程 (ruhi_reranker)..."
+    echo "[*] 2/4 編譯 ruhi-core 神經重排守護進程 (ruhi_reranker) 與原生 IBus 引擎 (ibus-engine-ruhi)..."
     cargo build --release --manifest-path "$ROOT/ruhi-core/Cargo.toml" --bin ruhi_reranker
+    cargo build --release --manifest-path "$ROOT/ruhi-linux/ibus-rs/Cargo.toml"
 
     if [ -f "$ROOT/ruhi_lexicon/data/longkan.tsv" ] && { [ ! -f "$ROOT/ruhi_lexicon/data/longkan.bin" ] || [ "$ROOT/ruhi_lexicon/data/longkan.tsv" -nt "$ROOT/ruhi_lexicon/data/longkan.bin" ]; }; then
         echo "[*] 正在由 longkan.tsv 即時編譯 longkan.bin..."
@@ -141,10 +142,10 @@ SESSION_SO="$CARGO_TARGET_DIR/release/libruhi_session.so"
 RERANKER_BIN="$CARGO_TARGET_DIR/release/ruhi_reranker"
 SETTINGS_BIN="$CARGO_TARGET_DIR/release/ruhi-settings"
 FCITX_SO="$BUILD_DIR/ruhi.so"
-IBUS_PY="$ROOT/ruhi-linux/ibus/ibus_engine_ruhi.py"
+IBUS_BIN="$CARGO_TARGET_DIR/release/ibus-engine-ruhi"
 IBUS_XML="$ROOT/ruhi-linux/ibus/ruhi.xml"
 
-for req in "$SESSION_SO" "$RERANKER_BIN" "$IBUS_PY" "$IBUS_XML"; do
+for req in "$SESSION_SO" "$RERANKER_BIN" "$IBUS_BIN" "$IBUS_XML"; do
     if [ ! -f "$req" ]; then
         echo "[錯誤] 找不到必要產物: $req" >&2
         exit 1
@@ -167,7 +168,7 @@ mkdir -p \
 
 install -Dm755 "$SESSION_SO" "$STAGE_DIR/lib/libruhi_session.so"
 install -Dm755 "$RERANKER_BIN" "$STAGE_DIR/bin/ruhi_reranker"
-install -Dm755 "$IBUS_PY" "$STAGE_DIR/ibus/ibus-engine-ruhi"
+install -Dm755 "$IBUS_BIN" "$STAGE_DIR/ibus/ibus-engine-ruhi"
 install -Dm644 "$IBUS_XML" "$STAGE_DIR/ibus/ruhi.xml"
 
 ICON_SRC="$ROOT/LOGO.svg"
@@ -594,7 +595,7 @@ Section: utils
 Priority: optional
 Architecture: amd64
 Maintainer: RuhOS Community <dev@ruhos.org>
-Depends: ibus, python3, python3-gi, gir1.2-ibus-1.0, gir1.2-gtk-3.0, libc6
+Depends: ibus, libibus-1.0-5, libgtk-3-0t64 | libgtk-3-0, libc6
 Conflicts: fcitx5-ruhi
 Recommends: fonts-noto-cjk
 Description: RuhI Universal Smart IME for IBus (GNOME / GTK Floating Input Desk)
@@ -635,7 +636,7 @@ EOF
     chmod 0755 "$DEB_STAGE/DEBIAN/postrm"
 
     install -Dm755 "$SESSION_SO" "$DEB_STAGE/usr/lib/x86_64-linux-gnu/libruhi_session.so"
-    install -Dm755 "$IBUS_PY" "$DEB_STAGE/usr/libexec/ibus-engine-ruhi"
+    install -Dm755 "$IBUS_BIN" "$DEB_STAGE/usr/libexec/ibus-engine-ruhi"
     install -Dm644 "$IBUS_XML" "$DEB_STAGE/usr/share/ibus/component/ruhi.xml"
     install -Dm755 "$RERANKER_BIN" "$DEB_STAGE/usr/bin/ruhi_reranker"
     if [ "$HAS_SETTINGS" -eq 1 ]; then

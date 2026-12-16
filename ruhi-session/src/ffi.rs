@@ -5,13 +5,17 @@ use std::sync::Mutex;
 
 type SessionHandle = Mutex<RuhiSession>;
 
-fn to_c_string(snapshot: &RuhiSessionSnapshot) -> *mut c_char {
-    match serde_json::to_string(snapshot) {
+fn to_c_string_json<T: serde::Serialize>(val: &T) -> *mut c_char {
+    match serde_json::to_string(val) {
         Ok(json) => CString::new(json)
             .map(|c| c.into_raw())
             .unwrap_or(std::ptr::null_mut()),
         Err(_) => std::ptr::null_mut(),
     }
+}
+
+fn to_c_string(snapshot: &RuhiSessionSnapshot) -> *mut c_char {
+    to_c_string_json(snapshot)
 }
 
 fn c_str_to_rust<'a>(ptr: *const c_char) -> Option<&'a str> {
@@ -191,6 +195,76 @@ pub extern "C" fn ruhi_session_free_string(ptr: *mut c_char) {
     }));
 }
 
+#[no_mangle]
+pub extern "C" fn ruhi_desk_theme_json(is_dark: i32, desk_opacity: i32) -> *mut c_char {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let opacity = desk_opacity.clamp(20, 100) as u32;
+        let bundle = ruhi::desk_ui::DeskThemeBundle::build(is_dark != 0, opacity);
+        to_c_string_json(&bundle)
+    }));
+    res.unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "C" fn ruhi_desk_auto_defaults_json(mon_w: i32, mon_h: i32) -> *mut c_char {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let defaults = ruhi::desk_ui::compute_auto_desk_defaults(mon_w, mon_h);
+        to_c_string_json(&defaults)
+    }));
+    res.unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "C" fn ruhi_desk_resolve_position_json(req_json: *const c_char) -> *mut c_char {
+    let Some(raw) = c_str_to_rust(req_json) else {
+        return std::ptr::null_mut();
+    };
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let Ok(input) = serde_json::from_str::<ruhi::desk_ui::DeskPositionInput>(
+            raw.trim_start_matches('\u{feff}'),
+        ) else {
+            return std::ptr::null_mut();
+        };
+        let pos = ruhi::desk_ui::resolve_desk_position(&input);
+        to_c_string_json(&pos)
+    }));
+    res.unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "C" fn ruhi_desk_evaluate_drag_release_json(req_json: *const c_char) -> *mut c_char {
+    let Some(raw) = c_str_to_rust(req_json) else {
+        return std::ptr::null_mut();
+    };
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let Ok(input) = serde_json::from_str::<ruhi::desk_ui::DeskDragReleaseInput>(
+            raw.trim_start_matches('\u{feff}'),
+        ) else {
+            return std::ptr::null_mut();
+        };
+        let decision = ruhi::desk_ui::evaluate_desk_drag_release(&input);
+        to_c_string_json(&decision)
+    }));
+    res.unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "C" fn ruhi_desk_build_view_model_json(req_json: *const c_char) -> *mut c_char {
+    let Some(raw) = c_str_to_rust(req_json) else {
+        return std::ptr::null_mut();
+    };
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let Ok(input) = serde_json::from_str::<ruhi::desk_ui::DeskViewInput>(
+            raw.trim_start_matches('\u{feff}'),
+        ) else {
+            return std::ptr::null_mut();
+        };
+        let vm = ruhi::desk_ui::build_desk_view_model(&input);
+        to_c_string_json(&vm)
+    }));
+    res.unwrap_or(std::ptr::null_mut())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,5 +365,104 @@ mod tests {
 
         ruhi_session_destroy(handle);
         let _ = std::fs::remove_dir_all(&user_dir);
+    }
+
+    #[test]
+    fn test_ffi_desk_ui_helpers_roundtrip() {
+        unsafe fn take_json_value(ptr: *mut c_char) -> serde_json::Value {
+            assert!(!ptr.is_null(), "desk_ui FFI returned null");
+            let s = CStr::from_ptr(ptr).to_str().unwrap().to_string();
+            ruhi_session_free_string(ptr);
+            serde_json::from_str(&s).unwrap()
+        }
+
+        unsafe {
+            let dark_theme = take_json_value(ruhi_desk_theme_json(1, 85));
+            assert_eq!(dark_theme["css"]["border"], "#A38552");
+            assert_eq!(dark_theme["css"]["bg"], "rgba(18, 20, 26, 0.85)");
+
+            let light_theme = take_json_value(ruhi_desk_theme_json(0, 80));
+            assert_eq!(light_theme["css"]["border"], "#B0863E");
+
+            let defs = take_json_value(ruhi_desk_auto_defaults_json(1920, 1080));
+            assert_eq!(defs["font_size"], 26);
+            assert_eq!(defs["candidate_font_size"], 19);
+            assert_eq!(defs["max_composition_chars"], 22);
+
+            let pos_req = CString::new(
+                serde_json::json!({
+                    "display_mode": "smart_auto",
+                    "fixed_pos": {"x": 500, "y": 300},
+                    "temp_drag_pos": null,
+                    "has_valid_caret": true,
+                    "caret": {"x": 300, "y": 200, "w": 2, "h": 24},
+                    "caret_gap": 4,
+                    "extra_grow_h": 0,
+                    "monitor": {"x": 0, "y": 0, "w": 1920, "h": 1080},
+                    "win_w": 400,
+                    "win_h": 140,
+                    "max_comp_chars": 15,
+                    "font_size": 64
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let pos_res = take_json_value(ruhi_desk_resolve_position_json(pos_req.as_ptr()));
+            assert_eq!(pos_res["x"], 300);
+            assert_eq!(pos_res["y"], 228);
+
+            let drag_req = CString::new(
+                serde_json::json!({
+                    "display_mode": "smart_auto",
+                    "drag_behavior": "switch_to_fixed",
+                    "fixed_pos": {"x": 100, "y": 100},
+                    "temp_drag_pos": {"x": 620, "y": 410},
+                    "moved": true
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let drag_res =
+                take_json_value(ruhi_desk_evaluate_drag_release_json(drag_req.as_ptr()));
+            assert_eq!(drag_res["display_mode"], "floating_fixed");
+            assert_eq!(drag_res["save_action"]["x"], 620);
+            assert_eq!(drag_res["save_action"]["y"], 410);
+            assert_eq!(drag_res["save_action"]["switch_to_fixed"], true);
+
+            assert!(ruhi_desk_resolve_position_json(std::ptr::null()).is_null());
+            assert!(ruhi_desk_evaluate_drag_release_json(std::ptr::null()).is_null());
+
+            let vm_req = CString::new(
+                serde_json::json!({
+                    "display_mode": "smart_auto",
+                    "drag_behavior": "temp_nudge",
+                    "mode_switch_key": "capslock_and_long_shift",
+                    "use_floating_desk": true,
+                    "is_mode_toggle": false,
+                    "has_buffer": true,
+                    "composed": "如喜",
+                    "preedit": "",
+                    "cursor_pos": 2,
+                    "selection_start": -1,
+                    "selection_end": -1,
+                    "insert_mode": true,
+                    "show_candidates": false,
+                    "candidates": [],
+                    "candidate_idx": 0,
+                    "page_size": 9,
+                    "quick_key_mode": "1234",
+                    "status_message": "",
+                    "mode_badge": "通",
+                    "fullwidth_mode": false
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let vm_res = take_json_value(ruhi_desk_build_view_model_json(vm_req.as_ptr()));
+            assert_eq!(vm_res["surface"], "full_desk");
+            assert_eq!(vm_res["composition"]["text"], "如喜");
+            assert_eq!(vm_res["status"]["badge_text"], "如喜 · 通");
+            assert!(ruhi_desk_build_view_model_json(std::ptr::null()).is_null());
+        }
     }
 }

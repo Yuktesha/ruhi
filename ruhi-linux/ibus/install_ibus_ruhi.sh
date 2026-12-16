@@ -3,8 +3,15 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-echo "[1/4] 註冊如喜 IBus 元件到系統目錄（需要輸入一次 Linux 密碼）..."
+echo "[1/5] 編譯純 Rust IBus 原生輸入法引擎 (ibus-engine-ruhi)..."
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+cargo build --release --manifest-path "${REPO_ROOT}/ruhi-linux/ibus-rs/Cargo.toml"
+IBUS_BIN="${CARGO_TARGET_DIR:-${REPO_ROOT}/ruhi-linux/ibus-rs/target}/release/ibus-engine-ruhi"
+mkdir -p "${HOME}/.local/libexec"
+rm -f "${HOME}/.local/libexec/ibus-engine-ruhi"
+install -Dm755 "${IBUS_BIN}" "${HOME}/.local/libexec/ibus-engine-ruhi"
+
+echo "[2/5] 註冊如喜 IBus 元件到系統目錄（需要輸入一次 Linux 密碼）..."
 TMP_XML="$(mktemp)"
 trap 'rm -f "${TMP_XML}"' EXIT
 sed \
@@ -15,15 +22,18 @@ sed \
 sudo cp "${TMP_XML}" /usr/share/ibus/component/ruhi.xml
 sudo chmod 644 /usr/share/ibus/component/ruhi.xml
 
-echo "[2/4] 更新 IBus 引擎快取..."
+echo "[3/5] 更新 IBus 引擎快取..."
 sudo ibus write-cache --system
 ibus write-cache
 
-echo "[3/4] 重新載入 IBus..."
-ibus restart || true
-sleep 2
+echo "[4/5] 重新整理如喜 IBus 引擎行程（避免破壞 GNOME Wayland ibus-daemon 連線）..."
+pids=$(pgrep -f '/\.local/libexec/ibus-engine-ruhi' || true)
+if [ -n "$pids" ]; then
+  kill -TERM $pids || true
+fi
+sleep 1
 
-echo "[4/4] 將如喜（RuhI）加入 Ubuntu 桌面輸入法清單..."
+echo "[5/5] 將如喜（RuhI）加入 Ubuntu 桌面輸入法清單..."
 gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('ibus', 'ruhi'), ('ibus', 'chewing')]"
 
 echo ""

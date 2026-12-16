@@ -3643,6 +3643,71 @@ impl RuhiEngine {
         }
     }
 
+    pub fn should_skip_joint_reeval_on_key(
+        _pre_has_pending: bool,
+        post_has_pending: bool,
+        pre_syl_len: usize,
+        post_syl_len: usize,
+        pre_composed_len: usize,
+        post_composed_len: usize,
+        action: &str,
+    ) -> bool {
+        if action.is_empty() || action == "none" {
+            return true;
+        }
+        if post_has_pending
+            && pre_syl_len == post_syl_len
+            && pre_composed_len == post_composed_len
+        {
+            return true;
+        }
+        false
+    }
+
+    pub fn compute_joint_reeval_window(
+        block_start: usize,
+        cur: usize,
+        eng_syl_len: usize,
+        block_end: usize,
+        segs: &[(usize, usize, String, String)],
+        max_left: usize,
+        max_right: usize,
+    ) -> (usize, usize) {
+        if block_end <= block_start {
+            return (block_start, block_end);
+        }
+        if block_end - block_start <= max_left + max_right && eng_syl_len == 0 {
+            return (block_start, block_end);
+        }
+
+        let raw_left = cur.saturating_sub(max_left).max(block_start);
+        let mut win_start = raw_left;
+        for s in segs {
+            if s.0 < raw_left && raw_left < s.1 {
+                win_start = s.0.max(block_start);
+                break;
+            }
+        }
+        if win_start > cur {
+            win_start = cur;
+        }
+
+        let right_allowance = max_right.saturating_sub(eng_syl_len);
+        let raw_right = (cur + right_allowance).min(block_end);
+        let mut win_end = raw_right;
+        for s in segs {
+            if s.0 < raw_right && raw_right < s.1 {
+                win_end = s.1.min(block_end);
+                break;
+            }
+        }
+        if win_end < cur {
+            win_end = cur;
+        }
+
+        (win_start.clamp(block_start, cur), win_end.clamp(cur, block_end))
+    }
+
     /// 自已送出文字切出符合 2–4 字實詞標準且收錄於永久詞庫之連續漢字詞塊（排除執行期個人名字，且不跨標點或非漢字邊界）
     fn extract_topic_tokens_from_text(&self, text: &str) -> Vec<String> {
         let mut out = Vec::new();
