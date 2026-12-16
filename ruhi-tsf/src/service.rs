@@ -9125,12 +9125,16 @@ impl RuhiTextService_Impl {
                         .collect();
                     if sub_syls.len() == span_len {
                         let bpm_seq = sub_syls.join(" ");
-                        let span_words = engine.lexicon.lookup_bopomofo(&bpm_seq, true);
-                        let mut valid_words: Vec<String> = span_words
-                            .into_iter()
-                            .filter(|e| e.word.chars().count() == span_len)
-                            .map(|e| e.word.clone())
-                            .collect();
+                        let mut valid_words: Vec<String> = Vec::new();
+                        engine
+                            .lexicon
+                            .for_each_bopomofo_match(&bpm_seq, true, |e| {
+                                if e.word.chars().count() == span_len
+                                    && !valid_words.iter().any(|w| w == e.word)
+                                {
+                                    valid_words.push(e.word.to_string());
+                                }
+                            });
                         if !valid_words.is_empty() {
                             let curr_span_str: String = chars[target_idx..target_idx + span_len].iter().collect();
                             valid_words.retain(|w| w != &curr_span_str);

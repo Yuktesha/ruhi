@@ -1309,16 +1309,17 @@ impl RuhiSession {
                     .collect();
                 if sub_syls.len() == span_len {
                     let bpm_seq = sub_syls.join(" ");
-                    let span_words = self.engine.lexicon.lookup_bopomofo(&bpm_seq, true);
                     let mut span_matched = false;
-                    for e in span_words {
-                        if e.word.chars().count() == span_len {
-                            span_matched = true;
-                            if !merged_raw.contains(&e.word) {
-                                merged_raw.push(e.word.clone());
+                    self.engine
+                        .lexicon
+                        .for_each_bopomofo_match(&bpm_seq, true, |e| {
+                            if e.word.chars().count() == span_len {
+                                span_matched = true;
+                                if !merged_raw.iter().any(|w| w == e.word) {
+                                    merged_raw.push(e.word.to_string());
+                                }
                             }
-                        }
-                    }
+                        });
                     if span_matched && longest_right_span.is_none() {
                         longest_right_span = Some(span_len);
                     }
@@ -7064,6 +7065,58 @@ pub(crate) mod tests {
             typed_yiyi.composed.contains("意義略有不同"),
             "四聲「ㄧˋ ㄧˋ」應選「意義略有不同」而非「一一」，實際：{:?}",
             typed_yiyi.composed
+        );
+    }
+
+    #[test]
+    fn test_rightward_multichar_candidates_across_split_chars_with_mmap() {
+        let _guard = lock_test_runtime();
+        let mut sess = make_session();
+
+        // 1. 模擬「2期時我看不太懂」在 mmap 詞庫下拆成單字「期」「時」，於「期」前按 Down 必須能看到並選取「其實」
+        let p = sess.paste_text("2期時我看不太懂");
+        assert_eq!(p.composed, "2期時我看不太懂");
+        let _ = sess.process_key_str("Home");
+        let _ = sess.process_key_str("Right");
+        assert_eq!(sess.pending_cursor, 1);
+
+        let pop = sess.process_key_str("Down");
+        assert!(pop.show_candidates, "按 Down 應開啟候選清單");
+        let qs_idx = pop
+            .candidates
+            .iter()
+            .position(|c| c == "其實")
+            .unwrap_or_else(|| {
+                panic!(
+                    "mmap 詞庫啟用時，於「2|期時我看不太懂」按 Down 候選必須包含「其實」，實際：{:?}",
+                    pop.candidates
+                )
+            });
+        assert!(
+            qs_idx < 9,
+            "「其實」應位於第一頁候選列 (idx < 9)，實際 idx={}, candidates={:?}",
+            qs_idx,
+            &pop.candidates[..pop.candidates.len().min(12)]
+        );
+
+        let picked = sess.select_candidate(qs_idx);
+        assert_eq!(
+            picked.composed, "2其實我看不太懂",
+            "選取「其實」應跨過單字「期時」整詞替換，實際：{:?}",
+            picked.composed
+        );
+
+        // 2. 實際許氏輸入「2」＋「期時我看不太懂」，若游標在「期」前開啟候選亦必須包含「其實」
+        let _ = sess.reset();
+        let _ = type_chars(&mut sess, "2vedcdxhfkmjbxjtijdxlf");
+        let _ = sess.process_key_str("Home");
+        let _ = sess.process_key_str("Right");
+        let pop_live = sess.process_key_str("Down");
+        assert!(pop_live.show_candidates);
+        assert!(
+            pop_live.candidates.iter().take(9).any(|c| c == "其實"),
+            "實際鍵入後於第 2 字按 Down 亦必須看見「其實」，實際：{:?}",
+            &pop_live.candidates[..pop_live.candidates.len().min(12)]
         );
     }
 }

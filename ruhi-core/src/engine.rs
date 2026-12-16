@@ -3277,11 +3277,11 @@ impl RuhiEngine {
         }
         let bpm_seq: Vec<String> = syls.iter().map(|s| s.bopomofo_display()).collect();
         let joined = bpm_seq.join(" ");
-        for entry in self.lexicon.lookup_bopomofo(&joined, true) {
-            if !cands.contains(&entry.word) {
-                cands.push(entry.word.clone());
+        self.lexicon.for_each_bopomofo_match(&joined, true, |entry| {
+            if !cands.iter().any(|w| w == entry.word) {
+                cands.push(entry.word.to_string());
             }
-        }
+        });
         self.current_candidates = cands;
         self.candidate_cycle_idx = 0;
     }
@@ -10345,11 +10345,12 @@ impl RuhiEngine {
                     self.composed_sentence = self.sentence_chars.join("");
                     self.cursor_pos = self.sentence_chars.len();
                     let mut cands = crate::lexicon::LexiconManager::get_hsu_bopomofo_symbols(&pending_bpmf);
-                    for e in self.lexicon.lookup_bopomofo(&pending_bpmf, true) {
-                        if e.word.chars().count() == 1 && !cands.contains(&e.word) {
-                            cands.push(e.word.clone());
-                        }
-                    }
+                    self.lexicon
+                        .for_each_bopomofo_match(&pending_bpmf, true, |e| {
+                            if e.word.chars().count() == 1 && !cands.iter().any(|w| w == e.word) {
+                                cands.push(e.word.to_string());
+                            }
+                        });
                     self.current_candidates = cands;
                     self.candidate_cycle_idx = 0;
                 }
