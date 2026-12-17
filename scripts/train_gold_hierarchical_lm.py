@@ -116,6 +116,16 @@ MODEL_PRESETS = {
         "rms_eps": 1e-5,
         "flags": DEFAULT_FLAGS,
     },
+    "deep_xl": {
+        "d_model": 768,
+        "n_layers": 12,
+        "n_heads": 12,
+        "d_ff": 2560,
+        "max_seq_len": 256,
+        "rope_theta": 10000.0,
+        "rms_eps": 1e-5,
+        "flags": DEFAULT_FLAGS,
+    },
 }
 
 KW_TECH = (
