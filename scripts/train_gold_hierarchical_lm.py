@@ -1467,7 +1467,7 @@ def run_mbr_distill_stage(args: argparse.Namespace) -> int:
                 comb = torch.where(disagree, comb0 + 0.50 * (comb - comb0), comb)
             else:
                 comb = m_t
-            tot = nn_t + 4.6048 * comb
+            tot = nn_t + float(args.neural_eff_lambda) * comb
             pred_i = int(torch.argmax(tot).item())
             cer_errs += cerr[pred_i]
             cer_chars += glen
@@ -1498,28 +1498,43 @@ def run_mbr_distill_stage(args: argparse.Namespace) -> int:
             opt.step()
         return float(loss_tot.item()), float(loss_kl.item()), cer_errs, cer_chars
 
-    best_cer = 1e9
+    steps_per_ep = max(1, (len(train_items) + args.batch_size - 1) // args.batch_size)
+    total_steps = max(1, args.epochs * steps_per_ep)
+    warmup_st = min(200, total_steps // 10)
+
+    def _run_val_eval() -> tuple[float, float]:
+        model.eval()
+        vc_err, vc_chr, v_kl, nb = 0.0, 0.0, 0.0, 0
+        with torch.no_grad():
+            for j in range(0, len(val_items), args.batch_size):
+                _, kl_v, ce, gc = step_batch(val_items[j : j + args.batch_size], train_mode=False)
+                v_kl += kl_v
+                vc_err += ce
+                vc_chr += gc
+                nb += 1
+        model.train()
+        return vc_err / max(1.0, vc_chr), v_kl / max(1, nb)
+
+    step0_cer, step0_kl = _run_val_eval()
+    print(f"[mbr step=0 ep=0] val_cer={step0_cer*100:.3f}% val_kl={step0_kl:.4f}", flush=True)
+    best_cer = step0_cer
     best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
     step_cnt = 0
     for ep in range(args.epochs):
         random.Random(args.seed + ep).shuffle(train_items)
         for i in range(0, len(train_items), args.batch_size):
+            if step_cnt < warmup_st:
+                lr_cur = args.lr * float(step_cnt + 1) / float(max(1, warmup_st))
+            else:
+                prog = min(1.0, float(step_cnt - warmup_st) / float(max(1, total_steps - warmup_st)))
+                lr_cur = args.lr * (0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * prog)))
+            for pg in opt.param_groups:
+                pg["lr"] = lr_cur
             step_batch(train_items[i : i + args.batch_size], train_mode=True)
             step_cnt += 1
             if step_cnt % args.eval_every == 0 or (i + args.batch_size >= len(train_items)):
-                model.eval()
-                vc_err, vc_chr, v_kl, nb = 0.0, 0.0, 0.0, 0
-                with torch.no_grad():
-                    for j in range(0, len(val_items), args.batch_size):
-                        _, kl_v, ce, gc = step_batch(val_items[j : j + args.batch_size], train_mode=False)
-                        v_kl += kl_v
-                        vc_err += ce
-                        vc_chr += gc
-                        nb += 1
-                model.train()
-                vcer = vc_err / max(1.0, vc_chr)
-                mkl = v_kl / max(1, nb)
-                print(f"[mbr step={step_cnt} ep={ep+1}] val_cer={vcer*100:.3f}% val_kl={mkl:.4f}", flush=True)
+                vcer, mkl = _run_val_eval()
+                print(f"[mbr step={step_cnt} ep={ep+1}] val_cer={vcer*100:.3f}% val_kl={mkl:.4f} lr={lr_cur:.2e}", flush=True)
                 if vcer < best_cer and mkl <= args.max_val_kl:
                     best_cer = vcer
                     best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
@@ -1723,6 +1738,7 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--max-records", type=int, default=0)
     ap.add_argument("--epochs", type=int, default=2)
     ap.add_argument("--beta-kl", type=float, default=1.2)
+    ap.add_argument("--neural-eff-lambda", type=float, default=4.6048)
     ap.add_argument("--lambda-margin", type=float, default=0.35)
     ap.add_argument("--max-val-kl", type=float, default=0.18)
     ap.add_argument("--lora-rank", type=int, default=16)
