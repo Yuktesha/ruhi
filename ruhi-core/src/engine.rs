@@ -27622,10 +27622,14 @@ mod tests {
         let ctx1 = get_committed_context(fake_id).expect("context should be recorded");
         assert!(ctx1.ends_with("而且散熱也很好，"));
 
-        // 超過 48 字應自動裁切保留尾端 48 字
+        // 超過 96 字應自動裁切保留尾端 96 字
         push_committed_context(
             fake_id,
-            "我們在機房連續壓測了三十天都沒有當機也沒有出現任何過熱告警訊號。",
+            "我們在機房連續壓測了三十天都沒有當機也沒有出現任何過熱告警訊號，整個分散式叢集與備援電力系統都維持百分百穩定運作。",
+        );
+        push_committed_context(
+            fake_id,
+            "工程團隊今天也把監控紀錄與溫度曲線全部備份封存完畢。",
         );
         let ctx2 = get_committed_context(fake_id).unwrap();
         assert_eq!(ctx2.chars().count(), MAX_CROSS_SENTENCE_PREFIX_CHARS);
@@ -30243,6 +30247,139 @@ mod tests {
                 "離開後更進一步",
                 "mode={mode}: 離開後更進一步"
             );
+        }
+    }
+
+    #[test]
+    fn test_genitive_committee_changwei_vs_longtail_261217() {
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("ruhi_lexicon/data");
+        if !data_dir.join("lexicon_core.tsv").exists() {
+            return;
+        }
+        let mut engine = RuhiEngine::new_with_data_dir(data_dir.to_str().unwrap());
+
+        let bopomofo_to_std_keys = |bpms: &[&str]| -> String {
+            let mut s = String::new();
+            for b in bpms {
+                let syl = crate::fsm::HsuSyllable::from_bopomofo_display(b).expect(b);
+                if !syl.initial.is_empty() {
+                    let ik = match syl.initial.as_str() {
+                        "ㄅ" => '1', "ㄆ" => 'q', "ㄇ" => 'a', "ㄈ" => 'z',
+                        "ㄉ" => '2', "ㄊ" => 'w', "ㄋ" => 's', "ㄌ" => 'x',
+                        "ㄍ" => 'e', "ㄎ" => 'd', "ㄏ" => 'c',
+                        "ㄐ" => 'r', "ㄑ" => 'f', "ㄒ" => 'v',
+                        "ㄓ" => '5', "ㄔ" => 't', "ㄕ" => 'g', "ㄖ" => 'b',
+                        "ㄗ" => 'y', "ㄘ" => 'h', "ㄙ" => 'n',
+                        _ => panic!("unknown std initial {}", syl.initial),
+                    };
+                    s.push(ik);
+                }
+                if !syl.medial.is_empty() {
+                    let mk = match syl.medial.as_str() {
+                        "ㄧ" => 'u', "ㄨ" => 'j', "ㄩ" => 'm',
+                        _ => panic!("unknown std medial {}", syl.medial),
+                    };
+                    s.push(mk);
+                }
+                if !syl.final_part.is_empty() {
+                    let fk = match syl.final_part.as_str() {
+                        "ㄚ" => '8', "ㄛ" => 'i', "ㄜ" => 'k', "ㄝ" => ',',
+                        "ㄞ" => '9', "ㄟ" => 'o', "ㄠ" => 'l', "ㄡ" => '.',
+                        "ㄢ" => '0', "ㄣ" => 'p', "ㄤ" => ';', "ㄥ" => '/',
+                        "ㄦ" => '-',
+                        _ => panic!("unknown std final {}", syl.final_part),
+                    };
+                    s.push(fk);
+                }
+                let tk = match syl.tone {
+                    '1' => ' ', '2' => '6', '3' => '3', '4' => '4', '5' => '7',
+                    _ => ' ',
+                };
+                s.push(tk);
+            }
+            s
+        };
+
+        let bopomofo_to_hsu_keys = |bpms: &[&str]| -> String {
+            let mut s = String::new();
+            for b in bpms {
+                let syl = crate::fsm::HsuSyllable::from_bopomofo_display(b).expect(b);
+                if !syl.initial.is_empty() {
+                    let ik = match syl.initial.as_str() {
+                        "ㄅ" => 'b', "ㄆ" => 'p', "ㄇ" => 'm', "ㄈ" => 'f',
+                        "ㄉ" => 'd', "ㄊ" => 't', "ㄋ" => 'n', "ㄌ" => 'l',
+                        "ㄍ" => 'g', "ㄎ" => 'k', "ㄏ" => 'h',
+                        "ㄓ" | "ㄐ" => 'j', "ㄔ" | "ㄑ" => 'v', "ㄕ" | "ㄒ" => 'c',
+                        "ㄖ" => 'r', "ㄗ" => 'z', "ㄘ" => 'a', "ㄙ" => 's',
+                        _ => panic!("unknown hsu initial {}", syl.initial),
+                    };
+                    s.push(ik);
+                }
+                if !syl.medial.is_empty() {
+                    let mk = match syl.medial.as_str() {
+                        "ㄧ" => 'e', "ㄨ" => 'x', "ㄩ" => 'u',
+                        _ => panic!("unknown hsu medial {}", syl.medial),
+                    };
+                    s.push(mk);
+                }
+                if !syl.final_part.is_empty() {
+                    let fk = match syl.final_part.as_str() {
+                        "ㄚ" => 'y', "ㄛ" => 'h', "ㄜ" => 'g', "ㄝ" => 'e',
+                        "ㄞ" => 'i', "ㄟ" => 'a', "ㄠ" => 'w', "ㄡ" => 'o',
+                        "ㄢ" => 'm', "ㄣ" => 'n', "ㄤ" => 'k', "ㄥ" | "ㄦ" => 'l',
+                        _ => panic!("unknown hsu final {}", syl.final_part),
+                    };
+                    s.push(fk);
+                }
+                let tk = match syl.tone {
+                    '1' => ' ', '2' => 'd', '3' => 'f', '4' => 'j', '5' => 's',
+                    _ => ' ',
+                };
+                s.push(tk);
+            }
+            s
+        };
+
+        let cases: &[(&[&str], &str)] = &[
+            (
+                &[
+                    "ㄨㄛˇ", "ㄇㄣ˙", "ㄕㄜˋ", "ㄑㄩ", "ㄍㄨㄢˇ", "ㄌㄧˇ", "ㄨㄟˇ", "ㄩㄢˊ", "ㄏㄨㄟˋ",
+                    "˙ㄉㄜ", "ㄔㄤˊ", "ㄨㄟˇ", "ㄧㄤˇ", "˙ㄌㄜ", "ㄧˋ", "ㄓ", "ㄔㄤˊ", "ㄨㄟˇ", "ㄇㄠ",
+                ],
+                "我們社區管理委員會的常委養了一隻長尾貓",
+            ),
+            (
+                &["ㄒㄧㄝˊ", "ㄏㄨㄟˋ", "˙ㄉㄜ", "ㄔㄤˊ", "ㄨㄟˇ", "ㄒㄧㄠˋ", "ㄧㄥˋ"],
+                "協會的長尾效應",
+            ),
+            (
+                &["ㄕㄜˋ", "ㄑㄩ", "˙ㄉㄜ", "ㄔㄤˊ", "ㄨㄟˇ", "ㄇㄠ"],
+                "社區的長尾貓",
+            ),
+        ];
+
+        for &(mode, use_hsu) in &[("hsu", true), ("standard", false)] {
+            engine.set_keyboard_mode(mode);
+            for &(bpms, expected) in cases {
+                engine.reset_buffer();
+                engine.last_committed_word.clear();
+                let keys = if use_hsu {
+                    bopomofo_to_hsu_keys(bpms)
+                } else {
+                    bopomofo_to_std_keys(bpms)
+                };
+                let mut out = String::new();
+                for ch in keys.chars() {
+                    let r = engine.process_key(ch);
+                    out.push_str(&r.committed_chunk);
+                }
+                let r_enter = engine.process_key('\n');
+                out.push_str(&r_enter.committed_chunk);
+                assert_eq!(out, expected, "mode={mode}: {expected}");
+            }
         }
     }
 }

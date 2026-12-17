@@ -154,3 +154,20 @@
    4. `cargo test --release --manifest-path C:\ATGprjs\_lib_rs\Cargo.toml --lib`
    5. `cargo build --release --manifest-path C:\ATGprjs\ruhi\ruhi-settings\Cargo.toml`
    6. 執行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ATGprjs\ruhi\scripts\hot_reload.ps1` 完成免登出熱重載實機驗證。
+8. **Stage 4 雙專家推論（`Deep-XL 105M` + `BiSem-70M GLMB0001`）跨平台對齊與 Windows 同步清單（2026-12-17）**：
+   - **Rust / `wgpu` 雙後端實作**：新增 [`glmb.rs`](../ruhi-core/src/router/glmb.rs)（CPU SIMD：`Q8PerRow` / `Q4KBlock32`）與 [`glmb_gpu.rs`](../ruhi-core/src/router/glmb_gpu.rs)（DX12 / Vulkan WGSL Compute Shader，複用 `GpuContext` 與精確雙向自注意力，Linux 70M `BiSem-70M Q8` GPU-vs-CPU 最大誤差 `7.45e-9`）。
+   - **雙專家側車與協定擴展**：
+     - [`neural_reranker.rs`](../ruhi-core/src/router/neural_reranker.rs) 擴充跨句前綴容量至 `MAX_CROSS_SENTENCE_PREFIX_CHARS = 96`、新增同層級模型搜尋 `resolve_sibling_bisem_model_path`，並新增 **`RNP1` → `RNP2`**（`ProbeSlotPos`）二進位框架，雙端同步透過 Windows Named Pipe（`query_probe_slot_pos_ipc` / `query_probe_slot_pos_ipc_on`）與 Unix Socket 運作。
+     - [`ruhi_reranker.rs`](../ruhi-core/src/bin/ruhi_reranker.rs) 同時駐留 **`Deep-XL 105M`** 雙向主評分專家（預設 `--bisem-weight 0.0`，確保同步 `RNQ1` 推論 `p50=17.14 ms / p95=21.77 ms` 穩居 `35 ms` 硬逾時安全邊界內）與 **`BiSem-70M`** 語意／詞性專家（專責非同步 `RNP1 → RNP2` `ProbeSlotPos` 探針，RTX 5070 Ti實測約 `6.77 ms`）。
+   - **屬格組織架構補齊**：[`constructions.rs`](../ruhi-core/src/router/constructions.rs) 之 `slot_d245` 新增 `[組織／委員會] + 的 + 常委` 屬格語境支援（含 `協會的長尾效應` / `社區的長尾貓` 反向保護），並於 [`engine.rs`](../ruhi-core/src/engine.rs) 補齊標準與許氏雙鍵盤 TDD 驗證。
+   - **Windows 端補編與部署步驟**：
+     1. 執行單元測試確認雙後端與零碰撞：
+        `cargo test --release --manifest-path C:\ATGprjs\ruhi\ruhi-core\Cargo.toml --features gpu-wgpu --lib glmb`
+        `cargo test --release --manifest-path C:\ATGprjs\ruhi\ruhi-core\Cargo.toml --lib`
+     2. 編譯具 DX12 / Vulkan GPU 加速之雙專家側車執行檔：
+        `cargo build --release --manifest-path C:\ATGprjs\ruhi\ruhi-core\Cargo.toml --bin ruhi_reranker --features gpu-wgpu`
+     3. 將以下三個模型檔同步部署至 Windows `ruhi_lexicon\data\` 與本機安裝資料目錄（`%LOCALAPPDATA%\RuhI\data\` 或既有執行期 `data\`）：
+        - `rlnm_zh_tw.bin`（來源：`deep_xl_l2r_q8.glmh`）
+        - `rlnm_zh_tw_r2l.bin`（來源：`deep_xl_r2l_q8.glmh`）
+        - `bisem_zh_tw.glmb`（來源：`bisem70m_mbr_q8.glmb`）
+     4. 透過 `hot_reload.ps1` 熱重載並以 `--bench --verify-gpu` 驗證 Windows DX12 / Vulkan 下 `RNQ1` 與 `RNP1/RNP2` 皆通過精確度自檢。

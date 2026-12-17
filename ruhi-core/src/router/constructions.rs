@@ -13001,6 +13001,7 @@ impl TransitionEngine {
         let end_idx = ctx.end_idx;
         let dag = ctx.dag;
         let prev_word = ctx.prev_word;
+        let prev2_word = ctx.prev2_word;
         let right_nodes_31_5 = ctx.right_nodes_at_end;
             // (y5) 「長尾」vs.「常委」動物／統計與政治職務論元消歧
             if matches!(curr_word, "長尾" | "常委") {
@@ -13032,13 +13033,27 @@ impl TransitionEngine {
                             | "鳥" | "猿" | "猴" | "狐" | "鼠" | "貓" | "雉"
                     )
                 }) || right_de_animal;
+                let is_genitive_org_ctx = prev_word == "的"
+                    && (prev2_word.ends_with("員會")
+                        || prev2_word.ends_with("委會")
+                        || prev2_word.ends_with("事會")
+                        || prev2_word.ends_with("議會")
+                        || prev2_word.ends_with("協會")
+                        || prev2_word.ends_with("工會")
+                        || prev2_word.ends_with("黨部")
+                        || prev2_word.ends_with("支部")
+                        || matches!(
+                            prev2_word,
+                            "黨" | "中央" | "省委" | "市委" | "縣委" | "人大" | "政協"
+                                | "政府" | "社區" | "社團" | "組織" | "機構"
+                        ));
                 let is_committee_ctx = matches!(
                     prev_word,
                     "黨" | "中央" | "省委" | "市委" | "縣委" | "政治" | "人大" | "政協"
                         | "中常" | "擔任" | "當選" | "各位" | "全體" | "召開"
                 ) || right_nodes_31_5.iter().any(|m| {
                     matches!(m.word.as_str(), "會" | "會議" | "委員")
-                });
+                }) || (is_genitive_org_ctx && !is_longtail_ctx);
                 if is_longtail_ctx && !is_committee_ctx {
                     if curr_word == "長尾" {
                         bonus += 32.0;

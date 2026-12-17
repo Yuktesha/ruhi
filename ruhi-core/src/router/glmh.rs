@@ -719,13 +719,32 @@ mod tests {
             return;
         }
         let rlnm_bytes = std::fs::read(&model_path).expect("read rlnm_zh_tw.bin");
-        let glmh_bytes = convert_rlnm_bytes_to_glmh(&rlnm_bytes).expect("convert RLNM0001 -> GLMH0001");
-        let hdr = GlmhHeader::parse(&glmh_bytes).expect("parse GLMH0001 header");
-        assert_eq!(&hdr.magic, GLMH_MAGIC);
-        assert_eq!(hdr.quant_kind, GlmhQuantKind::Q8PerRow);
-        assert_eq!(hdr.total_bytes, rlnm_bytes.len());
+        let src_hdr = GlmhHeader::parse(&rlnm_bytes).expect("parse source header");
+        let out_bytes = match src_hdr.quant_kind {
+            GlmhQuantKind::Q8PerRow => {
+                let glmh_bytes = convert_rlnm_bytes_to_glmh(&rlnm_bytes)
+                    .expect("convert RLNM0001/Q8PerRow -> GLMH0001");
+                let hdr = GlmhHeader::parse(&glmh_bytes).expect("parse GLMH0001 header");
+                assert_eq!(&hdr.magic, GLMH_MAGIC);
+                assert_eq!(hdr.quant_kind, GlmhQuantKind::Q8PerRow);
+                assert_eq!(hdr.total_bytes, rlnm_bytes.len());
+                glmh_bytes
+            }
+            GlmhQuantKind::Q4KBlock32 => {
+                assert!(
+                    convert_rlnm_bytes_to_glmh(&rlnm_bytes).is_err(),
+                    "Q4KBlock32 source must reject Q8PerRow-only lossless convert"
+                );
+                let glmh_bytes = convert_rlnm_bytes_to_glmh_q4k(&rlnm_bytes)
+                    .expect("convert Q4KBlock32 -> GLMH0001");
+                let hdr = GlmhHeader::parse(&glmh_bytes).expect("parse GLMH0001 header");
+                assert_eq!(&hdr.magic, GLMH_MAGIC);
+                assert_eq!(hdr.quant_kind, GlmhQuantKind::Q4KBlock32);
+                glmh_bytes
+            }
+        };
 
-        let mut tampered = glmh_bytes;
+        let mut tampered = out_bytes;
         let idx = tampered.len() - 17;
         tampered[idx] ^= 0x55;
         assert!(GlmhHeader::parse(&tampered).is_err(), "tampered GLMH0001 must fail checksum");

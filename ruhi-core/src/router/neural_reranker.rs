@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
+pub use super::glmb::ProbeSlotPosResult;
 use super::lattice::LatticeNode;
 use super::rlnm::{RlnmKvCache, RlnmLowRankAdapter, RlnmModel, RlnmNeuralFactorPack, RlnmThreadPool};
 
@@ -20,10 +21,12 @@ pub const DEFAULT_PIPE_NAME: &str = r"\\.\pipe\RuhI_NeuralReranker_v1";
 pub const SINGLETON_MUTEX_NAME: &str = r"Local\RuhI_NeuralReranker_Singleton_v1";
 pub const REQ_MAGIC: &[u8; 4] = b"RNQ1";
 pub const RESP_MAGIC: &[u8; 4] = b"RNR1";
+pub const REQ_MAGIC_PROBE: &[u8; 4] = b"RNP1";
+pub const RESP_MAGIC_PROBE: &[u8; 4] = b"RNP2";
 pub const MAX_IPC_FRAME_BYTES: usize = 1_048_576;
 const CONNECT_FAIL_BACKOFF_MS: u64 = 2_000;
 const SPAWN_COOLDOWN_SECS: u64 = 30;
-pub const MAX_CROSS_SENTENCE_PREFIX_CHARS: usize = 48;
+pub const MAX_CROSS_SENTENCE_PREFIX_CHARS: usize = 96;
 const MAX_TRACKED_CONTEXT_ENGINES: usize = 64;
 pub const DEFAULT_R2L_WEIGHT_COLD: f32 = 0.50;
 pub const DEFAULT_R2L_WEIGHT_WITH_PREFIX: f32 = 0.35;
@@ -61,6 +64,12 @@ pub fn blend_bidirectional_score(
 
 pub fn resolve_sibling_r2l_model_path(l2r_path: &std::path::Path) -> Option<std::path::PathBuf> {
     let p = l2r_path.parent()?.join("rlnm_zh_tw_r2l.bin");
+    p.is_file().then_some(p)
+}
+
+/// 依主模型路徑探尋同目錄對應之雙向語意分析師 `bisem_zh_tw.glmb` 模型檔。
+pub fn resolve_sibling_bisem_model_path(l2r_path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let p = l2r_path.parent()?.join("bisem_zh_tw.glmb");
     p.is_file().then_some(p)
 }
 
@@ -757,6 +766,152 @@ pub fn decode_response(payload: &[u8]) -> Option<(u64, u8, Vec<f32>)> {
         scores.push(f32::from_le_bytes(payload[pos..pos + 4].try_into().ok()?));
     }
     Some((req_id, status, scores))
+}
+
+/// 編碼含 4-byte 小端長度前綴之 `RNP1` (`ProbeSlotPos`) 請求幀。
+pub fn encode_probe_request(
+    req_id: u64,
+    timeout_ms: u16,
+    prefix: &str,
+    left_ctx: &str,
+    right_ctx: &str,
+) -> Vec<u8> {
+    let pb = prefix.as_bytes();
+    let lb = left_ctx.as_bytes();
+    let rb = right_ctx.as_bytes();
+    let plen = pb.len().min(u16::MAX as usize);
+    let llen = lb.len().min(u16::MAX as usize);
+    let rlen = rb.len().min(u16::MAX as usize);
+
+    let mut payload = Vec::with_capacity(20 + plen + llen + rlen);
+    payload.extend_from_slice(REQ_MAGIC_PROBE);
+    payload.extend_from_slice(&req_id.to_le_bytes());
+    payload.extend_from_slice(&timeout_ms.to_le_bytes());
+    payload.extend_from_slice(&(plen as u16).to_le_bytes());
+    payload.extend_from_slice(&(llen as u16).to_le_bytes());
+    payload.extend_from_slice(&(rlen as u16).to_le_bytes());
+    payload.extend_from_slice(&pb[..plen]);
+    payload.extend_from_slice(&lb[..llen]);
+    payload.extend_from_slice(&rb[..rlen]);
+
+    let mut framed = Vec::with_capacity(4 + payload.len());
+    framed.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    framed.extend_from_slice(&payload);
+    framed
+}
+
+/// 解碼不含 4-byte 長度前綴之 `RNP1` 請求載荷：`(req_id, timeout_ms, prefix, left_ctx, right_ctx)`。
+pub fn decode_probe_request(payload: &[u8]) -> Option<(u64, u16, String, String, String)> {
+    if payload.len() < 20 || &payload[0..4] != REQ_MAGIC_PROBE {
+        return None;
+    }
+    let req_id = u64::from_le_bytes(payload[4..12].try_into().ok()?);
+    let timeout_ms = u16::from_le_bytes(payload[12..14].try_into().ok()?);
+    let plen = u16::from_le_bytes(payload[14..16].try_into().ok()?) as usize;
+    let llen = u16::from_le_bytes(payload[16..18].try_into().ok()?) as usize;
+    let rlen = u16::from_le_bytes(payload[18..20].try_into().ok()?) as usize;
+    let expected = 20usize.checked_add(plen)?.checked_add(llen)?.checked_add(rlen)?;
+    if payload.len() != expected {
+        return None;
+    }
+    let mut off = 20;
+    let prefix = std::str::from_utf8(&payload[off..off + plen]).ok()?.to_string();
+    off += plen;
+    let left_ctx = std::str::from_utf8(&payload[off..off + llen]).ok()?.to_string();
+    off += llen;
+    let right_ctx = std::str::from_utf8(&payload[off..off + rlen]).ok()?.to_string();
+    Some((req_id, timeout_ms, prefix, left_ctx, right_ctx))
+}
+
+/// 編碼含 4-byte 小端長度前綴之 `RNP2` (`ProbeSlotPos`) 回應幀。
+pub fn encode_probe_response(
+    req_id: u64,
+    status: u8,
+    result: Option<&ProbeSlotPosResult>,
+) -> Vec<u8> {
+    let has_res = status == 0 && result.is_some();
+    let cap = if has_res { 78 } else { 13 };
+    let mut payload = Vec::with_capacity(cap);
+    payload.extend_from_slice(RESP_MAGIC_PROBE);
+    payload.extend_from_slice(&req_id.to_le_bytes());
+    payload.push(if has_res { 0 } else { status.max(1) });
+    if let Some(res) = result.filter(|_| has_res) {
+        payload.push(res.top_pos);
+        for &p in &res.pos_probs {
+            payload.extend_from_slice(&p.to_le_bytes());
+        }
+        for &r in &res.role_probs {
+            payload.extend_from_slice(&r.to_le_bytes());
+        }
+    }
+    let mut framed = Vec::with_capacity(4 + payload.len());
+    framed.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    framed.extend_from_slice(&payload);
+    framed
+}
+
+/// 解碼不含 4-byte 長度前綴之 `RNP2` 回應載荷。
+pub fn decode_probe_response(payload: &[u8]) -> Option<(u64, u8, Option<ProbeSlotPosResult>)> {
+    if payload.len() < 13 || &payload[0..4] != RESP_MAGIC_PROBE {
+        return None;
+    }
+    let req_id = u64::from_le_bytes(payload[4..12].try_into().ok()?);
+    let status = payload[12];
+    if status != 0 {
+        return Some((req_id, status, None));
+    }
+    if payload.len() != 78 {
+        return None;
+    }
+    let top_pos = payload[13];
+    let mut pos_probs = [0.0f32; 6];
+    for (i, dst) in pos_probs.iter_mut().enumerate() {
+        let pos = 14 + i * 4;
+        *dst = f32::from_le_bytes(payload[pos..pos + 4].try_into().ok()?);
+    }
+    let mut role_probs = [0.0f32; 10];
+    for (i, dst) in role_probs.iter_mut().enumerate() {
+        let pos = 38 + i * 4;
+        *dst = f32::from_le_bytes(payload[pos..pos + 4].try_into().ok()?);
+    }
+    Some((
+        req_id,
+        0,
+        Some(ProbeSlotPosResult {
+            pos_probs,
+            role_probs,
+            top_pos,
+        }),
+    ))
+}
+
+/// 透過本機側車 IPC（Unix Socket / Windows Named Pipe）非同步/逾時查詢 `[SPAN]` 詞性與語素本體（無側車或逾時靜默回傳 `None`）。
+pub fn query_probe_slot_pos_ipc(
+    prefix: &str,
+    left_ctx: &str,
+    right_ctx: &str,
+    timeout_ms: u16,
+) -> Option<ProbeSlotPosResult> {
+    let pipe_name = current_config().pipe_name;
+    query_probe_slot_pos_ipc_on(&pipe_name, prefix, left_ctx, right_ctx, timeout_ms)
+}
+
+pub fn query_probe_slot_pos_ipc_on(
+    pipe_name: &str,
+    prefix: &str,
+    left_ctx: &str,
+    right_ctx: &str,
+    timeout_ms: u16,
+) -> Option<ProbeSlotPosResult> {
+    let req_id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
+    let eff_tmo = timeout_ms.max(5);
+    let framed = encode_probe_request(req_id, eff_tmo, prefix, left_ctx, right_ctx);
+    let payload = win_pipe_client::query_named_pipe(pipe_name, &framed, eff_tmo)?;
+    let (resp_id, status, res) = decode_probe_response(&payload)?;
+    if resp_id != req_id || status != 0 {
+        return None;
+    }
+    res
 }
 
 #[cfg(target_os = "windows")]
@@ -2386,5 +2541,31 @@ mod tests {
             default_sock.file_name().and_then(|s| s.to_str()),
             Some("ruhi_neural_reranker_v1.sock")
         );
+    }
+
+    #[test]
+    fn test_probe_slot_pos_ipc_framing_roundtrip() {
+        let req = encode_probe_request(9876, 40, "前文。", "把", "打開");
+        let len = u32::from_le_bytes(req[0..4].try_into().unwrap()) as usize;
+        assert_eq!(len + 4, req.len());
+        let (rid, tmo, pfx, left, right) = decode_probe_request(&req[4..]).unwrap();
+        assert_eq!((rid, tmo), (9876, 40));
+        assert_eq!((pfx.as_str(), left.as_str(), right.as_str()), ("前文。", "把", "打開"));
+
+        let sample = ProbeSlotPosResult {
+            pos_probs: [0.85, 0.02, 0.01, 0.06, 0.04, 0.02],
+            role_probs: [0.9, 0.1, 0.0, 0.2, 0.0, 0.0, 0.8, 0.0, 0.0, 0.0],
+            top_pos: 0,
+        };
+        let resp_ok = encode_probe_response(9876, 0, Some(&sample));
+        let rlen = u32::from_le_bytes(resp_ok[0..4].try_into().unwrap()) as usize;
+        assert_eq!(rlen + 4, resp_ok.len());
+        let (rrid, st, decoded) = decode_probe_response(&resp_ok[4..]).unwrap();
+        assert_eq!((rrid, st), (9876, 0));
+        assert_eq!(decoded.unwrap(), sample);
+
+        let resp_err = encode_probe_response(9876, 1, None);
+        let (erid, est, edec) = decode_probe_response(&resp_err[4..]).unwrap();
+        assert_eq!((erid, est, edec), (9876, 1, None));
     }
 }

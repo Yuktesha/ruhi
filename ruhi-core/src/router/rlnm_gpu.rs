@@ -13,9 +13,9 @@ use super::rlnm::{
     LowRankProjKind, QuantMatrixSlice, RlnmModel, RlnmNeuralFactorPack, BOS_ID,
 };
 
-const MAX_GPU_NODES: usize = 512;
+pub(crate) const MAX_GPU_NODES: usize = 512;
 const MAX_GPU_EDGES: usize = 2048;
-const MAX_GPU_ANC: usize = 65536;
+pub(crate) const MAX_GPU_ANC: usize = 65536;
 const MAX_GPU_RANK: usize = 128;
 
 /// WGSL 著色器原始碼：全自給自足、僅使用跨平台標準特性（無特殊擴充依賴）。
@@ -684,20 +684,20 @@ fn lowrank_u_add(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct GpuUniformParams {
-    u0: u32,
-    u1: u32,
-    u2: u32,
-    u3: u32,
-    u4: u32,
-    u5: u32,
-    u6: u32,
-    u7: u32,
+pub(crate) struct GpuUniformParams {
+    pub(crate) u0: u32,
+    pub(crate) u1: u32,
+    pub(crate) u2: u32,
+    pub(crate) u3: u32,
+    pub(crate) u4: u32,
+    pub(crate) u5: u32,
+    pub(crate) u6: u32,
+    pub(crate) u7: u32,
 }
 
 impl GpuUniformParams {
     #[inline]
-    fn as_bytes(&self) -> &[u8] {
+    pub(crate) fn as_bytes(&self) -> &[u8] {
         // SAFETY: `GpuUniformParams` is `#[repr(C)]` containing 8 `u32`s with no padding bytes.
         unsafe {
             std::slice::from_raw_parts(
@@ -714,26 +714,26 @@ pub struct GpuContext {
     pub queue: wgpu::Queue,
     pub adapter_name: String,
     pub backend_name: String,
-    bgl_embed: wgpu::BindGroupLayout,
-    bgl_rmsnorm: wgpu::BindGroupLayout,
-    bgl_matmul: wgpu::BindGroupLayout,
-    bgl_rope: wgpu::BindGroupLayout,
-    bgl_attn: wgpu::BindGroupLayout,
-    bgl_swiglu: wgpu::BindGroupLayout,
+    pub(crate) bgl_embed: wgpu::BindGroupLayout,
+    pub(crate) bgl_rmsnorm: wgpu::BindGroupLayout,
+    pub(crate) bgl_matmul: wgpu::BindGroupLayout,
+    pub(crate) bgl_rope: wgpu::BindGroupLayout,
+    pub(crate) bgl_attn: wgpu::BindGroupLayout,
+    pub(crate) bgl_swiglu: wgpu::BindGroupLayout,
     bgl_gather: wgpu::BindGroupLayout,
     bgl_lse: wgpu::BindGroupLayout,
     bgl_edge: wgpu::BindGroupLayout,
     bgl_cache_root: wgpu::BindGroupLayout,
     bgl_lr_vt: wgpu::BindGroupLayout,
     bgl_lr_u: wgpu::BindGroupLayout,
-    pipe_embed: wgpu::ComputePipeline,
-    pipe_embed_q4k: wgpu::ComputePipeline,
-    pipe_rmsnorm: wgpu::ComputePipeline,
-    pipe_matmul: wgpu::ComputePipeline,
-    pipe_matmul_q4k: wgpu::ComputePipeline,
-    pipe_rope: wgpu::ComputePipeline,
-    pipe_attn: wgpu::ComputePipeline,
-    pipe_swiglu: wgpu::ComputePipeline,
+    pub(crate) pipe_embed: wgpu::ComputePipeline,
+    pub(crate) pipe_embed_q4k: wgpu::ComputePipeline,
+    pub(crate) pipe_rmsnorm: wgpu::ComputePipeline,
+    pub(crate) pipe_matmul: wgpu::ComputePipeline,
+    pub(crate) pipe_matmul_q4k: wgpu::ComputePipeline,
+    pub(crate) pipe_rope: wgpu::ComputePipeline,
+    pub(crate) pipe_attn: wgpu::ComputePipeline,
+    pub(crate) pipe_swiglu: wgpu::ComputePipeline,
     pipe_gather: wgpu::ComputePipeline,
     pipe_lse: wgpu::ComputePipeline,
     pipe_edge: wgpu::ComputePipeline,
@@ -768,7 +768,7 @@ fn uniform_entry(binding: u32, dynamic_offset: bool) -> wgpu::BindGroupLayoutEnt
     }
 }
 
-fn make_bgl(device: &wgpu::Device, label: &str, ro_flags: &[bool]) -> wgpu::BindGroupLayout {
+pub(crate) fn make_bgl(device: &wgpu::Device, label: &str, ro_flags: &[bool]) -> wgpu::BindGroupLayout {
     let mut entries = Vec::with_capacity(1 + ro_flags.len());
     entries.push(uniform_entry(0, true));
     for (idx, &ro) in ro_flags.iter().enumerate() {
@@ -780,7 +780,7 @@ fn make_bgl(device: &wgpu::Device, label: &str, ro_flags: &[bool]) -> wgpu::Bind
     })
 }
 
-fn make_pipe(
+pub(crate) fn make_pipe(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     bgl: &wgpu::BindGroupLayout,
@@ -909,9 +909,9 @@ impl GpuContext {
     }
 }
 
-struct GpuQuantMat {
-    q_buf: wgpu::Buffer,
-    s_buf: wgpu::Buffer,
+pub(crate) struct GpuQuantMat {
+    pub(crate) q_buf: wgpu::Buffer,
+    pub(crate) s_buf: wgpu::Buffer,
 }
 
 #[allow(dead_code)]
@@ -946,15 +946,15 @@ struct GpuStaticBindGroups {
     bg_edge: wgpu::BindGroup,
 }
 
-struct UniformRing {
-    stride: usize,
+pub(crate) struct UniformRing {
+    pub(crate) stride: usize,
     raw: Vec<u8>,
     count: usize,
     max_slots: usize,
 }
 
 impl UniformRing {
-    fn new(device: &wgpu::Device, max_slots: usize) -> (Self, wgpu::Buffer) {
+    pub(crate) fn new(device: &wgpu::Device, max_slots: usize) -> (Self, wgpu::Buffer) {
         let min_align = device.limits().min_uniform_buffer_offset_alignment.max(32) as usize;
         let stride = min_align.max(32);
         let size = max_slots * stride;
@@ -975,11 +975,11 @@ impl UniformRing {
         )
     }
 
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.count = 0;
     }
 
-    fn push(&mut self, p: GpuUniformParams) -> Result<u32, String> {
+    pub(crate) fn push(&mut self, p: GpuUniformParams) -> Result<u32, String> {
         if self.count >= self.max_slots {
             return Err("GPU uniform ring overflow".to_string());
         }
@@ -989,7 +989,7 @@ impl UniformRing {
         Ok(off as u32)
     }
 
-    fn flush(&self, queue: &wgpu::Queue, buf: &wgpu::Buffer) {
+    pub(crate) fn flush(&self, queue: &wgpu::Queue, buf: &wgpu::Buffer) {
         if self.count > 0 {
             queue.write_buffer(buf, 0, &self.raw[..self.count * self.stride]);
         }
@@ -1028,7 +1028,7 @@ struct GpuWorkspace {
     uniforms: UniformRing,
 }
 
-fn make_storage_buf(device: &wgpu::Device, label: &str, bytes: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+pub(crate) fn make_storage_buf(device: &wgpu::Device, label: &str, bytes: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
         size: bytes.max(32),
@@ -1037,7 +1037,7 @@ fn make_storage_buf(device: &wgpu::Device, label: &str, bytes: u64, usage: wgpu:
     })
 }
 
-fn make_init_buf(device: &wgpu::Device, label: &str, data: &[u8]) -> wgpu::Buffer {
+pub(crate) fn make_init_buf(device: &wgpu::Device, label: &str, data: &[u8]) -> wgpu::Buffer {
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some(label),
         contents: if data.is_empty() { &[0u8; 32] } else { data },
@@ -1045,7 +1045,7 @@ fn make_init_buf(device: &wgpu::Device, label: &str, data: &[u8]) -> wgpu::Buffe
     })
 }
 
-fn pack_i8_row_major(raw: &[u8], mat: QuantMatrixSlice) -> (Vec<u8>, Vec<u8>) {
+pub(crate) fn pack_i8_row_major(raw: &[u8], mat: QuantMatrixSlice) -> (Vec<u8>, Vec<u8>) {
     let k_u32 = mat.cols / 4;
     let mut q_u32 = vec![0u32; mat.rows * k_u32];
     for r in 0..mat.rows {
@@ -1085,7 +1085,7 @@ fn pack_i8_col_u32(raw: &[u8], mat: QuantMatrixSlice) -> (Vec<u8>, Vec<u8>) {
     (q_bytes, s_bytes.to_vec())
 }
 
-fn upload_col_mat(
+pub(crate) fn upload_col_mat(
     device: &wgpu::Device,
     raw: &[u8],
     mat: QuantMatrixSlice,
@@ -1098,13 +1098,12 @@ fn upload_col_mat(
     }
 }
 
-fn pack_q4k_row_major(model: &RlnmModel, mat: QuantMatrixSlice) -> (Vec<u8>, Vec<u8>) {
-    let (p_all, s_all) = model.q4k_matrix_slices(mat);
-    let n_blocks = (mat.cols + Q4K_BLOCK_SIZE - 1) / Q4K_BLOCK_SIZE;
+pub(crate) fn pack_q4k_row_major_slices(p_all: &[u8], s_all: &[f32], rows: usize, cols: usize) -> (Vec<u8>, Vec<u8>) {
+    let n_blocks = (cols + Q4K_BLOCK_SIZE - 1) / Q4K_BLOCK_SIZE;
     let row_u32 = n_blocks * 4;
     let row_p_bytes = n_blocks * Q4K_PACKED_BYTES;
-    let mut q_u32 = vec![0u32; mat.rows * row_u32];
-    for r in 0..mat.rows {
+    let mut q_u32 = vec![0u32; rows * row_u32];
+    for r in 0..rows {
         let p_base = r * row_p_bytes;
         for wu in 0..row_u32 {
             let b = p_base + wu * 4;
@@ -1115,6 +1114,41 @@ fn pack_q4k_row_major(model: &RlnmModel, mat: QuantMatrixSlice) -> (Vec<u8>, Vec
     (u32_as_bytes(&q_u32).to_vec(), f32_as_bytes(s_all).to_vec())
 }
 
+fn pack_q4k_row_major(model: &RlnmModel, mat: QuantMatrixSlice) -> (Vec<u8>, Vec<u8>) {
+    let (p_all, s_all) = model.q4k_matrix_slices(mat);
+    pack_q4k_row_major_slices(p_all, s_all, mat.rows, mat.cols)
+}
+
+pub(crate) fn upload_col_mat_q4k_slices(
+    device: &wgpu::Device,
+    p_all: &[u8],
+    s_all: &[f32],
+    rows: usize,
+    cols: usize,
+    label: &str,
+) -> GpuQuantMat {
+    let n_blocks = (cols + Q4K_BLOCK_SIZE - 1) / Q4K_BLOCK_SIZE;
+    let row_u32 = n_blocks * 4;
+    let row_p_bytes = n_blocks * Q4K_PACKED_BYTES;
+    let mut q_u32 = vec![0u32; row_u32 * rows];
+    let mut s_f32 = vec![0.0f32; n_blocks * rows];
+    for r in 0..rows {
+        let p_base = r * row_p_bytes;
+        for wu in 0..row_u32 {
+            let b = p_base + wu * 4;
+            q_u32[wu * rows + r] =
+                u32::from_le_bytes([p_all[b], p_all[b + 1], p_all[b + 2], p_all[b + 3]]);
+        }
+        for bi in 0..n_blocks {
+            s_f32[bi * rows + r] = s_all[r * n_blocks + bi];
+        }
+    }
+    GpuQuantMat {
+        q_buf: make_init_buf(device, &format!("{label}_q"), u32_as_bytes(&q_u32)),
+        s_buf: make_init_buf(device, &format!("{label}_s"), f32_as_bytes(&s_f32)),
+    }
+}
+
 fn upload_col_mat_q4k(
     device: &wgpu::Device,
     model: &RlnmModel,
@@ -1122,26 +1156,7 @@ fn upload_col_mat_q4k(
     label: &str,
 ) -> GpuQuantMat {
     let (p_all, s_all) = model.q4k_matrix_slices(mat);
-    let n_blocks = (mat.cols + Q4K_BLOCK_SIZE - 1) / Q4K_BLOCK_SIZE;
-    let row_u32 = n_blocks * 4;
-    let row_p_bytes = n_blocks * Q4K_PACKED_BYTES;
-    let mut q_u32 = vec![0u32; row_u32 * mat.rows];
-    let mut s_f32 = vec![0.0f32; n_blocks * mat.rows];
-    for r in 0..mat.rows {
-        let p_base = r * row_p_bytes;
-        for wu in 0..row_u32 {
-            let b = p_base + wu * 4;
-            q_u32[wu * mat.rows + r] =
-                u32::from_le_bytes([p_all[b], p_all[b + 1], p_all[b + 2], p_all[b + 3]]);
-        }
-        for bi in 0..n_blocks {
-            s_f32[bi * mat.rows + r] = s_all[r * n_blocks + bi];
-        }
-    }
-    GpuQuantMat {
-        q_buf: make_init_buf(device, &format!("{label}_q"), u32_as_bytes(&q_u32)),
-        s_buf: make_init_buf(device, &format!("{label}_s"), f32_as_bytes(&s_f32)),
-    }
+    upload_col_mat_q4k_slices(device, p_all, s_all, mat.rows, mat.cols, label)
 }
 
 /// GPU 常駐低秩因子投影單元（預先上傳 VRAM 並預建 BindGroup）。
@@ -1289,11 +1304,11 @@ fn compute_gpu_adapter_sig(adapters: &[(&GpuLowRankAdapter, f32)]) -> u64 {
     }
 }
 
-fn u32_as_bytes(s: &[u32]) -> &[u8] {
+pub(crate) fn u32_as_bytes(s: &[u32]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(s.as_ptr() as *const u8, s.len() * 4) }
 }
 
-fn f32_as_bytes(s: &[f32]) -> &[u8] {
+pub(crate) fn f32_as_bytes(s: &[f32]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(s.as_ptr() as *const u8, s.len() * 4) }
 }
 

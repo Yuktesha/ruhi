@@ -30,7 +30,40 @@ pub const EOS_ID: u32 = 2;
 pub const UNK_ID: u32 = 3;
 
 #[inline]
-fn align8(n: usize) -> usize {
+pub(crate) fn detect_avx2_fma() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("fma")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+#[inline]
+pub(crate) fn dot_i8_f32_dispatch(q: &[i8], x: &[f32], has_avx2_fma: bool) -> f32 {
+    #[cfg(target_arch = "x86_64")]
+    if has_avx2_fma {
+        // SAFETY: 呼叫端已於執行期驗證支援 AVX2 與 FMA 指令集，且函式內部完整處理任何尾數長度。
+        return unsafe { dot_i8_f32_avx2_fma(q, x) };
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        let _ = has_avx2_fma;
+        // SAFETY: AArch64 固定內建 NEON (ASIMD) 指令集，且函式內部完整處理任何尾數長度。
+        return unsafe { dot_i8_f32_neon(q, x) };
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let _ = has_avx2_fma;
+        dot_i8_f32_scalar(q, x)
+    }
+}
+
+#[inline]
+pub(crate) fn align8(n: usize) -> usize {
     (n + 7) & !7
 }
 
@@ -489,18 +522,7 @@ impl RlnmModel {
 
     #[inline]
     fn dot_i8_f32(&self, q: &[i8], x: &[f32]) -> f32 {
-        #[cfg(target_arch = "x86_64")]
-        if self.has_avx2_fma {
-            // SAFETY: 已於執行期驗證支援 AVX2 與 FMA 指令集，且函式內部完整處理任何尾數長度。
-            return unsafe { dot_i8_f32_avx2_fma(q, x) };
-        }
-        #[cfg(target_arch = "aarch64")]
-        {
-            // SAFETY: AArch64 固定內建 NEON (ASIMD) 指令集，且函式內部完整處理任何尾數長度。
-            return unsafe { dot_i8_f32_neon(q, x) };
-        }
-        #[cfg(not(target_arch = "aarch64"))]
-        dot_i8_f32_scalar(q, x)
+        dot_i8_f32_dispatch(q, x, self.has_avx2_fma)
     }
 
     fn matvec_range(&self, mat: QuantMatrixSlice, x: &[f32], row_start: usize, out_slice: &mut [f32]) {
@@ -4495,14 +4517,25 @@ mod tests {
         if !model_path.is_file() {
             return;
         }
-        let m_orig = RlnmModel::open(&model_path).expect("open RLNM0001");
+        let m_orig = RlnmModel::open(&model_path).expect("open RLNM0001/GLMH0001");
         let tmp_glmh = std::env::temp_dir().join(format!(
             "ruhi_test_glmh_parity_{}.glmh",
             std::process::id()
         ));
         let _ = std::fs::remove_file(&tmp_glmh);
-        super::super::glmh::convert_rlnm_file_to_glmh(&model_path, &tmp_glmh)
-            .expect("convert to GLMH0001");
+        let raw_bytes = std::fs::read(&model_path).expect("read model bytes");
+        let src_hdr = super::super::glmh::GlmhHeader::parse(&raw_bytes).expect("parse source hdr");
+        match src_hdr.quant_kind {
+            super::super::glmh::GlmhQuantKind::Q8PerRow => {
+                super::super::glmh::convert_rlnm_file_to_glmh(&model_path, &tmp_glmh)
+                    .expect("convert to GLMH0001");
+            }
+            super::super::glmh::GlmhQuantKind::Q4KBlock32 => {
+                let converted = super::super::glmh::convert_rlnm_bytes_to_glmh_q4k(&raw_bytes)
+                    .expect("convert Q4K to GLMH0001");
+                std::fs::write(&tmp_glmh, &converted).expect("write tmp Q4K glmh");
+            }
+        }
         let m_glmh = RlnmModel::open(&tmp_glmh).expect("open GLMH0001");
         let _ = std::fs::remove_file(&tmp_glmh);
 

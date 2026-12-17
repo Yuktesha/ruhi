@@ -17,6 +17,9 @@ pub mod rlnm;
 #[cfg(feature = "gpu-wgpu")]
 pub mod rlnm_gpu;
 pub mod glmh;
+pub mod glmb;
+#[cfg(feature = "gpu-wgpu")]
+pub mod glmb_gpu;
 pub mod neural_reranker;
 pub mod variant_prefs;
 pub mod generated_gold_continual_lm;
