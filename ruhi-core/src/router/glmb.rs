@@ -1022,6 +1022,7 @@ mod tests {
             let psum: f32 = pr.pos_probs.iter().sum();
             assert!((psum - 1.0).abs() < 1e-4);
             assert!(pr.role_probs.iter().all(|&p| (0.0..=1.0).contains(&p)));
+            drop(model);
 
             let mut corrupted = bytes;
             let last = corrupted.len() - 1;

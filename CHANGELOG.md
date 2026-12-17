@@ -1,5 +1,23 @@
 # 如喜（RuhI）通用智慧型輸入法 — 改版說明 (Changelog)
 
+## v0.9.26.12.18 (2026-12-18) — GOLD 雙專家神經架構、Stage 5/6 個人與群集活詞庫、原生 `ibus-rs` 暨 Windows Portable 單一權威路徑
+
+### 🧠 GOLD 階層式神經架構（Stage 0–4：`Deep-XL 105M` ＋ `BiSem-70M` 雙專家）
+- **跨平台 GPU / CPU 雙後端推論（[`glmh.rs`](ruhi-core/src/router/glmh.rs)、[`rlnm_gpu.rs`](ruhi-core/src/router/rlnm_gpu.rs)、[`glmb.rs`](ruhi-core/src/router/glmb.rs)、[`glmb_gpu.rs`](ruhi-core/src/router/glmb_gpu.rs)）**：導入 `GLMH0001`/`GLMF0001` 與 `GLMB0001` 容器格式，並以 `--features gpu-wgpu` 支援 Windows DX12 / Vulkan、Linux Vulkan 與純 Rust CPU SIMD 無感回退。
+- **雙專家側車與協定擴展（[`ruhi_reranker.rs`](ruhi-core/src/bin/ruhi_reranker.rs)、[`neural_reranker.rs`](ruhi-core/src/router/neural_reranker.rs)）**：主評分專家升級為雙向 **`Deep-XL 105M`**（L2R + R2L），並搭配 **`BiSem-70M`** 語意／詞性專家執行非同步 `RNP1 → RNP2` (`ProbeSlotPos`) 探針；Windows 發布包與熱重載流程同步納入 `bisem_zh_tw.glmb`。
+
+### 📚 Stage 5/6 雙層自建詞庫與 Opt-In 群集演化
+- **人機分離個人語意圖譜（[`user_sem_profile.rs`](ruhi-core/src/router/user_sem_profile.rs)、[`ruhi-settings`](ruhi-settings/src/main.rs)）**：以隱藏二進位 `user_sem_profile.rsem`（`RSEM0001`）搭配極簡 `user_dict.tsv` 實現漸進式詞性收斂、代詞指代自洽、公眾人物語域與白話設定介面（含嚴格 Opt-In 維基百科簡介帶入，絕不儲存原始句子）。
+- **Opt-In 匿名群集演化與 `OFFICIAL_MANAGED` 非破壞性接管（[`crowd_evolution.rs`](ruhi-core/src/router/crowd_evolution.rs)、[`aggregate_crowd_lexicon.py`](scripts/aggregate_crowd_lexicon.py)）**：預設離線，主動啟用後僅匯出已收斂公共詞抽象分布（私人關係詞 100% 攔截）；官方詞庫收錄後以標記接管而不擅刪本機詞庫。
+
+### 🖥️ 跨平台輸入座、零 Python `ibus-rs` 與語意精修
+- **純 Rust 輸入座抽象層與原生 IBus（[`desk_ui.rs`](ruhi-core/src/desk_ui.rs)、[`ruhi-linux/ibus-rs`](ruhi-linux/ibus-rs/Cargo.toml)）**：抽出跨平台輸入座調色盤、定位幾何、拖曳狀態機與 `DeskViewModel`，新增零 Python 依賴之 `ibus-engine-ruhi` 與 `ruhi-reload` 自助熱重載腳本；統一貼上漢字自動推斷音節與 `Shift+Tab` 手動斷詞全句聯合重算。
+- **核心查詢與構式修正（[`manager.rs`](ruhi-core/src/lexicon/manager.rs)、[`constructions.rs`](ruhi-core/src/router/constructions.rs)、[`engine.rs`](ruhi-core/src/engine.rs)）**：升級 `mmap_core` 跨詞查詢為 `for_each_bopomofo_match`，修正鄰接「一一」變調碰撞與「更近(了)一步」距離語境，並補齊 `[組織／委員會] + 的 + 常委` 屬格構式。
+
+### 🪟 Windows Portable 單一權威路徑、卸載清理與測試修復
+- **單一五階設定路徑解析與安裝防呆（[`config_sync.rs`](ruhi-settings/src/config_sync.rs)、[`service.rs`](ruhi-tsf/src/service.rs)、[`package_release.py`](scripts/package_release.py)、[`一鍵安裝.ps1`](scripts/一鍵安裝.ps1)、[`一鍵解除安裝.ps1`](scripts/一鍵解除安裝.ps1)、[`ruhi_setup.iss`](installer/ruhi_setup.iss)）**：移除硬編碼開發路徑回退，Portable 壓縮包具象化初始設定檔，安裝／搬移／解除安裝徹底反註冊舊版 DLL 並清理殘留 `CLSID`／`TIP`／`Assemblies`／`SortOrder` 機碼。
+- **Windows 測試修復（[`glmb.rs`](ruhi-core/src/router/glmb.rs)）**：修正 `test_glmb0001_synthetic_q8_and_q4k_roundtrip_and_checksum` 在覆寫損毀位元組前先 `drop(model)` 釋放 `Mmap` 映射，消除 Windows 錯誤碼 `1224`。
+
 ## v0.9.26.12.16 (2026-12-16) — Linux UX 深化、Windows 輸入座視覺與螢幕邊緣對齊暨 Android 可旋轉鍵盤完善
 
 ### 🐧 Linux IBus / Wayland 與偏好設定中心精進

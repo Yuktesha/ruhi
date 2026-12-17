@@ -249,7 +249,7 @@ else
         ! -name "morpheme_ontology.json" ! -name "tailcat_official_feed.json" -delete
 fi
 
-for bin_name in lexicon_core.bin ngram_zh_tw.bin rlnm_zh_tw.bin rlnm_zh_tw_r2l.bin longkan.bin; do
+for bin_name in lexicon_core.bin ngram_zh_tw.bin rlnm_zh_tw.bin rlnm_zh_tw_r2l.bin bisem_zh_tw.glmb longkan.bin; do
     src_bin="$ROOT/ruhi_lexicon/data/$bin_name"
     if [ -f "$src_bin" ]; then
         cp -p "$src_bin" "$STAGE_DIR/data/$bin_name"

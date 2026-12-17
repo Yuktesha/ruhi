@@ -225,12 +225,19 @@ def main():
             f"錯誤：缺少選配反向神經語言模型二進位檔 {rlnm_r2l_bin}，無法封裝完整雙向重排發布包。"
         )
     shutil.copy2(rlnm_r2l_bin, release_data / "rlnm_zh_tw_r2l.bin")
+    bisem_glmb = root / "ruhi_lexicon" / "data" / "bisem_zh_tw.glmb"
+    if not bisem_glmb.is_file():
+        raise FileNotFoundError(
+            f"錯誤：缺少雙向語意專家模型檔 {bisem_glmb}，無法封裝完整 Stage 4/5 發布包。"
+        )
+    shutil.copy2(bisem_glmb, release_data / "bisem_zh_tw.glmb")
     for bin_label, bin_path in [
         ("lexicon_core.bin", release_data / "lexicon_core.bin"),
         ("longkan.bin", release_data / "longkan.bin"),
         ("ngram_zh_tw.bin", release_data / "ngram_zh_tw.bin"),
         ("rlnm_zh_tw.bin", release_data / "rlnm_zh_tw.bin"),
         ("rlnm_zh_tw_r2l.bin", release_data / "rlnm_zh_tw_r2l.bin"),
+        ("bisem_zh_tw.glmb", release_data / "bisem_zh_tw.glmb"),
     ]:
         if bin_path.is_file():
             mb = bin_path.stat().st_size / (1024 * 1024)

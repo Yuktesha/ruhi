@@ -1,4 +1,4 @@
-# RuhI 現況交接書（v0.9.26.12.16 後續演進｜2026-12-17 Ubuntu 開發週期盤整暨 Windows 接力編譯）
+# RuhI 現況交接書（v0.9.26.12.18｜2026-12-18 Windows 定版打包暨雙系統補編接力）
 
 > 本文件為每次新對話啟動時應優先閱讀的單一權威實況摘要，取代過時之過渡期筆記。  
 > 更早期歷程仍留存於 [`CHANGELOG.md`](../CHANGELOG.md) 與 [`RUHI_V1_BENCHMARK_REPORT.md`](RUHI_V1_BENCHMARK_REPORT.md)，使用者操作手冊請見 [`USER_MANUAL.md`](USER_MANUAL.md)。
@@ -7,7 +7,7 @@
 
 ## 一、目前穩定基準點（Milestone Snapshot）
 
-- **目前釋出／交接基準**：已於 `v0.9.26.12.16` 之後在 Ubuntu 端累積 **+23 筆開發提交**（含下節整理之 `desk_ui`、零 Python 原生 `ibus-rs`、GOLD 階層雙專家側車、`user_sem_profile.rsem`、Opt-In 群集演化及 Portable 設定單一權威路徑修正），待切換至 Windows 端完成編譯、實機測試與下版封裝。
+- **目前釋出／交接基準**：已於 Windows 端完成 **`v0.9.26.12.18`** 跨平台版號對齊、`glmb.rs` Windows `Mmap` 測試修復、`BiSem-70M`（`bisem_zh_tw.glmb`）雙專家隨包封裝、全套單元測試與品質閘門驗證，並產出 Windows Portable ZIP 與 Inno Setup 安裝程式存入共用發佈暫存槽 `E:\releases\ruhi\v0.9.26.12.18\`，待切至 Ubuntu 端補齊 Linux（`.tar.gz` / `.deb`）與 Android（`.apk`，`versionCode = 18`）後統一發佈。
 - **2026-12-17 活躍雙向神經模型與詞庫執行期產物（已暫存至 `E:\models\ruhi\` / `RUHOS_SSD/models/ruhi/`，附 `SHA256SUMS.txt`）**：
   - **正向主專家 (`Deep-XL 105M L2R Q8`, `rlnm_zh_tw.bin`)**：SHA-256 `0a76c67103dea11544dfa2bb93fe11d21ae2fc8d7d0d8465dedbeeef3f6ebfc9`
   - **逆向主專家 (`Deep-XL 105M R2L Q8`, `rlnm_zh_tw_r2l.bin`)**：SHA-256 `b58f7fe9693fb576e56669e47d24c3f3ce3fdf963f88f4a481cb8588eef2ed93`

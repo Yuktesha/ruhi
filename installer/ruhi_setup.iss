@@ -3,7 +3,7 @@
 
 #define MyAppName "RuhI 如喜通用智慧型輸入法"
 #ifndef MyAppVersion
-#define MyAppVersion "0.9.26.12.16"
+#define MyAppVersion "0.9.26.12.18"
 #endif
 #define MyAppPublisher "RuhOS Community"
 #define MyAppURL "https://github.com/Yuktesha/ruhi"
@@ -13,7 +13,7 @@
 AppId={{E0B7F8C1-1823-42D8-99B1-5E8A719D3F10}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
-VersionInfoVersion=0.9.26.1216
+VersionInfoVersion=0.9.26.1218
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
@@ -37,7 +37,7 @@ Name: "chinesetraditional"; MessagesFile: "ChineseTraditional.isl"
 
 [Tasks]
 Name: "telemetry_consent"; Description: "同意在手動改字時記錄匿名對照句，並經啟發式個資過濾後依設定週期回傳至官方雲端語料表以協助優化語意（預設不勾選，隨時可於設定中心更改）"; Flags: unchecked
-Name: "enable_neural_reranker"; Description: "啟用選配離線輕量雙向神經語言重排（RLNM0001 L2R + R2L，合計約 43.6 MB、純 CPU 運作無須顯示卡，預設不勾選，可隨時於設定中心切換）"; Flags: unchecked
+Name: "enable_neural_reranker"; Description: "啟用選配離線雙專家神經語言重排（Deep-XL 105M 雙向 + BiSem-70M，支援 DX12/Vulkan GPU 自動加速與 CPU SIMD 回退，預設不勾選，可隨時於設定中心切換）"; Flags: unchecked
 
 #define StageDir "..\dist\RuhI_v" + MyAppVersion + "_Windows_x64"
 

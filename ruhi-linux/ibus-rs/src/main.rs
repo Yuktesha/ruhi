@@ -1505,7 +1505,7 @@ fn run_daemon(exec_by_ibus: bool, no_gui: bool) -> i32 {
         } else {
             let c_comp_name = cstr("org.freedesktop.IBus.RuhI");
             let c_comp_desc = cstr("RuhI (如喜) Universal Chinese Input Method");
-            let c_ver = cstr("0.9.26.12.16");
+            let c_ver = cstr("0.9.26.12.18");
             let c_lic = cstr("Apache-2.0");
             let c_auth = cstr("RuhOS Community");
             let c_url = cstr("https://github.com/Yuktesha/ruhi");

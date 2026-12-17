@@ -4,11 +4,11 @@
 ### Responsive Universal Human Input — Native Open-Source IME (Rust + GOLD)
 
 > **「如雲行水流自在歡喜」**  
-> **RuhI**（**R**esponsive **U**niversal **H**uman **I**nput，梵語字根 *Ruh / Rūhi* 意為「萌芽、生長、向上攀升」），是一款結合 Rust 原生系統架構與 GOLD 金語言核心打造的次世代自適應通用人本輸入法與語意調校系統；**現推進至 `v0.9.26.12.16`（`2026-12-16`），達成 Windows ＋ Linux（IBus／Fcitx5 雙前端＋自適應懸浮輸入座）＋ Android（可旋轉鍵盤＋16 KB 分頁對齊 ARM64）三平台同步更新，並納入三段中英切換觸發鍵／倒退鍵模式、Wayland 接力置頂與跨平台一致視覺精修**，備妥跨平台安裝包暨完整開源原始碼。
+> **RuhI**（**R**esponsive **U**niversal **H**uman **I**nput，梵語字根 *Ruh / Rūhi* 意為「萌芽、生長、向上攀升」），是一款結合 Rust 原生系統架構與 GOLD 金語言核心打造的次世代自適應通用人本輸入法與語意調校系統；**現推進至 `v0.9.26.12.18`（`2026-12-18`），導入 `desk_ui` 跨平台輸入座共用抽象層、零 Python 原生 Rust `ibus-rs` 引擎、GOLD 階層式雙專家神經架構（`Deep-XL 105M` ＋ `BiSem-70M` `wgpu` DX12/Vulkan GPU 與 CPU SIMD 雙後端）、Stage 5 雙層自建詞庫與漸進式個人語意圖譜（`user_sem_profile.rsem`）、Stage 6 Opt-In 匿名群集演化與 `OFFICIAL_MANAGED` 非破壞性接管，並強化 Windows Portable 單一權威路徑與安裝／卸載清理**，備妥跨平台安裝包暨完整開源原始碼。
 
-[![Version](https://img.shields.io/badge/version-v0.9.26.12.16-blue.svg)]()
+[![Version](https://img.shields.io/badge/version-v0.9.26.12.18-blue.svg)]()
 [![Rust + GOLD](https://img.shields.io/badge/language-Rust%20%2B%20GOLD-orange.svg)](https://www.rust-lang.org/)
-[![Platform](https://img.shields.io/badge/platform-Windows%2011%2F10%20%7C%20Linux%20(IBus%2FFcitx5)%20%7C%20Android%20(v0.9.26.12.16)%20%7C%20macOS%20(Source)-blue.svg)]()
+[![Platform](https://img.shields.io/badge/platform-Windows%2011%2F10%20%7C%20Linux%20(IBus%2FFcitx5)%20%7C%20Android%20(v0.9.26.12.18)%20%7C%20macOS%20(Source)-blue.svg)]()
 [![License](https://img.shields.io/badge/license-Apache%202.0-green.svg)](LICENSE)
 [![Tests](https://img.shields.io/badge/tests-458%20passed-brightgreen.svg)]()
 [![LINE OpenChat](https://img.shields.io/badge/LINE%20%E7%A4%BE%E7%BE%A4-%E5%A6%82%E5%96%9C%E9%80%9A%E7%94%A8%E6%99%BA%E6%85%A7%E5%9E%8B%E8%BC%B8%E5%85%A5%E6%B3%95-00C300.svg)](https://line.me/ti/g2/iyLVoHye-Ho49K9SzQBaftTgFzej7stw9S1jSw?utm_source=invitation&utm_medium=link_copy&utm_campaign=default)
@@ -21,7 +21,7 @@
 
 傳統輸入法常讓人陷入兩難：**打注音／拼音時，遇到不會念的生僻字就卡住；打倉頡／字形碼時，又得死背複雜的字根表，而且不同輸入法之間切換繁瑣、各打各的。**
 
-**如喜（RuhI）通用智慧型輸入法** 把最常用的各種輸入方式整合進**同一個智慧輸入座**，目前推進至 **`v0.9.26.12.16`**（涵蓋龍龕形音、許氏雙拼、行列 30、倉頡、四角號碼、標準大千、倚天 26 鍵、漢語／通用拼音混打、通用自動辨識、日文、韓文與歐文；詳見 [預發佈基準評測報告](docs/RUHI_V1_BENCHMARK_REPORT.md) 與 [完整使用者手冊](docs/USER_MANUAL.md)）：
+**如喜（RuhI）通用智慧型輸入法** 把最常用的各種輸入方式整合進**同一個智慧輸入座**，目前推進至 **`v0.9.26.12.18`**（涵蓋龍龕形音、許氏雙拼、行列 30、倉頡、四角號碼、標準大千、倚天 26 鍵、漢語／通用拼音混打、通用自動辨識、日文、韓文與歐文；詳見 [預發佈基準評測報告](docs/RUHI_V1_BENCHMARK_REPORT.md) 與 [完整使用者手冊](docs/USER_MANUAL.md)）：
 
 ### 1. 🐉 整合創新「龍龕形音輸入法」—— 免背字根，看外型或念偏旁就能打出任何漢字
 > **龍龕以形聲結構（形符＋聲符讀音）為核心，相容注音雙拼與漢語拼音，免切換模式即可以部件讀音組字，並提供輸入座內的事後部件融合。**  
