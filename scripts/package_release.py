@@ -237,11 +237,15 @@ def main():
             digest = calculate_sha256(bin_path)
             print(f"    [資源驗證] {bin_label}: {mb:.2f} MB | SHA256={digest}")
 
-    # 複製設定範本（不含個人設定與雲端 Webhook 網址；安裝程式會以範本建立 config.json / settings_config.json）
-    for f in ["settings_config.example.json", "config.example.json"]:
-        for cand in [root / "installer" / f, root / f]:
+    # 複製設定範本並於 Portable 包同步具象化乾淨初始設定（確保雙模組解壓即同源讀寫）
+    for example_name, live_name in [
+        ("settings_config.example.json", "settings_config.json"),
+        ("config.example.json", "config.json"),
+    ]:
+        for cand in [root / "installer" / example_name, root / example_name]:
             if cand.exists():
-                shutil.copy2(cand, release_dir / f)
+                shutil.copy2(cand, release_dir / example_name)
+                shutil.copy2(cand, release_dir / live_name)
                 break
 
     # 建立乾淨的使用者自建詞庫與情境快取語言模型初始檔頭（不散布開發者個人學習紀錄）

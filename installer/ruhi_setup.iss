@@ -107,6 +107,7 @@ procedure StopCtfmon();
 begin
   ExecCmd('taskkill.exe', '/f /im ctfmon.exe');
   ExecCmd('taskkill.exe', '/f /im ruhi_reranker.exe');
+  ExecCmd('taskkill.exe', '/f /im ruhi-settings.exe');
   Sleep(300);
 end;
 
@@ -129,6 +130,7 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   DllPath: string;
+  OldDllPath: string;
   AppDir: string;
   TelemetryVal: string;
   NeuralVal: string;
@@ -140,7 +142,7 @@ begin
 
     // 1. 配置最小權限安全性存取清單 (ACL)：
     //    - 程式主目錄與二進位檔 (.dll / .exe) 僅授予 ALL_APPLICATION_PACKAGES 與 Users 讀取與執行權限 (RX)，嚴防非管理員覆寫執行檔造成權限提升 (LPE)
-    //    - 僅對 data\ 資料夾、設定檔 (config.json / settings_config.json / variant_prefs.json)、使用者詞庫 (user_dict.tsv) 與情境快取模型 (user_cache_lm.tsv) 授予 Users 修改權限 (M)
+    //    - 僅對 data\ 資料夾、設定檔 (config.json / settings_config.json / variant_prefs.json)、使用者詞庫 (user_dict.tsv)、語意分析檔 (user_sem_profile.rsem) 與情境快取模型 (user_cache_lm.tsv) 授予 Users 修改權限 (M)
     ExecCmd('icacls.exe', '"' + AppDir + '" /grant *S-1-15-2-1:(OI)(CI)RX /T /Q');
     ExecCmd('icacls.exe', '"' + AppDir + '" /grant Users:(OI)(CI)RX /T /Q');
     ExecCmd('icacls.exe', '"' + AppDir + '\data" /grant Users:(OI)(CI)M /T /Q');
@@ -148,10 +150,29 @@ begin
     ExecCmd('icacls.exe', '"' + AppDir + '\settings_config.json" /grant Users:M /Q');
     ExecCmd('icacls.exe', '"' + AppDir + '\user_dict.tsv" /grant Users:M /Q');
     ExecCmd('icacls.exe', '"' + AppDir + '\user_cache_lm.tsv" /grant Users:M /Q');
+    ExecCmd('icacls.exe', '"' + AppDir + '\user_sem_profile.rsem" /grant Users:M /Q');
     ExecCmd('icacls.exe', '"' + AppDir + '\variant_prefs.json" /grant Users:M /Q');
     ExecCmd('icacls.exe', '"' + AppDir + '\user_western_prefs.json" /grant Users:M /Q');
 
-    // 2. 註冊 TSF COM 伺服器
+    // 2. 若曾安裝於 Portable 等其他路徑，先反註冊並清理舊 CLSID / TIP 殘留再註冊新版
+    if RegQueryStringValue(HKEY_LOCAL_MACHINE,
+      'SOFTWARE\Classes\CLSID\{E0B7F8C1-1823-42D8-99B1-5E8A719D3F10}\InprocServer32',
+      '', OldDllPath) then
+    begin
+      if (OldDllPath <> '') and (CompareText(OldDllPath, DllPath) <> 0) then
+      begin
+        if FileExists(OldDllPath) then
+          ExecCmd('regsvr32.exe', '/u /s "' + OldDllPath + '"');
+        RegDeleteKeyIncludingSubkeys(HKEY_LOCAL_MACHINE,
+          'SOFTWARE\Classes\CLSID\{E0B7F8C1-1823-42D8-99B1-5E8A719D3F10}');
+        RegDeleteKeyIncludingSubkeys(HKEY_LOCAL_MACHINE,
+          'SOFTWARE\Microsoft\CTF\TIP\{E0B7F8C1-1823-42D8-99B1-5E8A719D3F10}');
+        RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER,
+          'Software\Microsoft\CTF\TIP\{E0B7F8C1-1823-42D8-99B1-5E8A719D3F10}');
+      end;
+    end;
+
+    // 註冊 TSF COM 伺服器
     ExecCmd('regsvr32.exe', '/s "' + DllPath + '"');
 
     // 3. 清理無效 SubstituteLayout (純 TSF TIP 絕不包含無效實體鍵盤代碼)
@@ -219,8 +240,14 @@ begin
     StopCtfmon();
     DllPath := ExpandConstant('{app}\ruhi_tsf.dll');
 
-    // 反註冊 COM 伺服器
+    // 反註冊 COM 伺服器並清理殘留 CLSID / TIP 鍵值
     ExecCmd('regsvr32.exe', '/u /s "' + DllPath + '"');
+    RegDeleteKeyIncludingSubkeys(HKEY_LOCAL_MACHINE,
+      'SOFTWARE\Classes\CLSID\{E0B7F8C1-1823-42D8-99B1-5E8A719D3F10}');
+    RegDeleteKeyIncludingSubkeys(HKEY_LOCAL_MACHINE,
+      'SOFTWARE\Microsoft\CTF\TIP\{E0B7F8C1-1823-42D8-99B1-5E8A719D3F10}');
+    RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER,
+      'Software\Microsoft\CTF\TIP\{E0B7F8C1-1823-42D8-99B1-5E8A719D3F10}');
 
     // 清理 Assemblies 與 SortOrder 鍵值
     RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER,

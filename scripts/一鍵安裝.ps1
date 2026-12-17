@@ -49,32 +49,66 @@ $installDir = Split-Path -Parent $dllPath
 Write-Host "  安裝與執行目錄: $installDir" -ForegroundColor DarkGray
 Write-Host "  核心模組路徑:   $dllPath" -ForegroundColor DarkGray
 
-# ── 3. 步驟 1：宣告全體使用者與 AppContainer 讀取權限 ──
+# ── 3. 步驟 1：具象化設定檔並宣告全體使用者與 AppContainer 讀取權限 ──
+foreach ($pair in @(
+    @("config.json", "config.example.json"),
+    @("settings_config.json", "settings_config.example.json")
+)) {
+    $livePath = Join-Path $installDir $pair[0]
+    $exPath = Join-Path $installDir $pair[1]
+    if ((-not (Test-Path $livePath)) -and (Test-Path $exPath)) {
+        Copy-Item -Path $exPath -Destination $livePath -Force
+    }
+}
+
 Write-Host "  [1/5] 配置安全性存取清單 (ACL: ALL_APPLICATION_PACKAGES 及 Users)..." -ForegroundColor Green
 try {
     & icacls "$installDir" /grant "*S-1-15-2-1:(OI)(CI)RX" /T /Q 2>$null | Out-Null
     & icacls "$installDir" /grant "Users:(OI)(CI)RX" /T /Q 2>$null | Out-Null
     $dataDir = Join-Path $installDir "data"
     if (Test-Path $dataDir) { & icacls "$dataDir" /grant "Users:(OI)(CI)M" /T /Q 2>$null | Out-Null }
-    foreach ($rwFile in @("config.json", "settings_config.json", "user_dict.tsv", "user_cache_lm.tsv", "variant_prefs.json", "user_western_prefs.json")) {
+    foreach ($rwFile in @("config.json", "settings_config.json", "user_dict.tsv", "user_cache_lm.tsv", "user_sem_profile.rsem", "variant_prefs.json", "user_western_prefs.json")) {
         $rwPath = Join-Path $installDir $rwFile
         if (Test-Path $rwPath) { & icacls "$rwPath" /grant "Users:M" /Q 2>$null | Out-Null }
     }
 } catch {}
 
-# ── 4. 步驟 2：暫停文字服務框架（防檔案鎖定） ──
-Write-Host "  [2/5] 暫停文字服務框架監聽 (ctfmon.exe)..." -ForegroundColor Green
+# ── 4. 步驟 2：暫停文字服務框架與側車／設定介面（防檔案鎖定） ──
+Write-Host "  [2/5] 暫停文字服務框架監聽 (ctfmon.exe / ruhi_reranker / ruhi-settings)..." -ForegroundColor Green
 try {
-    Get-Process -Name ctfmon -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Get-Process -Name ctfmon, ruhi_reranker, ruhi-settings -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 } catch {}
 Start-Sleep -Milliseconds 300
 
-# ── 5. 步驟 3：執行提權 COM 伺服器註冊 ──
+# ── 5. 步驟 3：清理搬移或舊版殘留之 COM/TIP 登錄並執行註冊 ──
+$ruhiClsid = "{E0B7F8C1-1823-42D8-99B1-5E8A719D3F10}"
+$inprocKey = "HKLM:\SOFTWARE\Classes\CLSID\$ruhiClsid\InprocServer32"
+try {
+    if (Test-Path $inprocKey) {
+        $oldDll = (Get-ItemProperty -Path $inprocKey -ErrorAction SilentlyContinue).'(default)'
+        if ($oldDll -and ($oldDll.Trim() -ine $dllPath)) {
+            Write-Host "  [偵測到搬移／舊版註冊] 先卸載既有路徑: $oldDll" -ForegroundColor Yellow
+            if (Test-Path $oldDll) {
+                Start-Process -FilePath "regsvr32.exe" -ArgumentList "/u", "/s", ('"' + $oldDll + '"') -Wait | Out-Null
+            }
+            Remove-Item -Path "HKLM:\SOFTWARE\Classes\CLSID\$ruhiClsid" -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -Path "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$ruhiClsid" -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -Path "HKCU:\Software\Microsoft\CTF\TIP\$ruhiClsid" -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+} catch {}
+
 Write-Host "  [3/5] 註冊 TSF COM 伺服器..." -ForegroundColor Green
 $regsvr = Start-Process -FilePath "regsvr32.exe" -ArgumentList "/s", ('"' + $dllPath + '"') -Wait -PassThru
 if ($regsvr.ExitCode -ne 0) {
     Write-Host "`n  【安裝警告】regsvr32 回傳代碼: $($regsvr.ExitCode)" -ForegroundColor Yellow
 }
+try {
+    $verifiedDll = (Get-ItemProperty -Path $inprocKey -ErrorAction SilentlyContinue).'(default)'
+    if (-not $verifiedDll -or ($verifiedDll.Trim() -ine $dllPath)) {
+        Write-Host "  【警告】登錄檔 InprocServer32 與本次 DLL 路徑不一致（目前為: $verifiedDll）" -ForegroundColor Yellow
+    }
+} catch {}
 
 # ── 6. 步驟 4：執行清理與 Win32 Assemblies 關聯 ──
 Write-Host "  [4/5] 配置繁中 Assemblies 預設值並清理無效替代佈局..." -ForegroundColor Green
@@ -113,5 +147,10 @@ Write-Host "  【安裝完成！】RuhI (如喜) 已成功安裝並啟用！" -F
 Write-Host "  ★ 直接按 [Win + 空白鍵] 即可切換至如喜輸入法開始體驗！" -ForegroundColor Yellow
 Write-Host "========================================================" -ForegroundColor Cyan
 Write-Host ""
+
+if ((Test-Path "C:\ATGprjs\ruhi\config.json") -and (-not (Test-Path "C:\ATGprjs\ruhi\ruhi-core")) -and ($installDir -ine "C:\ATGprjs\ruhi")) {
+    Write-Host "  [提示] 偵測到舊版設定遺留目錄 C:\ATGprjs\ruhi（已由新版單一設定路徑取代），確認無個人詞庫需保留後可安全刪除。" -ForegroundColor Yellow
+    Write-Host ""
+}
 
 Read-Host "請按 Enter 鍵結束"

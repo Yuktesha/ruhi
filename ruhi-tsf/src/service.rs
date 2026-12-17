@@ -1458,17 +1458,79 @@ impl RuhiPaths {
             dll_dir.clone()
         };
 
-        // Resolve config/user directory (優先以專案根目錄為單一權威組態源，確保 scripts/ 與根目錄永不分裂)
-        let sandbox_dir = if dll_parent.join("config.json").exists() && dll_parent.join("ruhi_lexicon").is_dir() {
-            dll_parent.clone()
-        } else if dll_dir.join("config.json").exists() {
+        // Resolve config/user directory (與 ruhi-settings::config_sync::resolve_ruhi_root 嚴格對齊單一權威路徑)
+        // 優先序：1. RUHI_ROOT_DIR -> 2. 開發者工作區 -> 3. dll_dir/上層既有 config.json / settings_config.json
+        //      -> 4. 可寫入 Portable 目錄（含 *.example.json 自動具象化） -> 5. %APPDATA%\Ruhi（read-only Program Files 備援）
+        let is_writable_dir = |dir: &std::path::Path| -> bool {
+            if !dir.is_dir() {
+                return false;
+            }
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let probe = dir.join(format!(
+                ".ruhi_tsf_probe_{}_{}",
+                std::process::id(),
+                nanos
+            ));
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&probe)
+            {
+                Ok(f) => {
+                    drop(f);
+                    let _ = std::fs::remove_file(&probe);
+                    true
+                }
+                Err(_) => false,
+            }
+        };
+
+        let materialize_examples_into = |target: &std::path::Path, template_dir: &std::path::Path| {
+            for (live, ex) in [
+                ("config.json", "config.example.json"),
+                ("settings_config.json", "settings_config.example.json"),
+            ] {
+                let dst = target.join(live);
+                let src = template_dir.join(ex);
+                if !dst.is_file() && src.is_file() {
+                    let _ = std::fs::copy(&src, &dst);
+                }
+            }
+        };
+
+        let sandbox_dir = if let Some(env_root) = std::env::var("RUHI_ROOT_DIR")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            std::path::PathBuf::from(env_root)
+        } else if let Some(dev_dir) = [&dll_parent, &dll_dir, &dll_grandparent]
+            .into_iter()
+            .find(|d| {
+                d.join("ruhi_lexicon").is_dir()
+                    && (d.join("ruhi-core").is_dir()
+                        || d.join("config.json").is_file()
+                        || d.join("config.example.json").is_file())
+            })
+        {
+            dev_dir.clone()
+        } else if let Some(existing_dir) = [&dll_dir, &dll_parent, &dll_grandparent]
+            .into_iter()
+            .find(|d| d.join("config.json").is_file() || d.join("settings_config.json").is_file())
+        {
+            existing_dir.clone()
+        } else if (dll_dir.join("config.example.json").is_file()
+            || dll_dir.join("settings_config.example.json").is_file())
+            && is_writable_dir(&dll_dir)
+        {
+            materialize_examples_into(&dll_dir, &dll_dir);
             dll_dir.clone()
-        } else if dll_parent.join("config.json").exists() {
-            dll_parent.clone()
-        } else if dll_grandparent.join("config.json").exists() {
-            dll_grandparent.clone()
         } else {
             let _ = std::fs::create_dir_all(&appdata_ruhi);
+            materialize_examples_into(&appdata_ruhi, &dll_dir);
             appdata_ruhi.clone()
         };
 

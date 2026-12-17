@@ -596,17 +596,127 @@ pub fn linux_xdg_data_dir() -> PathBuf {
     base.join("ruhi")
 }
 
-/// 自動解析如喜設定／專案根目錄 (`RUHI_ROOT_DIR`、Linux XDG `~/.config/ruhi`、Windows `C:\ATGprjs\ruhi`)
-pub fn resolve_ruhi_root() -> PathBuf {
-    if let Ok(env_root) = std::env::var("RUHI_ROOT_DIR") {
-        let trimmed = env_root.trim();
+/// 檢測指定目錄是否具備建立與刪除檔案之寫入權限（供 Portable 與 read-only Program Files 判斷）
+#[cfg(any(target_os = "windows", test))]
+fn is_dir_writable(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let probe = dir.join(format!(
+        ".ruhi_write_probe_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(file) => {
+            drop(file);
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Windows 單一權威根目錄解析（可由單元測試於跨平台環境驗證）：
+/// 1. `RUHI_ROOT_DIR` 環境變數
+/// 2. 開發者工作區（`ruhi-core` + `ruhi-tsf` 目錄共存）
+/// 3. 執行檔所在處或上層 1–2 層已有 `config.json` / `settings_config.json`
+/// 4. Portable 標記（`config.example.json` / `settings_config.example.json` / `ruhi_tsf.dll`）且目錄可寫入
+/// 5. 回退 `%APPDATA%\Ruhi`（絕不硬編碼建立 `C:\ATGprjs\ruhi`）
+#[cfg(any(target_os = "windows", test))]
+fn resolve_windows_ruhi_root_from(
+    env_root: Option<&str>,
+    exe_path: Option<&Path>,
+    cwd: Option<&Path>,
+    appdata_dir: Option<&Path>,
+) -> PathBuf {
+    if let Some(raw) = env_root {
+        let trimmed = raw.trim();
         if !trimmed.is_empty() {
             return PathBuf::from(trimmed);
         }
     }
 
+    let mut dev_candidates = Vec::new();
+    if let Some(exe) = exe_path {
+        for anc in exe.ancestors().skip(1).take(4) {
+            dev_candidates.push(anc.to_path_buf());
+        }
+    }
+    if let Some(c) = cwd {
+        dev_candidates.push(c.to_path_buf());
+        if let Some(p) = c.parent() {
+            dev_candidates.push(p.to_path_buf());
+        }
+    }
+    for cand in &dev_candidates {
+        if cand.join("ruhi-core").is_dir() && cand.join("ruhi-tsf").is_dir() {
+            return cand.clone();
+        }
+    }
+
+    if let Some(exe) = exe_path {
+        for cand in exe.ancestors().skip(1).take(3) {
+            if cand.join("config.json").is_file() || cand.join("settings_config.json").is_file() {
+                return cand.to_path_buf();
+            }
+        }
+        for cand in exe.ancestors().skip(1).take(2) {
+            let has_portable_marker = cand.join("config.example.json").is_file()
+                || cand.join("settings_config.example.json").is_file()
+                || cand.join("ruhi_tsf.dll").is_file();
+            if has_portable_marker && is_dir_writable(cand) {
+                return cand.to_path_buf();
+            }
+        }
+    }
+
+    if let Some(appdata) = appdata_dir {
+        let target = appdata.join("Ruhi");
+        let _ = fs::create_dir_all(&target);
+        return target;
+    }
+
+    exe_path
+        .and_then(|p| p.parent())
+        .map(|p| p.to_path_buf())
+        .or_else(|| cwd.map(|p| p.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// 自動解析如喜設定／專案根目錄 (`RUHI_ROOT_DIR`、Linux XDG `~/.config/ruhi`、Windows Portable / 安裝目錄 / `%APPDATA%\Ruhi`)
+pub fn resolve_ruhi_root() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        let env_root = std::env::var("RUHI_ROOT_DIR").ok();
+        let exe_path = std::env::current_exe().ok();
+        let cwd = std::env::current_dir().ok();
+        let appdata_dir = std::env::var_os("APPDATA").map(PathBuf::from);
+        return resolve_windows_ruhi_root_from(
+            env_root.as_deref(),
+            exe_path.as_deref(),
+            cwd.as_deref(),
+            appdata_dir.as_deref(),
+        );
+    }
+
     #[cfg(not(target_os = "windows"))]
     {
+        if let Ok(env_root) = std::env::var("RUHI_ROOT_DIR") {
+            let trimmed = env_root.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+
         let cfg_dir = linux_xdg_config_dir();
         if cfg_dir.join("config.json").is_file() || cfg_dir.join("settings_config.json").is_file() {
             return cfg_dir;
@@ -615,42 +725,13 @@ pub fn resolve_ruhi_root() -> PathBuf {
         if cfg_dir.is_dir() {
             return cfg_dir;
         }
-    }
 
-    let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            candidates.push(parent.to_path_buf());
-            if let Some(p2) = parent.parent() {
-                candidates.push(p2.to_path_buf());
-                if let Some(p3) = p2.parent() {
-                    candidates.push(p3.to_path_buf());
-                    if let Some(p4) = p3.parent() {
-                        candidates.push(p4.to_path_buf());
-                    }
-                }
-            }
-        }
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."))
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.clone());
-        if let Some(p) = cwd.parent() {
-            candidates.push(p.to_path_buf());
-        }
-    }
-    candidates.push(PathBuf::from(r"C:\ATGprjs\ruhi"));
-
-    for cand in &candidates {
-        if cand.join("ruhi-core").is_dir() && cand.join("ruhi-tsf").is_dir() {
-            return cand.clone();
-        }
-    }
-    for cand in &candidates {
-        if cand.join("settings_config.json").is_file() || cand.join("config.json").is_file() {
-            return cand.clone();
-        }
-    }
-    PathBuf::from(r"C:\ATGprjs\ruhi")
 }
 
 /// 解析詞庫資料夾 (`ruhi_lexicon/data`、`data`，Linux 找不到時再回退 `~/.local/share/ruhi/data` 或 `/usr/share/ruhi/data`)
@@ -688,14 +769,25 @@ pub fn resolve_data_dir(root: &Path) -> PathBuf {
 
 /// 若根目錄缺少執行期設定檔，自 `*.example.json` 範本複製一份（設定檔不入庫，首次啟動時建立）
 pub fn ensure_runtime_config_files(root: &Path) {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
     for (live, example) in [
         ("settings_config.json", "settings_config.example.json"),
         ("config.json", "config.example.json"),
     ] {
         let live_p = root.join(live);
         if !live_p.is_file() {
-            for ex_p in [root.join("installer").join(example), root.join(example)] {
+            let mut template_cands = vec![root.join("installer").join(example), root.join(example)];
+            if let Some(ref ed) = exe_dir {
+                template_cands.push(ed.join(example));
+                template_cands.push(ed.join("installer").join(example));
+            }
+            for ex_p in template_cands {
                 if ex_p.is_file() {
+                    if let Some(parent) = live_p.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
                     let _ = fs::copy(&ex_p, &live_p);
                     break;
                 }
@@ -1286,6 +1378,7 @@ pub fn save_settings(root: &Path, settings: &mut RuhiSettings) -> Result<(), Str
     let pretty_settings = serde_json::to_string_pretty(settings)
         .map_err(|e| format!("序列化 settings_config.json 失敗: {e}"))?;
 
+    let _ = fs::create_dir_all(root);
     let settings_targets = [
         root.join("settings_config.json"),
         root.join("scripts").join("settings_config.json"),
@@ -1293,10 +1386,11 @@ pub fn save_settings(root: &Path, settings: &mut RuhiSettings) -> Result<(), Str
     ];
 
     for (idx, path) in settings_targets.iter().enumerate() {
-        if idx == 0 || path.parent().map(|p| p.is_dir()).unwrap_or(false) {
-            if idx == 0 || path.is_file() {
-                let _ = fs::write(path, &pretty_settings);
-            }
+        if idx == 0 {
+            fs::write(path, &pretty_settings)
+                .map_err(|e| format!("寫入 {} 失敗: {e}", path.display()))?;
+        } else if path.parent().map(|p| p.is_dir()).unwrap_or(false) && path.is_file() {
+            let _ = fs::write(path, &pretty_settings);
         }
     }
 
@@ -2131,5 +2225,120 @@ mod tests {
         assert!(reloaded.ai_and_privacy.crowd_lexicon_opt_in);
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_windows_portable_root_resolves_to_exe_dir_without_hardcoded_dev_path() {
+        let base = std::env::temp_dir().join(format!(
+            "ruhi_win_portable_root_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let portable_dir = base.join("portable_ruhi");
+        let appdata_dir = base.join("appdata");
+        let unrelated_cwd = base.join("elsewhere");
+        fs::create_dir_all(&portable_dir).unwrap();
+        fs::create_dir_all(&appdata_dir).unwrap();
+        fs::create_dir_all(&unrelated_cwd).unwrap();
+
+        fs::write(portable_dir.join("config.example.json"), "{}").unwrap();
+        fs::write(portable_dir.join("settings_config.example.json"), "{}").unwrap();
+        let fake_exe = portable_dir.join("ruhi-settings.exe");
+        fs::write(&fake_exe, "").unwrap();
+
+        let resolved = resolve_windows_ruhi_root_from(
+            None,
+            Some(&fake_exe),
+            Some(&unrelated_cwd),
+            Some(&appdata_dir),
+        );
+        assert_eq!(resolved, portable_dir);
+        assert_ne!(resolved, PathBuf::from(r"C:\ATGprjs\ruhi"));
+        assert_ne!(resolved, appdata_dir.join("Ruhi"));
+
+        ensure_runtime_config_files(&resolved);
+        assert!(portable_dir.join("config.json").is_file());
+        assert!(portable_dir.join("settings_config.json").is_file());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_windows_fallback_uses_appdata_never_hardcoded_dev_path() {
+        let base = std::env::temp_dir().join(format!(
+            "ruhi_win_fallback_appdata_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let empty_dir = base.join("empty_bin");
+        let appdata_dir = base.join("appdata");
+        fs::create_dir_all(&empty_dir).unwrap();
+        fs::create_dir_all(&appdata_dir).unwrap();
+        let fake_exe = empty_dir.join("ruhi-settings.exe");
+        fs::write(&fake_exe, "").unwrap();
+
+        let resolved = resolve_windows_ruhi_root_from(
+            None,
+            Some(&fake_exe),
+            Some(&empty_dir),
+            Some(&appdata_dir),
+        );
+        assert_eq!(resolved, appdata_dir.join("Ruhi"));
+        assert!(resolved.is_dir());
+        assert_ne!(resolved, PathBuf::from(r"C:\ATGprjs\ruhi"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_windows_dev_repo_root_detected_via_workspace_markers() {
+        let base = std::env::temp_dir().join(format!(
+            "ruhi_win_dev_repo_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let repo_root = base.join("my_ruhi_repo");
+        let target_dir = repo_root.join("target").join("release");
+        let appdata_dir = base.join("appdata");
+        fs::create_dir_all(repo_root.join("ruhi-core")).unwrap();
+        fs::create_dir_all(repo_root.join("ruhi-tsf")).unwrap();
+        fs::create_dir_all(&target_dir).unwrap();
+        fs::create_dir_all(&appdata_dir).unwrap();
+        let fake_exe = target_dir.join("ruhi-settings.exe");
+        fs::write(&fake_exe, "").unwrap();
+
+        let resolved = resolve_windows_ruhi_root_from(
+            None,
+            Some(&fake_exe),
+            None,
+            Some(&appdata_dir),
+        );
+        assert_eq!(resolved, repo_root);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_windows_env_override_takes_priority() {
+        let base = std::env::temp_dir().join(format!(
+            "ruhi_win_env_override_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let custom_dir = base.join("custom_env_root");
+        let portable_dir = base.join("portable");
+        fs::create_dir_all(&portable_dir).unwrap();
+        fs::write(portable_dir.join("config.json"), "{}").unwrap();
+        let fake_exe = portable_dir.join("ruhi-settings.exe");
+
+        let resolved = resolve_windows_ruhi_root_from(
+            Some(custom_dir.to_str().unwrap()),
+            Some(&fake_exe),
+            Some(&portable_dir),
+            Some(&base),
+        );
+        assert_eq!(resolved, custom_dir);
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

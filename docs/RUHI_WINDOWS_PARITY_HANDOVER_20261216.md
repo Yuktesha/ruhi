@@ -187,4 +187,14 @@
     - **官方治理聚合器與雙平台熱重載對應**：
       - 新增 [`scripts/aggregate_crowd_lexicon.py`](../scripts/aggregate_crowd_lexicon.py)（Quorum ＋ 截尾平均 ＋ `single_pos`／`dual_pos` 熵值收斂 ＋ `AGENTS.md` 純潔性 ＋ `--check-sync` 雙份 `lexicon_core.tsv` 一致驗證）。
       - [`ruhi-settings`](../ruhi-settings/src/main.rs)（`config_sync::AiPrivacySettings::crowd_lexicon_opt_in` 預設 `false`）已同步實作檢查官方接管、清理已收錄詞條、「改回本機自訂」按鈕與匿名預覽匯出卡（Windows 與 Linux 完全共用）。
-      - Linux 新增自助熱重載腳本 [`scripts/hot_reload_linux.sh`](../scripts/hot_reload_linux.sh)（安裝指令 `~/.local/bin/ruhi-reload`），對齊 Windows [`scripts/hot_reload.ps1`](../scripts/hot_reload.ps1)。
+      - Linux 新增自助熱重載腳本 [`scripts/hot_reload_linux.sh`](../scripts/hot_reload_linux.sh)（安裝指令 `~/.local/bin/ruhi-reload`，另附 GNOME 桌面捷徑），對齊 Windows [`scripts/hot_reload.ps1`](../scripts/hot_reload.ps1)。
+11. **Windows Portable / 安裝版單一設定權威路徑與搬移／反安裝徹底清理（2026-12-17，回應 `@sandcloud25` 回報）**：
+    - **根因修復**：移除 [`ruhi-settings/src/config_sync.rs`](../ruhi-settings/src/config_sync.rs) 舊有的硬編碼開發路徑 `C:\ATGprjs\ruhi` 回退邏輯，並與 [`ruhi-tsf/src/service.rs`](../ruhi-tsf/src/service.rs) `RuhiPaths::resolve()`（零 COM ABI 變動）嚴格對齊為五階單一權威解析序：`RUHI_ROOT_DIR` → 開發者工作區（`ruhi-core` + `ruhi-tsf` / `ruhi_lexicon`） → 既有 `config.json` / `settings_config.json` → 可寫入 Portable 目錄（見 `*.example.json` / `ruhi_tsf.dll` 自動具象化） → `%APPDATA%\Ruhi`（唯讀 `Program Files` 備援）。
+    - **腳本／打包／安裝程式防呆**：
+      - [`scripts/package_release.py`](../scripts/package_release.py)：Portable 版壓縮時同步具象化初始 `config.json` 與 `settings_config.json`。
+      - [`scripts/一鍵安裝.ps1`](../scripts/一鍵安裝.ps1) 與 [`installer/ruhi_setup.iss`](../installer/ruhi_setup.iss)：安裝／升級前先檢查既有 `InprocServer32` 舊路徑，若使用者搬移 Portable 資料夾或跨版本切換，先反註冊舊 DLL 並清除殘留 `CLSID`／`TIP` 機碼再註冊新版，並對 `user_sem_profile.rsem` 補齊 `Users:M` 權限。
+      - [`scripts/一鍵解除安裝.ps1`](../scripts/一鍵解除安裝.ps1) 與 [`installer/ruhi_setup.iss`](../installer/ruhi_setup.iss)：除對當前與登錄檔記錄路徑雙重 `regsvr32 /u` 外，主動清理殘留 `CLSID`、`TIP`、`Assemblies` 與屬於如喜的 `SortOrder` 子機碼；`一鍵解除安裝.ps1` 並支援偵測與選配清理 `%APPDATA%\Ruhi`、`%LOCALAPPDATA%\Ruhi` 與非開發機殘留之 `C:\ATGprjs\ruhi`（支援 `-PurgeUserData` / `-NoPause`）。
+    - **Windows 端驗證清單（下次切換至 Windows 打包發佈時實測）**：
+      1. 解壓 Portable ZIP 至任意路徑 → 啟動 `ruhi-settings.exe` 確認絕不建立 `C:\ATGprjs\ruhi`，設定直接讀寫 Portable 同層 `config.json` / `settings_config.json`。
+      2. 將 Portable 資料夾搬移至另一磁碟或目錄 → 執行 `一鍵安裝.ps1` 後按 `Win+Space` 與打字確認輸入正常、設定同步。
+      3. 執行 `一鍵解除安裝.ps1` → 確認登錄檔無殘留 `{E0B7F8C1-1823-42D8-99B1-5E8A719D3F10}` 機碼，微軟新注音等其他輸入法完好無缺，隨後重新安裝仍可正常運作。
