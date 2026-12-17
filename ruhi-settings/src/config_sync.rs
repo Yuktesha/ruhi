@@ -499,6 +499,9 @@ pub struct AiPrivacySettings {
     /// 使用者是否同意匿名記錄手動改字整句對照並回傳至官方雲端硬碟資料表（預設關閉 Opt-In，安裝時徵詢，隨時可在設定修改）
     #[serde(default = "default_false")]
     pub telemetry_consent: bool,
+    /// Stage 6：使用者是否主動加入 Opt-In 匿名群集詞庫演化（僅匯出已收斂公共詞抽象分布，預設完全離線關閉）
+    #[serde(default = "default_false")]
+    pub crowd_lexicon_opt_in: bool,
     /// 回傳週期設定：`"weekly"` (每週自動回傳) | `"daily"` (每日自動回傳) | `"manual"` (僅手動回傳) | `"disabled"` (關閉)
     #[serde(default = "default_upload_schedule")]
     pub upload_schedule: String,
@@ -537,6 +540,7 @@ impl Default for AiPrivacySettings {
         Self {
             zero_pii_gateway: true,
             telemetry_consent: false,
+            crowd_lexicon_opt_in: false,
             upload_schedule: default_upload_schedule(),
             cloud_sheet_webhook_url: default_cloud_sheet_webhook_url(),
             last_upload_timestamp: 0,
@@ -965,6 +969,9 @@ fn merge_settings_from_value(settings: &mut RuhiSettings, val: &Value) {
         if let Some(v) = ai.get("telemetry_consent").and_then(Value::as_bool) {
             settings.ai_and_privacy.telemetry_consent = v;
         }
+        if let Some(v) = ai.get("crowd_lexicon_opt_in").and_then(Value::as_bool) {
+            settings.ai_and_privacy.crowd_lexicon_opt_in = v;
+        }
         if let Some(v) = ai.get("upload_schedule").and_then(Value::as_str) {
             settings.ai_and_privacy.upload_schedule = v.to_string();
         }
@@ -1139,6 +1146,9 @@ fn sync_from_flat_map(settings: &mut RuhiSettings, map: &Map<String, Value>) {
     }
     if let Some(v) = map.get("telemetry_consent").and_then(Value::as_bool) {
         settings.ai_and_privacy.telemetry_consent = v;
+    }
+    if let Some(v) = map.get("crowd_lexicon_opt_in").and_then(Value::as_bool) {
+        settings.ai_and_privacy.crowd_lexicon_opt_in = v;
     }
     if let Some(v) = map.get("upload_schedule").and_then(Value::as_str) {
         settings.ai_and_privacy.upload_schedule = v.to_string();
@@ -1465,6 +1475,10 @@ pub fn save_settings(root: &Path, settings: &mut RuhiSettings) -> Result<(), Str
         map.insert(
             "telemetry_consent".to_string(),
             json!(settings.ai_and_privacy.telemetry_consent),
+        );
+        map.insert(
+            "crowd_lexicon_opt_in".to_string(),
+            json!(settings.ai_and_privacy.crowd_lexicon_opt_in),
         );
         map.insert(
             "upload_schedule".to_string(),
@@ -2091,6 +2105,30 @@ mod tests {
 
         let reloaded = load_settings(&tmp_dir);
         assert_eq!(reloaded.appearance.desk_drag_behavior, "switch_to_fixed");
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_crowd_lexicon_opt_in_default_false_and_roundtrip() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "ruhi_settings_crowd_optin_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+
+        let mut loaded = load_settings(&tmp_dir);
+        assert!(
+            !loaded.ai_and_privacy.crowd_lexicon_opt_in,
+            "crowd_lexicon_opt_in must default to false (100% offline)"
+        );
+
+        loaded.ai_and_privacy.crowd_lexicon_opt_in = true;
+        save_settings(&tmp_dir, &mut loaded).unwrap();
+
+        let reloaded = load_settings(&tmp_dir);
+        assert!(reloaded.ai_and_privacy.crowd_lexicon_opt_in);
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

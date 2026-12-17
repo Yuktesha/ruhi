@@ -12145,6 +12145,32 @@ impl RuhiEngine {
         crate::router::user_sem_profile::clear_for_key(self.transitions.cache_lm_key());
     }
 
+    /// 比對官方詞庫與本機自建詞，以 `OFFICIAL_MANAGED` 進行非破壞性接管（保護私人關係與使用者覆寫鎖定）
+    pub fn reconcile_user_sem_official_takeover(
+        &mut self,
+    ) -> crate::router::crowd_evolution::TakeoverReport {
+        let cache_key = self.transitions.cache_lm_key();
+        let pairs: Vec<(String, String)> = self
+            .lexicon
+            .user_word_indices
+            .iter()
+            .filter_map(|&idx| self.lexicon.entries.get(idx))
+            .map(|e| (e.word.clone(), e.bopomofo.clone()))
+            .collect();
+        let pair_refs: Vec<(&str, &str)> = pairs
+            .iter()
+            .map(|(w, b)| (w.as_str(), b.as_str()))
+            .collect();
+        let lexicon = &self.lexicon;
+        let report = crate::router::user_sem_profile::reconcile_official_managed_for_key(
+            cache_key,
+            &pair_refs,
+            |w, b| lexicon.has_official_core_entry(w, b),
+        );
+        crate::router::user_sem_profile::flush_if_dirty_for_key(cache_key);
+        report
+    }
+
     /// 綁定歐文候選偏好學習記憶（`user_western_prefs.json`）之儲存路徑
     pub fn bind_user_western_prefs_path(&mut self, path: &std::path::Path) {
         self.western.bind_prefs_path(path);

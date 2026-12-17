@@ -179,3 +179,12 @@
    - **偏好設定中心白話介面與 Opt-In 維基百科輔助（[`ruhi-settings`](../ruhi-settings/src/main.rs)、[`wiki_lookup.rs`](../ruhi-settings/src/wiki_lookup.rs)、[`http_client.rs`](../ruhi-settings/src/http_client.rs)）**：
      - 自訂詞庫新增／編輯卡片導入 `rud()` 階層式白話提示（基礎分類 → 性別／關係／出生年 → 公眾人物職稱與嚴格 Opt-In `[ 🌐 從維基百科帶入簡介 ]` 按鈕），預設完全離線；Linux 透過系統 `curl`、Windows 沿用原生 `WinHTTP` 執行單次主動查詢。
    - **Windows 端同步編譯項目**：拉齊 Commit 後執行 `cargo test --release --manifest-path C:\ATGprjs\ruhi\ruhi-tsf\Cargo.toml`、`cargo test --manifest-path C:\ATGprjs\ruhi\ruhi-settings\Cargo.toml`、`cargo build --release --manifest-path C:\ATGprjs\ruhi\ruhi-settings\Cargo.toml` 與 `hot_reload.ps1` 即可完整具備 Stage 5 雙層自建詞庫與 `user_sem_profile.rsem` 個人化能力。
+10. **Stage 6 Opt-In 匿名群集演化與 `OFFICIAL_MANAGED` 非破壞性接管（2026-12-17）**：
+    - **純血隱私隔離與匿名匯出（[`crowd_evolution.rs`](../ruhi-core/src/router/crowd_evolution.rs)）**：
+      - 嚴格白名單隔離 `FamilyElder / Spouse / JuniorChild / FriendPeer / Colleague / SuperiorClient`、門牌地址／PII、未收斂（`Tentative`）與一般私人 `Person`，僅匯出已收斂公共詞之 `word`、`bopomofo`、`entity_category`、`pos_distribution[6]`、`ontology_mask[10]`、`convergence_state` 與公開名人 `public_meta`，經 SplitMix64 洗牌去關聯且零原始句子／時間戳／裝置指紋。
+    - **非破壞性接管與可逆主權（`user_sem_profile.rs` + `LexiconManager::has_official_core_entry` + `RuhiEngine::reconcile_user_sem_official_takeover`）**：
+      - 比對「同字且同注音」之官方詞條後僅寫入 `PROFILE_FLAG_OFFICIAL_MANAGED`（絕不擅刪 `user_dict.tsv`），推論端由官方詞庫全權接管且退出上報佇列，同時保護同名私人關係與 `USER_OVERRIDE`＋`UserLocked` 不被誤覆寫。
+    - **官方治理聚合器與雙平台熱重載對應**：
+      - 新增 [`scripts/aggregate_crowd_lexicon.py`](../scripts/aggregate_crowd_lexicon.py)（Quorum ＋ 截尾平均 ＋ `single_pos`／`dual_pos` 熵值收斂 ＋ `AGENTS.md` 純潔性 ＋ `--check-sync` 雙份 `lexicon_core.tsv` 一致驗證）。
+      - [`ruhi-settings`](../ruhi-settings/src/main.rs)（`config_sync::AiPrivacySettings::crowd_lexicon_opt_in` 預設 `false`）已同步實作檢查官方接管、清理已收錄詞條、「改回本機自訂」按鈕與匿名預覽匯出卡（Windows 與 Linux 完全共用）。
+      - Linux 新增自助熱重載腳本 [`scripts/hot_reload_linux.sh`](../scripts/hot_reload_linux.sh)（安裝指令 `~/.local/bin/ruhi-reload`），對齊 Windows [`scripts/hot_reload.ps1`](../scripts/hot_reload.ps1)。

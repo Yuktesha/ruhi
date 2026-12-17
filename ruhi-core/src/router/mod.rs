@@ -23,6 +23,7 @@ pub mod glmb_gpu;
 pub mod neural_reranker;
 pub mod variant_prefs;
 pub mod user_sem_profile;
+pub mod crowd_evolution;
 pub mod generated_gold_continual_lm;
 pub mod generated_gold_lm;
 pub mod generated_gold_lm_pack;

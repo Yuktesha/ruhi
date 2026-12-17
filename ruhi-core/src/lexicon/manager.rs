@@ -4326,6 +4326,26 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
         }
         Ok(missing)
     }
+
+    /// 檢查官方核心／確定詞庫中是否已收錄「詞形與正規化注音完全一致」之非自建詞條（供 Stage 6 `OFFICIAL_MANAGED` 非破壞性接管比對）
+    pub fn has_official_core_entry(&self, word: &str, bopomofo: &str) -> bool {
+        let w = word.trim();
+        let norm_bpm = LexiconEntry::normalize_bpm(bopomofo);
+        if w.is_empty() || norm_bpm.is_empty() {
+            return false;
+        }
+        let mut found = false;
+        self.for_each_bopomofo_match(&norm_bpm, true, |e| {
+            if !found
+                && !e.is_user_word
+                && !matches!(e.category, "user" | "deleted_user")
+                && e.word == w
+            {
+                found = true;
+            }
+        });
+        found
+    }
 }
 
 #[cfg(test)]

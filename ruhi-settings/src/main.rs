@@ -12,6 +12,10 @@
 
 use atg_lib::prelude::*;
 use ruhi::engine::{find_mode_descriptor, mode_picker_options, ALL_MODES};
+use ruhi::router::crowd_evolution::{
+    audit_privacy_counts, build_anonymous_export_batch, entry_to_crowd_contribution,
+    list_official_managed_words, reconcile_official_managed_takeover, revert_to_local_custom,
+};
 use ruhi::router::user_sem_profile::{
     EntityCategory, EntityGender, ProfileState, SocialRelation, UserSemEntry, UserSemProfileFile,
     PROFILE_FLAG_USER_OVERRIDE,
@@ -534,6 +538,9 @@ pub struct RuhiStudioApp {
     pub user_dict_doc: UserDictDocument,
     pub user_sem_path: PathBuf,
     pub user_sem_doc: UserSemProfileFile,
+    pub user_dict_hide_official_managed: bool,
+    pub crowd_excluded_words: std::collections::HashSet<String>,
+    pub crowd_preview_expanded: bool,
     pub user_dict_search: String,
     pub user_dict_focus_word: String,
     pub user_dict_editing_idx: Option<usize>,
@@ -772,6 +779,9 @@ impl RuhiStudioApp {
             user_dict_doc,
             user_sem_path,
             user_sem_doc,
+            user_dict_hide_official_managed: false,
+            crowd_excluded_words: std::collections::HashSet::new(),
+            crowd_preview_expanded: false,
             user_dict_search: String::new(),
             user_dict_focus_word: String::new(),
             user_dict_editing_idx: None,
@@ -4023,7 +4033,7 @@ impl RuhiStudioApp {
 
     fn format_sem_badge(sem: &UserSemEntry) -> String {
         if sem.is_official_managed() {
-            return "🏛️ 官方接管".to_string();
+            return "[ 官方已收錄 ]".to_string();
         }
         let mut parts: Vec<String> = Vec::new();
         if sem.category() != EntityCategory::Unknown {
@@ -4057,6 +4067,71 @@ impl RuhiStudioApp {
             parts.push(state_badge);
         }
         parts.join(" ")
+    }
+
+    fn run_official_takeover_reconcile(&mut self) {
+        let mut mgr = ruhi::lexicon::LexiconManager::new();
+        let core_bin = self.data_dir.join("lexicon_core.bin");
+        let core_tsv = self.data_dir.join("lexicon_core.tsv");
+        let loaded = if core_bin.is_file() {
+            mgr.load_core_mmap(&core_bin, core_tsv.is_file().then_some(core_tsv.as_path()))
+                .is_ok()
+        } else {
+            false
+        };
+        if !loaded && core_tsv.is_file() {
+            if let Some(p) = core_tsv.to_str() {
+                let _ = mgr.load_tsv_direct(p, "core");
+            }
+        }
+        let pairs: Vec<(String, String)> = self
+            .user_dict_doc
+            .entries
+            .iter()
+            .map(|e| (e.word.clone(), e.bopomofo.clone()))
+            .collect();
+        let pair_refs: Vec<(&str, &str)> = pairs
+            .iter()
+            .map(|(w, b)| (w.as_str(), b.as_str()))
+            .collect();
+        let report = reconcile_official_managed_takeover(&mut self.user_sem_doc, &pair_refs, |w, b| {
+            mgr.has_official_core_entry(w, b)
+        });
+        let marked = report.marked_official.len();
+        let priv_skip = report.skipped_private.len();
+        if marked > 0 {
+            self.save_user_dict_with_toast(&format!(
+                "官方接管檢查完成：標記 {marked} 筆「官方已收錄」（原字詞條完整保留；私人保護略過 {priv_skip} 筆）。"
+            ));
+        } else {
+            self.shell.toasts.info(format!(
+                "目前無新增需接管詞條（既有官方接管 {} 筆，私人關係保護 {priv_skip} 筆）。",
+                report.already_managed
+            ));
+        }
+    }
+
+    fn cleanup_official_managed_user_dict(&mut self) {
+        let managed = list_official_managed_words(&self.user_sem_doc);
+        if managed.is_empty() {
+            self.shell.toasts.info("目前無標記「官方已收錄」的自訂詞條可清理。");
+            return;
+        }
+        let before = self.user_dict_doc.entries.len();
+        self.user_dict_doc.entries.retain(|e| {
+            !self
+                .user_sem_doc
+                .get(&e.word, &e.bopomofo)
+                .is_some_and(|sem| sem.is_official_managed())
+        });
+        for (w, b) in &managed {
+            self.user_sem_doc.remove(w, b);
+        }
+        let removed = before.saturating_sub(self.user_dict_doc.entries.len());
+        self.user_dict_editing_idx = None;
+        self.save_user_dict_with_toast(&format!(
+            "已清理 {removed} 筆「官方已收錄」的本機冗餘詞條。"
+        ));
     }
 
     fn render_user_dict_page(&mut self, ui: &mut egui::Ui) {
@@ -4135,6 +4210,16 @@ impl RuhiStudioApp {
                 if ui.button("📄 以記事本開啟原檔").clicked() {
                     let _ = atg_lib::platform::open_text_file(&self.user_dict_path);
                 }
+                if ui.button("🔄 檢查官方詞庫接管").clicked() {
+                    self.run_official_takeover_reconcile();
+                }
+                if ui.button("🧹 清理官方已收錄詞條").clicked() {
+                    self.cleanup_official_managed_user_dict();
+                }
+                ui.checkbox(
+                    &mut self.user_dict_hide_official_managed,
+                    "👁️ 隱藏「官方已收錄」",
+                );
             });
 
             ui.add_space(4.0);
@@ -4434,6 +4519,14 @@ impl RuhiStudioApp {
             .iter()
             .enumerate()
             .filter(|(_, e)| {
+                if self.user_dict_hide_official_managed
+                    && self
+                        .user_sem_doc
+                        .get(&e.word, &e.bopomofo)
+                        .is_some_and(|sem| sem.is_official_managed())
+                {
+                    return false;
+                }
                 if query.is_empty() {
                     return true;
                 }
@@ -4460,6 +4553,7 @@ impl RuhiStudioApp {
 
         let mut action_edit: Option<usize> = None;
         let mut action_delete: Option<usize> = None;
+        let mut action_revert_official: Option<usize> = None;
 
         if filtered_indices.is_empty() {
             ui.label(
@@ -4550,6 +4644,9 @@ impl RuhiStudioApp {
                                             }),
                                     );
                                 }
+                                if sem.is_official_managed() && ui.button("↩️ 改回本機自訂").clicked() {
+                                    action_revert_official = Some(idx);
+                                }
                             }
                             if ui.button("✏️ 編輯").clicked() {
                                 action_edit = Some(idx);
@@ -4565,6 +4662,15 @@ impl RuhiStudioApp {
 
         if let Some(idx) = action_edit {
             self.begin_editing_user_dict_idx(idx);
+        } else if let Some(idx) = action_revert_official {
+            if let Some(e) = self.user_dict_doc.entries.get(idx).cloned() {
+                if revert_to_local_custom(&mut self.user_sem_doc, &e.word, &e.bopomofo) {
+                    self.save_user_dict_with_toast(&format!(
+                        "已將「{}」改回本機自訂並鎖定覆寫。",
+                        e.word
+                    ));
+                }
+            }
         } else if let Some(idx) = action_delete {
             if idx < self.user_dict_doc.entries.len() {
                 let removed = self.user_dict_doc.entries.remove(idx);
@@ -4897,6 +5003,132 @@ impl RuhiStudioApp {
                         .info(format!("已清空本機 {} 筆待回傳改字紀錄。", cleared));
                 }
             });
+        });
+
+        ui.add_space(10.0);
+
+        ui.group(|ui| {
+            ui.heading("🌐 Opt-In 匿名群集詞庫演化（預設完全離線，零原始句子）");
+            ui.add_space(6.0);
+
+            if two_tier_checkbox(
+                ui,
+                &mut self.settings.ai_and_privacy.crowd_lexicon_opt_in,
+                "匿名協助公共詞庫演化（Opt-In，預設關閉）",
+                "僅針對已收斂之公開新詞、品牌、地名與公開名人標記匯出「詞形、注音、詞性分布與語素遮罩」；私人親友／同事／上司與門牌地址 100% 攔截，絕不含任何原始句子、使用者 ID、時間戳或裝置指紋。",
+                &palette,
+            ) {
+                self.auto_save_settings_quiet();
+            }
+
+            let audit = audit_privacy_counts(&self.user_sem_doc);
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(format!(
+                    "🛡️ 隱私白名單稽核：可匯出公共詞 {} 筆｜已攔截私人詞 {} 筆｜未收斂觀察 {} 筆｜官方已接管 {} 筆",
+                    audit.eligible_public,
+                    audit.blocked_private,
+                    audit.blocked_tentative,
+                    audit.blocked_official_managed,
+                ))
+                .color(palette.fg_muted.to_egui()),
+            );
+
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                let preview_label = if self.crowd_preview_expanded {
+                    "🔽 收合待送公共詞預覽清單"
+                } else {
+                    "📋 檢視本次擬匿名送出的公共詞清單"
+                };
+                if ui.button(preview_label).clicked() {
+                    self.crowd_preview_expanded = !self.crowd_preview_expanded;
+                }
+                let opt_in = self.settings.ai_and_privacy.crowd_lexicon_opt_in;
+                if ui
+                    .add_enabled(opt_in, egui::Button::new("📤 匯出匿名抽象統計封包 (JSON)"))
+                    .on_disabled_hover_text("預設完全離線：需先勾選上方 Opt-In 開關方可匯出")
+                    .clicked()
+                {
+                    let seed = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_nanos() as u64)
+                        .unwrap_or(1);
+                    let batch = build_anonymous_export_batch(
+                        &self.user_sem_doc,
+                        &self.crowd_excluded_words,
+                        seed,
+                    );
+                    if batch.items.is_empty() {
+                        self.shell
+                            .toasts
+                            .info("目前無通過篩選且未排除之已收斂公共詞可供匯出。");
+                    } else if let Some(path) = rfd::FileDialog::new()
+                        .set_file_name("ruhi_crowd_contribution_batch.json")
+                        .add_filter("JSON", &["json"])
+                        .save_file()
+                    {
+                        match serde_json::to_string_pretty(&batch) {
+                            Ok(payload) => match std::fs::write(&path, payload.as_bytes()) {
+                                Ok(()) => {
+                                    self.shell.toasts.success(format!(
+                                        "已隨機打亂順序匯出 {} 筆零隱私抽象統計封包至 {}",
+                                        batch.items.len(),
+                                        path.display()
+                                    ));
+                                }
+                                Err(e) => {
+                                    self.shell.toasts.error(format!("匯出寫檔失敗：{e}"));
+                                }
+                            },
+                            Err(e) => {
+                                self.shell.toasts.error(format!("JSON 序列化失敗：{e}"));
+                            }
+                        }
+                    }
+                }
+            });
+
+            if self.crowd_preview_expanded {
+                ui.add_space(4.0);
+                let preview_items: Vec<_> = self
+                    .user_sem_doc
+                    .entries
+                    .iter()
+                    .filter_map(|e| entry_to_crowd_contribution(e))
+                    .collect();
+                if preview_items.is_empty() {
+                    ui.label(
+                        egui::RichText::new("（目前沒有符合公共收斂條件之待匯出詞條）")
+                            .color(palette.fg_muted.to_egui()),
+                    );
+                } else {
+                    for item in preview_items {
+                        let mut include = !self.crowd_excluded_words.contains(&item.word);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .checkbox(
+                                    &mut include,
+                                    format!(
+                                        "{} [{}] · {} · {}",
+                                        item.word,
+                                        item.bopomofo,
+                                        item.entity_category,
+                                        item.convergence_state
+                                    ),
+                                )
+                                .changed()
+                            {
+                                if include {
+                                    self.crowd_excluded_words.remove(&item.word);
+                                } else {
+                                    self.crowd_excluded_words.insert(item.word.clone());
+                                }
+                            }
+                        });
+                    }
+                }
+            }
         });
 
         ui.add_space(10.0);

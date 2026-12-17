@@ -1147,6 +1147,35 @@ pub fn recent_entities_for_key(cache_key: usize) -> Vec<RecentEntityMention> {
         .unwrap_or_default()
 }
 
+/// 執行 Stage 6 官方詞庫非破壞性接管比對並更新記憶體 `.rsem` 旁表（不刪除 `user_dict.tsv`）
+pub fn reconcile_official_managed_for_key<F>(
+    cache_key: usize,
+    user_dict_pairs: &[(&str, &str)],
+    is_in_official_core: F,
+) -> super::crowd_evolution::TakeoverReport
+where
+    F: FnMut(&str, &str) -> bool,
+{
+    if cache_key == 0 {
+        return super::crowd_evolution::TakeoverReport::default();
+    }
+    let Ok(mut map) = store().write() else {
+        return super::crowd_evolution::TakeoverReport::default();
+    };
+    let st = map.entry(cache_key).or_default();
+    let report = super::crowd_evolution::reconcile_official_managed_takeover(
+        &mut st.file,
+        user_dict_pairs,
+        is_in_official_core,
+    );
+    if !report.marked_official.is_empty() {
+        st.rebuild_index();
+        st.dirty = true;
+        ANY_ACTIVE.store(true, Ordering::Release);
+    }
+    report
+}
+
 /// 離線／同步寫入一筆 `[SPAN]` 槽位觀測結果（供 `ruhi_reranker` 回呼及單元測試使用）
 pub fn observe_probe_for_key(
     cache_key: usize,
@@ -1228,7 +1257,7 @@ pub fn record_committed_for_key(
         // 1. 掃描本段提交文字內命中的所有已知語意圖譜詞條（依結束位置升冪，保證最右邊最新）
         let mut hits: Vec<(usize, usize, RecentEntityMention)> = Vec::new();
         for e in &st.file.entries {
-            if e.word.is_empty() {
+            if e.word.is_empty() || e.is_official_managed() {
                 continue;
             }
             if let Some(pos) = text.rfind(&e.word) {
@@ -1259,7 +1288,8 @@ pub fn record_committed_for_key(
                 let needs_probe = match st.get_entry(uw_trim, ubpm) {
                     None => true,
                     Some(e) => {
-                        e.state == ProfileState::Tentative
+                        !e.is_official_managed()
+                            && e.state == ProfileState::Tentative
                             && e.category() == EntityCategory::Unknown
                             && e.obs_count < 3
                     }
@@ -1431,8 +1461,13 @@ pub fn dag_has_user_sem_trigger(
             if is_third_person_pronoun(w).is_some() || is_second_person_pronoun(w).is_some() {
                 return true;
             }
-            if st.by_word.contains_key(w) {
-                return true;
+            if let Some(indices) = st.by_word.get(w) {
+                if indices
+                    .iter()
+                    .any(|&i| !st.file.entries[i].is_official_managed())
+                {
+                    return true;
+                }
             }
             if HONORIFIC_VERB_CUES.contains(&w) {
                 return true;
@@ -1478,11 +1513,13 @@ pub fn score_user_sem_sentence_with_year(
     let combined_ctx = format!("{ctx_prefix} {sentence}");
     let mut delta = 0.0f64;
 
-    // 收集本句內命中的所有已建檔詞條
+    // 收集本句內命中的所有已建檔且未由官方詞庫接管之詞條
     let mut sentence_entities: Vec<(usize, &UserSemEntry)> = Vec::new();
     for (idx, n) in nodes.iter().enumerate() {
         if let Some(e) = st.get_entry(&n.word, &n.bopomofo) {
-            sentence_entities.push((idx, e));
+            if !e.is_official_managed() {
+                sentence_entities.push((idx, e));
+            }
         }
     }
 
