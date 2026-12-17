@@ -3,7 +3,8 @@
 - **文件狀態**：正式定案（2026-12-17）
 - **血統與授權政策**：**100% 純自主離線訓練（Zero Third-Party LLM）**。全程不使用任何中國模型（如 Qwen）或外部雲端 LLM 進行蒸餾，亦無需任何第三方模型宣告。
 - **語域聚焦原則**：以**現代台灣繁體中文**（日常對話、工程軟體技術、公文新聞、現代散文、成語）為核心，專注於**九大構式語法**、**前後雙向語意消歧**、**跨句代詞指代**與**未知自建詞零樣本詞性推斷**，不為冷僻古文浪費模型容量。
-- **硬體與推論路線**：訓練於本機 **NVIDIA RTX 5070 Ti（16 GB VRAM）** 完成；推論延續既有跨平台 `ruhi_reranker` 側車架構（`wgpu` Vulkan/DX12/Metal 有 GPU 用 GPU，無 GPU 自動無感回退純 Rust CPU SIMD），嚴格隔離 `LAYER_B_ABI_EPOCH = 2` COM ABI。
+- **硬體與推論路線**：訓練於本機 **NVIDIA RTX 5070 Ti（16 GB VRAM）** 完成；推論聚焦 **Windows、Linux 與 Android** 開放跨平台環境（正式放棄蘋果生態系），延續既有 `ruhi_reranker` 側車架構（`wgpu` Vulkan/DX12 有 GPU 用 GPU，無 GPU 自動無感回退純 Rust CPU SIMD），嚴格隔離 `LAYER_B_ABI_EPOCH = 2` COM ABI。
+- **發布範圍對齊**：**Stage 0 ～ Stage 6** 為 **v1.0.0 正式版必達主線**，**Stage 7** 列為 **v1.x / v2.0 遠期演進（不阻塞 v1.0.0）**；詳見 [`RUHI_V1_0_0_RELEASE_SCOPE.md`](./RUHI_V1_0_0_RELEASE_SCOPE.md)。
 
 ---
 
@@ -179,9 +180,9 @@
 
 ---
 
-## 六、Stage 7 遠期願景規格：零手動建詞（隱性實體與關係習得）
+## 六、Stage 7 規格（v1.x / v2.0 遠期願景，不阻塞 v1.0.0）：零手動建詞（隱性實體與關係習得）
 
-本節定義在 `RuhI-BiSem-70M` 與 `user_sem_profile.rsem` 雙層架構成熟後的終極演進目標：**從「免負擔白話先驗（Stage 5）」進一步邁向「完全零手動建詞」的無感個人化（Implicit Learning）**。
+本節定義在 v1.0.0（Stage 0 ～ Stage 6）落地且 `RuhI-BiSem-70M` 與 `user_sem_profile.rsem` 雙層架構成熟後的 **v1.x / v2.0 遠期演進目標**（不列入 [`v1.0.0` 發布阻塞清單](./RUHI_V1_0_0_RELEASE_SCOPE.md)）：**從「免負擔白話先驗（Stage 5）」進一步邁向「完全零手動建詞」的無感個人化（Implicit Learning）**。
 
 ### 6.1 核心願景：從免負擔建詞邁向無感個人化
 - **傳統與過渡模式**：發現常打錯 → 打開設定 → 手動新增詞彙與注音 → 點選分類／性別／關係標籤。
