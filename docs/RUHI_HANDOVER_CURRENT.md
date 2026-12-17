@@ -1,4 +1,4 @@
-# RuhI 現況交接書（v0.9.26.12.16｜2026-12-16 Windows + Linux + Android 三平台聯合發布籌備）
+# RuhI 現況交接書（v0.9.26.12.16 後續演進｜2026-12-17 Ubuntu 開發週期盤整暨 Windows 接力編譯）
 
 > 本文件為每次新對話啟動時應優先閱讀的單一權威實況摘要，取代過時之過渡期筆記。  
 > 更早期歷程仍留存於 [`CHANGELOG.md`](../CHANGELOG.md) 與 [`RUHI_V1_BENCHMARK_REPORT.md`](RUHI_V1_BENCHMARK_REPORT.md)，使用者操作手冊請見 [`USER_MANUAL.md`](USER_MANUAL.md)。
@@ -7,10 +7,13 @@
 
 ## 一、目前穩定基準點（Milestone Snapshot）
 
-- **目前釋出目標版本**：**`RuhI v0.9.26.12.16`**（統一版號：`ruhi-*` Crates / CMake `0.9.9`，Windows Setup / `about_dialog` / `ruhi-settings` / macOS `Info.plist` / Linux `PKGBUILD` + `ruhi.xml` + IBus / Android `versionName` 皆已同步升版至 **`0.9.26.12.16`**，Android `versionCode = 17`、macOS `CFBundleVersion = 17`；Ubuntu 端已完成 Linux 與 Android 封裝並暫存至共用發佈槽 `RUHOS_SSD/releases/ruhi/v0.9.26.12.16/`，待切換至 Windows 完成 `ruhi-tsf` / `ruhi-settings.exe` / `ruhi_reranker.exe` / 安裝包編譯後統一三端發佈）
-- **活躍雙向神經模型組合（定案保留 `C6`）**：
-  - **正向 (L2R)**：[`rlnm_zh_tw.bin`](../ruhi_lexicon/data/rlnm_zh_tw.bin)（`C6-L2R-32k`，`22,847,208` 位元組、`payload_fnv64 = 0x6901f0ff1187b536`、SHA-256 `e95b54d166e89e5853eea3949ebc0f3b4966416579a3c79f59bf8b7eef250eb6`）
-  - **逆向 (R2L)**：[`rlnm_zh_tw_r2l.bin`](../ruhi_lexicon/data/rlnm_zh_tw_r2l.bin)（`C6-R2L-32k`，`22,847,208` 位元組、`payload_fnv64 = 0xae811525a1c68037`、SHA-256 `a53fb9ecff2258b4e06e939b0fe7e3f59ca078c0a1c21d8459e2c0eff3c6b6da`）
+- **目前釋出／交接基準**：已於 `v0.9.26.12.16` 之後在 Ubuntu 端累積 **+23 筆開發提交**（含下節整理之 `desk_ui`、零 Python 原生 `ibus-rs`、GOLD 階層雙專家側車、`user_sem_profile.rsem`、Opt-In 群集演化及 Portable 設定單一權威路徑修正），待切換至 Windows 端完成編譯、實機測試與下版封裝。
+- **2026-12-17 活躍雙向神經模型與詞庫執行期產物（已暫存至 `E:\models\ruhi\` / `RUHOS_SSD/models/ruhi/`，附 `SHA256SUMS.txt`）**：
+  - **正向主專家 (`Deep-XL 105M L2R Q8`, `rlnm_zh_tw.bin`)**：SHA-256 `0a76c67103dea11544dfa2bb93fe11d21ae2fc8d7d0d8465dedbeeef3f6ebfc9`
+  - **逆向主專家 (`Deep-XL 105M R2L Q8`, `rlnm_zh_tw_r2l.bin`)**：SHA-256 `b58f7fe9693fb576e56669e47d24c3f3ce3fdf963f88f4a481cb8588eef2ed93`
+  - **雙向語意／詞性專家 (`BiSem-70M Q8 GLMB0001`, `bisem_zh_tw.glmb`)**：SHA-256 `5f100718aa23c67783082b94ad509c745c1f479d192aec868bf061792c033005`
+  - **最新編譯 `mmap` 核心索引 (`RLXC0001`, `lexicon_core.bin`)**：SHA-256 `4cfd9b228a54da48bf6e5a86e0c1ee776aa16aea037214c5eeeb540c0c8277bc`
+  - *(註：`v0.9.26.12.16` 發佈基線保留之 `C6` 模型與舊版 `lexicon_core.bin` 歷史校驗碼仍留存於 `CHANGELOG.md` 與 `RUHI_V1_BENCHMARK_REPORT.md`)*
 - **核心詞庫、本體論與統計底盤校驗碼**：
   - **核心詞庫正本**：[`lexicon_core.tsv`](../ruhi_lexicon/data/lexicon_core.tsv)（`8,193,807` 位元組、SHA-256 `a10d9953a6a0e9457bf3b494824abe5b5cdc1fb84179c4664869506a830afa2c`）
   - **核心詞庫 `mmap` 索引（`RLXC0001`）**：`lexicon_core.bin`（由 `ruhi_lexbin` 自正本編譯產出，不入 Git 版控；`28,783,580` 位元組／`27.45 MB`、`228,143` 筆詞條、SHA-256 `f26b0b6654bbc88c6592bf26f9e68c3c990c44faf2537bf73d06926a9caff26f`）
@@ -101,3 +104,7 @@
 1. **Windows `v0.9.9.12.6` 暨跨平台後續釋出**：`v0.9.9.12.6` 已整合第 11 種輸入模式 `[拼] 漢語／通用拼音`，Android（[`ruhi-android/`](../ruhi-android/) ＋ [`ruhi-android-jni/`](../ruhi-android-jni/)）、Linux（[`ruhi-linux/`](../ruhi-linux/)）、macOS（[`ruhi-macos/`](../ruhi-macos/)）與 [`ruhi-session/`](../ruhi-session/) 同步對齊版號；後續規劃於 `0.9.9.13.N` 系列持續推進各平台實機打包與語音／擴充生態。
 2. **Linux IBus / Settings UX 深化與 Windows 介面／功能對齊交接（`2026-12-16`）**：Linux 端已實作 `mode_switch_key`、`backspace_mode`、螢幕尺寸自動預設字級、輸入座 `⚙` 按鈕與右緣平滑左移不提早折行、128×128／48×48 PNG 圖示、跨發行版字型探勘、Wayland 最小化接力置頂、UI 縮放即時存檔、IBus 防孤立與 `ruhi_reranker` Unix 閒置退場；[`candidate_window.rs`](../ruhi-tsf/src/candidate_window.rs) 已於原始碼層級對齊輸入座圓角／分隔線視覺與右緣不提早折行，Windows 端其餘實作與編譯驗證清單詳見 [`RUHI_WINDOWS_PARITY_HANDOVER_20261216.md`](RUHI_WINDOWS_PARITY_HANDOVER_20261216.md)。
 3. **社群擴充套件生態系（P2-4）與下一代模型（`C8+`）**：基於 [`extensions.rs`](../ruhi-core/src/extensions.rs) 持續擴展台語白話字／客語羅馬字等擴充套件；在維持 `35 ms` 側車延遲上限與不退步閘門之前提下，評估更長跨句脈絡與高技術文件比例語料。
+4. **2026-12-16 ~ 2026-12-17 Ubuntu 週期里程碑暨 Windows 接手對齊總結**（完整編譯、測試與驗證步驟見 [`RUHI_WINDOWS_PARITY_HANDOVER_20261216.md`](RUHI_WINDOWS_PARITY_HANDOVER_20261216.md) 第 5–11 節）：
+   - **跨平台架構與體驗**：完成 [`desk_ui.rs`](../ruhi-core/src/desk_ui.rs) 共用抽象層、零 Python 原生 Rust `ibus-rs` 引擎、[`atg_lib::platform`](../ruhi-settings/atg_lib/src/platform/mod.rs) OS 方言翻譯層、外部貼上與 `Shift+Tab` 全句聯合重算、`mmap_core` 跨詞查詢修復、`一一`／`更近(了)一步` 語意修正，以及 Linux `ruhi-reload`（含 GNOME 桌面捷徑）。
+   - **GOLD 階層式神經架構 Stage 0–6**：實作 `GLMH0001`/`GLMF0001` 與 `GLMB0001`（`wgpu` DX12/Vulkan/Metal GPU ＋ CPU SIMD 雙後端）、`Deep-XL 105M` ＋ `BiSem-70M` 雙專家側車、`user_sem_profile.rsem` 雙層個人化自建詞庫與白話設定 UI、以及 Stage 6 Opt-In 匿名群集演化與 `OFFICIAL_MANAGED` 非破壞性接管。
+   - **Windows Portable / 安裝版單一權威路徑修正（回應 `@sandcloud25` 回報）**：拔除 `config_sync.rs` 硬編碼 `C:\ATGprjs\ruhi` 回退並對齊 `ruhi-tsf/src/service.rs` 五階路徑解析（零 COM ABI 變動），同步強化 `package_release.py`、`一鍵安裝.ps1`、`一鍵解除安裝.ps1` 與 `ruhi_setup.iss` 的搬移卸載與殘留登錄碼清理。
