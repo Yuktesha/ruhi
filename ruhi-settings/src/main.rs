@@ -12,6 +12,11 @@
 
 use atg_lib::prelude::*;
 use ruhi::engine::{find_mode_descriptor, mode_picker_options, ALL_MODES};
+use ruhi::router::user_sem_profile::{
+    EntityCategory, EntityGender, ProfileState, SocialRelation, UserSemEntry, UserSemProfileFile,
+    PROFILE_FLAG_USER_OVERRIDE,
+};
+use ruhi_settings::wiki_lookup::fetch_zh_wiki_person_hint;
 use ruhi_settings::config_sync::{
     ensure_keyboard_modes_consistent, load_settings, mount_single_keyboard_mode_only,
     resolve_data_dir, resolve_effective_ui_lang, resolve_ruhi_root, save_settings,
@@ -527,6 +532,8 @@ pub struct RuhiStudioApp {
     pub ruhi_icon_tex: Option<egui::TextureHandle>,
     pub user_dict_path: PathBuf,
     pub user_dict_doc: UserDictDocument,
+    pub user_sem_path: PathBuf,
+    pub user_sem_doc: UserSemProfileFile,
     pub user_dict_search: String,
     pub user_dict_focus_word: String,
     pub user_dict_editing_idx: Option<usize>,
@@ -535,16 +542,87 @@ pub struct RuhiStudioApp {
     pub user_dict_edit_weight: String,
     pub user_dict_edit_abbrevs: String,
     pub user_dict_edit_note: String,
+    pub user_dict_edit_sem: UserSemFormState,
     pub user_dict_new_word: String,
     pub user_dict_new_bpm: String,
     pub user_dict_new_abbrevs: String,
     pub user_dict_new_note: String,
+    pub user_dict_new_sem: UserSemFormState,
     pub user_dict_last_mtime: Option<std::time::SystemTime>,
     pub tailcat_new_pubkey_input: String,
     pub tailcat_snapshots_cache: Vec<TailcatSnapshotInfo>,
     pub distill_min_hits: u32,
     pub distill_min_strength: f32,
     pub distill_report: DistillReport,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UserSemFormState {
+    pub category: EntityCategory,
+    pub gender: EntityGender,
+    pub relation: SocialRelation,
+    pub title_hint: String,
+    pub birth_year_str: String,
+    pub lock_manual: bool,
+}
+
+impl UserSemFormState {
+    fn from_entry(entry: &UserSemEntry) -> Self {
+        Self {
+            category: entry.category(),
+            gender: entry.gender(),
+            relation: entry.relation(),
+            title_hint: entry.title_hint.clone(),
+            birth_year_str: if entry.birth_year > 0 {
+                entry.birth_year.to_string()
+            } else {
+                String::new()
+            },
+            lock_manual: entry.state == ProfileState::UserLocked,
+        }
+    }
+
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    fn parsed_birth_year(&self) -> u16 {
+        self.birth_year_str
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|&y| (1850..=2100).contains(&y))
+            .unwrap_or(0)
+    }
+
+    fn apply_to_profile(&self, doc: &mut UserSemProfileFile, word: &str, bpm: &str) {
+        let existing = doc.get(word, bpm).cloned();
+        let has_manual = self.category != EntityCategory::Unknown
+            || !self.title_hint.trim().is_empty()
+            || self.parsed_birth_year() > 0
+            || self.lock_manual;
+        if !has_manual && existing.is_none() {
+            return;
+        }
+        let mut sem_entry = existing.unwrap_or_else(|| UserSemEntry::new(word, bpm));
+        sem_entry.bopomofo = ruhi::lexicon::LexiconEntry::normalize_bpm(bpm);
+        sem_entry.apply_plain_prior(
+            self.category,
+            self.gender,
+            self.relation,
+            self.parsed_birth_year(),
+            &self.title_hint,
+        );
+        if has_manual {
+            sem_entry.profile_flags |= PROFILE_FLAG_USER_OVERRIDE;
+        }
+        if self.lock_manual {
+            sem_entry.state = ProfileState::UserLocked;
+        } else if sem_entry.state == ProfileState::UserLocked {
+            sem_entry.state = ProfileState::Tentative;
+        }
+        doc.upsert(sem_entry);
+    }
 }
 
 impl RuhiStudioApp {
@@ -632,6 +710,8 @@ impl RuhiStudioApp {
         let tailcat_snapshots_cache = sync_client.list_tailcat_snapshots();
         let user_dict_path = resolve_user_dict_path(&root_dir);
         let user_dict_doc = load_user_dict(&user_dict_path);
+        let user_sem_path = user_dict_path.with_file_name("user_sem_profile.rsem");
+        let user_sem_doc = UserSemProfileFile::load_or_empty(&user_sem_path);
         let user_dict_last_mtime = std::fs::metadata(&user_dict_path)
             .and_then(|m| m.modified())
             .ok();
@@ -690,6 +770,8 @@ impl RuhiStudioApp {
             ruhi_icon_tex: None,
             user_dict_path,
             user_dict_doc,
+            user_sem_path,
+            user_sem_doc,
             user_dict_search: String::new(),
             user_dict_focus_word: String::new(),
             user_dict_editing_idx: None,
@@ -698,10 +780,12 @@ impl RuhiStudioApp {
             user_dict_edit_weight: String::new(),
             user_dict_edit_abbrevs: String::new(),
             user_dict_edit_note: String::new(),
+            user_dict_edit_sem: UserSemFormState::default(),
             user_dict_new_word: String::new(),
             user_dict_new_bpm: String::new(),
             user_dict_new_abbrevs: String::new(),
             user_dict_new_note: String::new(),
+            user_dict_new_sem: UserSemFormState::default(),
             user_dict_last_mtime,
             tailcat_new_pubkey_input: String::new(),
             tailcat_snapshots_cache,
@@ -1081,6 +1165,7 @@ impl RuhiStudioApp {
 
     fn reload_user_dict_from_disk(&mut self) {
         self.user_dict_doc = load_user_dict(&self.user_dict_path);
+        self.user_sem_doc = UserSemProfileFile::load_or_empty(&self.user_sem_path);
         self.user_dict_last_mtime = std::fs::metadata(&self.user_dict_path)
             .and_then(|m| m.modified())
             .ok();
@@ -1092,13 +1177,25 @@ impl RuhiStudioApp {
     }
 
     fn save_user_dict_with_toast(&mut self, toast_msg: &str) {
+        let sem_err = if !self.user_sem_doc.entries.is_empty() || self.user_sem_path.is_file() {
+            self.user_sem_doc.save_atomic(&self.user_sem_path).err()
+        } else {
+            None
+        };
         match save_user_dict_atomic(&self.user_dict_path, &self.user_dict_doc) {
             Ok(()) => {
                 self.user_dict_doc = load_user_dict(&self.user_dict_path);
+                self.user_sem_doc = UserSemProfileFile::load_or_empty(&self.user_sem_path);
                 self.user_dict_last_mtime = std::fs::metadata(&self.user_dict_path)
                     .and_then(|m| m.modified())
                     .ok();
-                self.shell.toasts.success(toast_msg.to_string());
+                if let Some(e) = sem_err {
+                    self.shell.toasts.error(format!(
+                        "{toast_msg}（語意圖譜同步警告：{e}）"
+                    ));
+                } else {
+                    self.shell.toasts.success(toast_msg.to_string());
+                }
             }
             Err(e) => {
                 self.shell.toasts.error(format!("寫入自訂詞庫失敗：{e}"));
@@ -1114,6 +1211,11 @@ impl RuhiStudioApp {
             self.user_dict_edit_weight = entry.weight.to_string();
             self.user_dict_edit_abbrevs = entry.custom_abbrevs.join(" ");
             self.user_dict_edit_note = entry.note.clone();
+            if let Some(sem) = self.user_sem_doc.get(&entry.word, &entry.bopomofo) {
+                self.user_dict_edit_sem = UserSemFormState::from_entry(sem);
+            } else {
+                self.user_dict_edit_sem.clear();
+            }
         }
     }
 
@@ -3800,6 +3902,163 @@ impl RuhiStudioApp {
     }
 
     /// 視覺化自訂詞庫與縮略碼管理中心頁面
+    fn render_sem_prior_picker(
+        ui: &mut egui::Ui,
+        form: &mut UserSemFormState,
+        word_for_wiki: &str,
+        scale: f32,
+        palette: &atg_lib::theme_engine::SemanticPalette,
+    ) -> Option<Result<String, String>> {
+        let mut wiki_feedback: Option<Result<String, String>> = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new("🧭 白話提示分類（選填，預設空白由 AI 自動收斂）：")
+                    .size(12.0 * scale)
+                    .color(palette.fg_muted.to_egui()),
+            );
+            for cat in [
+                EntityCategory::Unknown,
+                EntityCategory::Person,
+                EntityCategory::Place,
+                EntityCategory::Brand,
+                EntityCategory::Animal,
+                EntityCategory::Object,
+            ] {
+                ui.selectable_value(&mut form.category, cat, cat.label_zh());
+            }
+            ui.checkbox(&mut form.lock_manual, "🔒 鎖定分類不覆寫");
+        });
+
+        if form.category == EntityCategory::Person {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new("  性別：")
+                        .size(12.0 * scale)
+                        .color(palette.fg_muted.to_egui()),
+                );
+                for g in [
+                    EntityGender::Unknown,
+                    EntityGender::Male,
+                    EntityGender::Female,
+                    EntityGender::Other,
+                ] {
+                    ui.selectable_value(&mut form.gender, g, g.label_zh());
+                }
+                ui.label(
+                    egui::RichText::new("｜關係：")
+                        .size(12.0 * scale)
+                        .color(palette.fg_muted.to_egui()),
+                );
+                for rel in [
+                    SocialRelation::Skip,
+                    SocialRelation::FamilyElder,
+                    SocialRelation::Spouse,
+                    SocialRelation::JuniorChild,
+                    SocialRelation::FriendPeer,
+                    SocialRelation::Colleague,
+                    SocialRelation::SuperiorClient,
+                    SocialRelation::PublicFigure,
+                ] {
+                    ui.selectable_value(&mut form.relation, rel, rel.label_zh());
+                }
+            });
+
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new("  出生西元年（選填）：")
+                        .size(12.0 * scale)
+                        .color(palette.fg_muted.to_egui()),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.birth_year_str)
+                        .desired_width(68.0 * scale)
+                        .hint_text("如 1982"),
+                );
+
+                if form.relation == SocialRelation::PublicFigure {
+                    ui.label(
+                        egui::RichText::new("現任職稱／領域（選填）：")
+                            .size(12.0 * scale)
+                            .color(palette.fg_muted.to_egui()),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut form.title_hint)
+                            .desired_width(140.0 * scale)
+                            .hint_text("如 立法委員、導演"),
+                    );
+                    if ui
+                        .button("🌐 從維基百科帶入簡介")
+                        .on_hover_text(
+                            "僅在主動按下時單次查詢公開維基百科摘要，絕不於背景自動傳送",
+                        )
+                        .clicked()
+                    {
+                        match fetch_zh_wiki_person_hint(word_for_wiki) {
+                            Ok(hint) => {
+                                if hint.gender != EntityGender::Unknown {
+                                    form.gender = hint.gender;
+                                }
+                                if hint.birth_year > 0 {
+                                    form.birth_year_str = hint.birth_year.to_string();
+                                }
+                                if !hint.title_hint.is_empty() {
+                                    form.title_hint = hint.title_hint.clone();
+                                }
+                                wiki_feedback = Some(Ok(format!(
+                                    "已帶入「{}」維基公開簡介：{}",
+                                    word_for_wiki.trim(),
+                                    hint.summary
+                                )));
+                            }
+                            Err(e) => {
+                                wiki_feedback = Some(Err(e));
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        wiki_feedback
+    }
+
+    fn format_sem_badge(sem: &UserSemEntry) -> String {
+        if sem.is_official_managed() {
+            return "🏛️ 官方接管".to_string();
+        }
+        let mut parts: Vec<String> = Vec::new();
+        if sem.category() != EntityCategory::Unknown {
+            let mut label = sem.category().label_zh().to_string();
+            if sem.category() == EntityCategory::Person {
+                if sem.gender() != EntityGender::Unknown {
+                    label.push_str(&format!("·{}", sem.gender().label_zh()));
+                }
+                if sem.relation() != SocialRelation::Skip {
+                    label.push_str(&format!("·{}", sem.relation().label_zh()));
+                }
+                if !sem.title_hint.is_empty() {
+                    label.push_str(&format!("({})", sem.title_hint));
+                }
+                if sem.birth_year > 0 {
+                    label.push_str(&format!(" {}", sem.birth_year));
+                }
+            }
+            parts.push(label);
+        }
+        let state_badge = match sem.state {
+            ProfileState::Confirmed => "✅ 已收斂".to_string(),
+            ProfileState::DualPos => "🔀 兼類".to_string(),
+            ProfileState::UserLocked => "🔒 鎖定".to_string(),
+            ProfileState::Tentative if sem.obs_count > 0 => {
+                format!("🤖 學習中({})", sem.obs_count)
+            }
+            ProfileState::Tentative => String::new(),
+        };
+        if !state_badge.is_empty() {
+            parts.push(state_badge);
+        }
+        parts.join(" ")
+    }
+
     fn render_user_dict_page(&mut self, ui: &mut egui::Ui) {
         let palette = self.shell.palette;
         let scale = self.shell.ui_scale;
@@ -3947,6 +4206,25 @@ impl RuhiStudioApp {
                                     .desired_width(150.0 * scale),
                             );
                         });
+                        ui.add_space(4.0);
+                        let edit_word_for_wiki = self.user_dict_edit_word.clone();
+                        let edit_wiki_res = Self::render_sem_prior_picker(
+                            ui,
+                            &mut self.user_dict_edit_sem,
+                            &edit_word_for_wiki,
+                            scale,
+                            &palette,
+                        );
+                        if let Some(res) = edit_wiki_res {
+                            match res {
+                                Ok(msg) => {
+                                    self.shell.toasts.success(msg);
+                                }
+                                Err(err) => {
+                                    self.shell.toasts.error(err);
+                                }
+                            }
+                        }
                         ui.add_space(6.0);
 
                         let mut save_clicked = false;
@@ -4002,13 +4280,23 @@ impl RuhiStudioApp {
                                         self.user_dict_edit_note.trim().to_string()
                                     };
                                     if let Some(slot) = self.user_dict_doc.entries.get_mut(edit_idx) {
+                                        let old_word = slot.word.clone();
+                                        let old_bpm = slot.bopomofo.clone();
                                         slot.word = new_word.clone();
-                                        slot.bopomofo = norm_bpm;
+                                        slot.bopomofo = norm_bpm.clone();
                                         slot.weight = weight;
                                         slot.headcode = auto_hc;
                                         slot.custom_abbrevs = abbrevs;
                                         slot.note = note;
+                                        if old_word != new_word || old_bpm != norm_bpm {
+                                            self.user_sem_doc.remove(&old_word, &old_bpm);
+                                        }
                                     }
+                                    self.user_dict_edit_sem.apply_to_profile(
+                                        &mut self.user_sem_doc,
+                                        &new_word,
+                                        &norm_bpm,
+                                    );
                                     self.user_dict_focus_word = new_word.clone();
                                     self.user_dict_editing_idx = None;
                                     self.save_user_dict_with_toast(&format!(
@@ -4018,6 +4306,7 @@ impl RuhiStudioApp {
                             }
                         } else if delete_clicked {
                             let removed = self.user_dict_doc.entries.remove(edit_idx);
+                            self.user_sem_doc.remove(&removed.word, &removed.bopomofo);
                             self.user_dict_editing_idx = None;
                             if self.user_dict_focus_word == removed.word {
                                 self.user_dict_focus_word.clear();
@@ -4093,21 +4382,46 @@ impl RuhiStudioApp {
                         };
                         self.user_dict_doc.entries.push(UserDictEntry {
                             word: word.clone(),
-                            bopomofo: norm_bpm,
+                            bopomofo: norm_bpm.clone(),
                             weight,
                             category: "user".to_string(),
                             note,
                             headcode: auto_hc,
                             custom_abbrevs: abbrevs,
                         });
+                        self.user_dict_new_sem.apply_to_profile(
+                            &mut self.user_sem_doc,
+                            &word,
+                            &norm_bpm,
+                        );
                         self.user_dict_new_word.clear();
                         self.user_dict_new_bpm.clear();
                         self.user_dict_new_abbrevs.clear();
                         self.user_dict_new_note.clear();
+                        self.user_dict_new_sem.clear();
                         self.save_user_dict_with_toast(&format!("已新增自訂詞「{word}」。"));
                     }
                 }
             });
+            ui.add_space(4.0);
+            let new_word_for_wiki = self.user_dict_new_word.clone();
+            let new_wiki_res = Self::render_sem_prior_picker(
+                ui,
+                &mut self.user_dict_new_sem,
+                &new_word_for_wiki,
+                scale,
+                &palette,
+            );
+            if let Some(res) = new_wiki_res {
+                match res {
+                    Ok(msg) => {
+                        self.shell.toasts.success(msg);
+                    }
+                    Err(err) => {
+                        self.shell.toasts.error(err);
+                    }
+                }
+            }
         });
 
         ui.add_space(8.0);
@@ -4223,6 +4537,20 @@ impl RuhiStudioApp {
                                 .size(11.5 * scale)
                                 .color(palette.fg_muted.to_egui()),
                             );
+                            if let Some(sem) = self.user_sem_doc.get(&entry.word, &entry.bopomofo) {
+                                let badge = Self::format_sem_badge(sem);
+                                if !badge.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new(badge)
+                                            .size(11.5 * scale)
+                                            .color(if sem.is_official_managed() {
+                                                palette.fg_muted.to_egui()
+                                            } else {
+                                                palette.accent.to_egui()
+                                            }),
+                                    );
+                                }
+                            }
                             if ui.button("✏️ 編輯").clicked() {
                                 action_edit = Some(idx);
                             }
@@ -4240,6 +4568,7 @@ impl RuhiStudioApp {
         } else if let Some(idx) = action_delete {
             if idx < self.user_dict_doc.entries.len() {
                 let removed = self.user_dict_doc.entries.remove(idx);
+                self.user_sem_doc.remove(&removed.word, &removed.bopomofo);
                 if self.user_dict_editing_idx == Some(idx) {
                     self.user_dict_editing_idx = None;
                 }

@@ -408,7 +408,10 @@ impl Default for RuhiEngine {
 impl Drop for RuhiEngine {
     fn drop(&mut self) {
         let eng_id = self as *const Self as usize;
+        let cache_key = self.transitions.cache_lm_key();
         crate::router::neural_reranker::clear_committed_context(eng_id);
+        crate::router::user_sem_profile::flush_if_dirty_for_key(cache_key);
+        crate::router::user_sem_profile::clear_recent_entities_for_key(cache_key);
         if let Ok(mut map) = backspace_mode_store().write() {
             map.remove(&eng_id);
         }
@@ -519,6 +522,13 @@ impl RuhiEngine {
                 }
             } else {
                 engine.lexicon.watch_dynamic_file(&user_path, "user");
+            }
+            let sem_profile_path = p.join("user_sem_profile.rsem");
+            if sem_profile_path.is_file() {
+                crate::router::user_sem_profile::bind_path_for_key(
+                    engine.transitions.cache_lm_key(),
+                    &sem_profile_path,
+                );
             }
         }
 
@@ -3822,6 +3832,30 @@ impl RuhiEngine {
             crate::router::cache_lm::flush_if_dirty_for_key(cache_key);
         }
         crate::router::gold_lm::record_committed_for_key(cache_key, text);
+        if !self.lexicon.user_word_indices.is_empty()
+            || crate::router::user_sem_profile::is_active_for_key(cache_key)
+        {
+            let allow_async_probe = !self.transitions.is_rule_disabled("neural_reranker")
+                && !self
+                    .transitions
+                    .is_rule_disabled(crate::router::user_sem_profile::USER_SEM_RULE_NAME);
+            let ctx_snap = crate::router::neural_reranker::effective_context_prefix(None);
+            let matched_user_words: Vec<(&str, &str)> = self
+                .lexicon
+                .user_word_indices
+                .iter()
+                .filter_map(|&idx| self.lexicon.entries.get(idx))
+                .filter(|e| !e.word.is_empty() && text.contains(e.word.as_str()))
+                .map(|e| (e.word.as_str(), e.bopomofo.as_str()))
+                .collect();
+            crate::router::user_sem_profile::record_committed_for_key(
+                cache_key,
+                text,
+                &matched_user_words,
+                &ctx_snap,
+                allow_async_probe,
+            );
+        }
         let ended_with_newline = text.ends_with('\n') || text.ends_with('\r');
         let prev_roster_tag: Option<&'static str> =
             if self.last_committed_word.starts_with("__ROSTER_F__\t") {
@@ -12094,6 +12128,21 @@ impl RuhiEngine {
     /// 清除目前引擎實例之異體雙寫偏好記憶
     pub fn clear_user_variant_prefs(&mut self) {
         crate::router::variant_prefs::clear_for_key(self.transitions.cache_lm_key());
+    }
+
+    /// 綁定個人隱性語意分析圖譜（`user_sem_profile.rsem`）之儲存路徑
+    pub fn bind_user_sem_profile_path(&mut self, path: &std::path::Path) {
+        crate::router::user_sem_profile::bind_path_for_key(self.transitions.cache_lm_key(), path);
+    }
+
+    /// 立即將已更動之個人語意分析圖譜以原子寫入落盤
+    pub fn flush_user_sem_profile(&mut self) {
+        crate::router::user_sem_profile::flush_if_dirty_for_key(self.transitions.cache_lm_key());
+    }
+
+    /// 清除目前引擎實例之個人語意分析圖譜記憶
+    pub fn clear_user_sem_profile(&mut self) {
+        crate::router::user_sem_profile::clear_for_key(self.transitions.cache_lm_key());
     }
 
     /// 綁定歐文候選偏好學習記憶（`user_western_prefs.json`）之儲存路徑
@@ -30381,5 +30430,316 @@ mod tests {
                 assert_eq!(out, expected, "mode={mode}: {expected}");
             }
         }
+    }
+
+    #[test]
+    fn test_stage5_user_sem_profile_and_recent_entity_e2e_261217() {
+        use crate::lexicon::LexiconEntry;
+        use crate::router::glmb::ProbeSlotPosResult;
+        use crate::router::user_sem_profile::{
+            compute_frame_hash, get_entry_for_key, observe_probe_for_key,
+            score_user_sem_sentence_with_year, upsert_entry_for_key, EntityCategory, EntityGender,
+            ProfileState, SocialRelation, UserSemEntry,
+        };
+        use crate::router::LatticeNode;
+
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("ruhi_lexicon/data");
+        if !data_dir.join("lexicon_core.tsv").exists() {
+            return;
+        }
+        let mut engine = RuhiEngine::new_with_data_dir(data_dir.to_str().unwrap());
+        let tmp_rsem = std::env::temp_dir().join(format!(
+            "ruhi_stage5_e2e_{}.rsem",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp_rsem);
+        engine.bind_user_sem_profile_path(&tmp_rsem);
+
+        for (word, bpm, weight) in [
+            ("奇光器", "ㄑㄧˊ ㄍㄨㄤ ㄑㄧˋ", 820u32),
+            ("林美玲", "ㄌㄧㄣˊ ㄇㄟˇ ㄌㄧㄥˊ", 820u32),
+            ("沈伯洋", "ㄕㄣˇ ㄅㄛˊ ㄧㄤˊ", 820u32),
+            ("陳明憲", "ㄔㄣˊ ㄇㄧㄥˊ ㄒㄧㄢˋ", 750u32),
+            ("陳明羨", "ㄔㄣˊ ㄇㄧㄥˊ ㄒㄧㄢˋ", 750u32),
+        ] {
+            let mut e = LexiconEntry::new(word, bpm, weight, "user", "");
+            e.is_user_word = true;
+            engine.lexicon.add_entry(e);
+            if let Some(&idx) = engine.lexicon.word_index.get(word).and_then(|v| v.last()) {
+                engine.lexicon.register_user_entry_indices(idx);
+            }
+        }
+
+        let cache_key = engine.transitions.cache_lm_key();
+
+        // 虛構工具「奇光器」於 3 個不同句法框累積槽位探針後自動收斂為 Confirmed（真實 70M BiSem 探針收斂另由 glmb.rs 單元測試驗證）
+        let probe_frames = [
+            ("", "他先點開", "再開始工作"),
+            ("", "這個", "真的很好用"),
+            ("", "每天都要把", "打開"),
+        ];
+        let tool_probe = ProbeSlotPosResult {
+            pos_probs: [0.95, 0.01, 0.01, 0.01, 0.01, 0.01],
+            role_probs: [0.90, 0.85, 0.80, 0.01, 0.0, 0.0, 0.01, 0.0, 0.0, 0.0],
+            top_pos: 0,
+        };
+        for (_px, lx, rx) in probe_frames {
+            observe_probe_for_key(
+                cache_key,
+                "奇光器",
+                "ㄑㄧˊ ㄍㄨㄤ ㄑㄧˋ",
+                &tool_probe,
+                compute_frame_hash(lx, rx),
+            );
+        }
+        let tool_entry = get_entry_for_key(cache_key, "奇光器", "ㄑㄧˊ ㄍㄨㄤ ㄑㄧˋ")
+            .expect("tool entry should exist after 3 probe sentences");
+        assert_eq!(tool_entry.state, ProfileState::Confirmed);
+
+        let mut boss = UserSemEntry::new("林美玲", "ㄌㄧㄣˊ ㄇㄟˇ ㄌㄧㄥˊ");
+        boss.apply_plain_prior(
+            EntityCategory::Person,
+            EntityGender::Female,
+            SocialRelation::SuperiorClient,
+            1975,
+            "",
+        );
+        upsert_entry_for_key(cache_key, boss);
+
+        let mut pub_fig = UserSemEntry::new("沈伯洋", "ㄕㄣˇ ㄅㄛˊ ㄧㄤˊ");
+        pub_fig.apply_plain_prior(
+            EntityCategory::Person,
+            EntityGender::Male,
+            SocialRelation::PublicFigure,
+            1982,
+            "立法委員",
+        );
+        upsert_entry_for_key(cache_key, pub_fig);
+
+        let mut hom_pub = UserSemEntry::new("陳明憲", "ㄔㄣˊ ㄇㄧㄥˊ ㄒㄧㄢˋ");
+        hom_pub.apply_plain_prior(
+            EntityCategory::Person,
+            EntityGender::Male,
+            SocialRelation::PublicFigure,
+            1984,
+            "立法委員",
+        );
+        upsert_entry_for_key(cache_key, hom_pub);
+
+        let mut hom_elder = UserSemEntry::new("陳明羨", "ㄔㄣˊ ㄇㄧㄥˊ ㄒㄧㄢˋ");
+        hom_elder.apply_plain_prior(
+            EntityCategory::Person,
+            EntityGender::Female,
+            SocialRelation::FamilyElder,
+            1954,
+            "",
+        );
+        upsert_entry_for_key(cache_key, hom_elder);
+        engine.flush_user_sem_profile();
+        assert!(tmp_rsem.is_file());
+
+        let bopomofo_to_std_keys = |bpms: &[&str]| -> String {
+            let mut s = String::new();
+            for b in bpms {
+                let syl = crate::fsm::HsuSyllable::from_bopomofo_display(b).expect(b);
+                if !syl.initial.is_empty() {
+                    let ik = match syl.initial.as_str() {
+                        "ㄅ" => '1', "ㄆ" => 'q', "ㄇ" => 'a', "ㄈ" => 'z',
+                        "ㄉ" => '2', "ㄊ" => 'w', "ㄋ" => 's', "ㄌ" => 'x',
+                        "ㄍ" => 'e', "ㄎ" => 'd', "ㄏ" => 'c',
+                        "ㄐ" => 'r', "ㄑ" => 'f', "ㄒ" => 'v',
+                        "ㄓ" => '5', "ㄔ" => 't', "ㄕ" => 'g', "ㄖ" => 'b',
+                        "ㄗ" => 'y', "ㄘ" => 'h', "ㄙ" => 'n',
+                        _ => panic!("unknown std initial {}", syl.initial),
+                    };
+                    s.push(ik);
+                }
+                if !syl.medial.is_empty() {
+                    let mk = match syl.medial.as_str() {
+                        "ㄧ" => 'u', "ㄨ" => 'j', "ㄩ" => 'm',
+                        _ => panic!("unknown std medial {}", syl.medial),
+                    };
+                    s.push(mk);
+                }
+                if !syl.final_part.is_empty() {
+                    let fk = match syl.final_part.as_str() {
+                        "ㄚ" => '8', "ㄛ" => 'i', "ㄜ" => 'k', "ㄝ" => ',',
+                        "ㄞ" => '9', "ㄟ" => 'o', "ㄠ" => 'l', "ㄡ" => '.',
+                        "ㄢ" => '0', "ㄣ" => 'p', "ㄤ" => ';', "ㄥ" => '/',
+                        "ㄦ" => '-',
+                        _ => panic!("unknown std final {}", syl.final_part),
+                    };
+                    s.push(fk);
+                }
+                let tk = match syl.tone {
+                    '1' => ' ', '2' => '6', '3' => '3', '4' => '4', '5' => '7',
+                    _ => ' ',
+                };
+                s.push(tk);
+            }
+            s
+        };
+
+        let bopomofo_to_hsu_keys = |bpms: &[&str]| -> String {
+            let mut s = String::new();
+            for b in bpms {
+                let syl = crate::fsm::HsuSyllable::from_bopomofo_display(b).expect(b);
+                if !syl.initial.is_empty() {
+                    let ik = match syl.initial.as_str() {
+                        "ㄅ" => 'b', "ㄆ" => 'p', "ㄇ" => 'm', "ㄈ" => 'f',
+                        "ㄉ" => 'd', "ㄊ" => 't', "ㄋ" => 'n', "ㄌ" => 'l',
+                        "ㄍ" => 'g', "ㄎ" => 'k', "ㄏ" => 'h',
+                        "ㄓ" | "ㄐ" => 'j', "ㄔ" | "ㄑ" => 'v', "ㄕ" | "ㄒ" => 'c',
+                        "ㄖ" => 'r', "ㄗ" => 'z', "ㄘ" => 'a', "ㄙ" => 's',
+                        _ => panic!("unknown hsu initial {}", syl.initial),
+                    };
+                    s.push(ik);
+                }
+                if !syl.medial.is_empty() {
+                    let mk = match syl.medial.as_str() {
+                        "ㄧ" => 'e', "ㄨ" => 'x', "ㄩ" => 'u',
+                        _ => panic!("unknown hsu medial {}", syl.medial),
+                    };
+                    s.push(mk);
+                }
+                if !syl.final_part.is_empty() {
+                    let fk = match syl.final_part.as_str() {
+                        "ㄚ" => 'y', "ㄛ" => 'h', "ㄜ" => 'g', "ㄝ" => 'e',
+                        "ㄞ" => 'i', "ㄟ" => 'a', "ㄠ" => 'w', "ㄡ" => 'o',
+                        "ㄢ" => 'm', "ㄣ" => 'n', "ㄤ" => 'k', "ㄥ" | "ㄦ" => 'l',
+                        _ => panic!("unknown hsu final {}", syl.final_part),
+                    };
+                    s.push(fk);
+                }
+                let tk = match syl.tone {
+                    '1' => ' ', '2' => 'd', '3' => 'f', '4' => 'j', '5' => 's',
+                    _ => ' ',
+                };
+                s.push(tk);
+            }
+            s
+        };
+
+        let type_bpm = |eng: &mut RuhiEngine, use_hsu: bool, bpms: &[&str]| -> String {
+            eng.reset_buffer();
+            eng.last_committed_word.clear();
+            let keys = if use_hsu {
+                bopomofo_to_hsu_keys(bpms)
+            } else {
+                bopomofo_to_std_keys(bpms)
+            };
+            let mut out = String::new();
+            for ch in keys.chars() {
+                let r = eng.process_key(ch);
+                out.push_str(&r.committed_chunk);
+            }
+            let r_enter = eng.process_key('\n');
+            out.push_str(&r_enter.committed_chunk);
+            out
+        };
+
+        for &(mode, use_hsu) in &[("hsu", true), ("standard", false)] {
+            engine.set_keyboard_mode(mode);
+
+            // 1. 虛構工具「奇光器」第 4 句把字句 ＋ 跨句代詞「它」
+            engine.record_committed("\n\n");
+            assert_eq!(
+                type_bpm(
+                    &mut engine,
+                    use_hsu,
+                    &["ㄅㄚˇ", "ㄑㄧˊ", "ㄍㄨㄤ", "ㄑㄧˋ", "ㄉㄚˇ", "ㄎㄞ"]
+                ),
+                "把奇光器打開",
+                "mode={mode}: 把奇光器打開"
+            );
+            assert_eq!(
+                type_bpm(&mut engine, use_hsu, &["ㄊㄚ", "ㄏㄣˇ", "ㄎㄨㄞˋ"]),
+                "它很快",
+                "mode={mode}: 奇光器後接它很快"
+            );
+
+            // 2. [人名/女/上司] 林美玲 → 後續偏向「她」且敬語「您」（不誤切「你」）
+            engine.record_committed("\n\n");
+            assert_eq!(
+                type_bpm(&mut engine, use_hsu, &["ㄌㄧㄣˊ", "ㄇㄟˇ", "ㄌㄧㄥˊ", "ㄌㄞˊ", "˙ㄌㄜ"]),
+                "林美玲來了",
+                "mode={mode}: 林美玲來了"
+            );
+            assert_eq!(
+                type_bpm(&mut engine, use_hsu, &["ㄊㄚ", "ㄏㄣˇ", "ㄏㄠˇ"]),
+                "她很好",
+                "mode={mode}: 林美玲後接她很好"
+            );
+            let q_nin = vec![
+                LatticeNode::new(0, 2, "請問", 800, "ㄑㄧㄥˇ ㄨㄣˋ"),
+                LatticeNode::new(2, 3, "您", 600, "ㄋㄧㄣˊ"),
+            ];
+            let q_ni = vec![
+                LatticeNode::new(0, 2, "請問", 800, "ㄑㄧㄥˇ ㄨㄣˋ"),
+                LatticeNode::new(2, 3, "你", 600, "ㄋㄧˇ"),
+            ];
+            assert!(
+                score_user_sem_sentence_with_year(cache_key, &q_nin, "", 2026)
+                    > score_user_sem_sentence_with_year(cache_key, &q_ni, "", 2026),
+                "mode={mode}: 林美玲(上司)應偏向敬語「您」"
+            );
+
+            // 3. [人名/男/名人] 沈伯洋(立法委員) → 第三人稱「他」+ 領域「法案」，不誤切敬語「您」
+            engine.record_committed("\n\n");
+            engine.record_committed("沈伯洋剛抵達會議室，");
+            assert_eq!(
+                type_bpm(&mut engine, use_hsu, &["ㄊㄚ", "ㄊㄧˊ", "ㄔㄨ", "ㄈㄚˇ", "ㄢˋ"]),
+                "他提出法案",
+                "mode={mode}: 沈伯洋後接他提出法案"
+            );
+            assert!(
+                (score_user_sem_sentence_with_year(cache_key, &q_nin, "", 2026)
+                    - score_user_sem_sentence_with_year(cache_key, &q_ni, "", 2026))
+                .abs()
+                    < 1e-6,
+                "mode={mode}: 名人沈伯洋不得誤切敬語「您」"
+            );
+
+            // 4. 同音不同字碰撞：「陳明憲(男/名人/1984/立委)」vs「陳明羨(女/長輩/1954)」
+            engine.record_committed("\n\n");
+            assert_eq!(
+                type_bpm(
+                    &mut engine,
+                    use_hsu,
+                    &["ㄔㄣˊ", "ㄇㄧㄥˊ", "ㄒㄧㄢˋ", "ㄊㄧˊ", "ㄔㄨ", "ㄈㄚˇ", "ㄢˋ"]
+                ),
+                "陳明憲提出法案",
+                "mode={mode}: 法案語境分流至陳明憲"
+            );
+
+            engine.record_committed("\n\n");
+            assert_eq!(
+                type_bpm(
+                    &mut engine,
+                    use_hsu,
+                    &["ㄔㄣˊ", "ㄇㄧㄥˊ", "ㄒㄧㄢˋ", "ㄒㄧㄚˋ", "ㄍㄜ˙", "ㄩㄝˋ", "ㄊㄨㄟˋ", "ㄒㄧㄡ"]
+                ),
+                "陳明羨下個月退休",
+                "mode={mode}: 退休語境分流至長輩陳明羨"
+            );
+
+            engine.record_committed("\n\n");
+            engine.record_committed("請問您昨天看到她了嗎，");
+            assert_eq!(
+                type_bpm(
+                    &mut engine,
+                    use_hsu,
+                    &["ㄔㄣˊ", "ㄇㄧㄥˊ", "ㄒㄧㄢˋ", "ㄌㄞˊ", "˙ㄌㄜ"]
+                ),
+                "陳明羨來了",
+                "mode={mode}: 逆向自洽由「您／她」鎖定陳明羨"
+            );
+        }
+
+        engine.clear_user_sem_profile();
+        let _ = std::fs::remove_file(&tmp_rsem);
     }
 }

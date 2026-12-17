@@ -68,6 +68,8 @@ scripts/ruhi.ico
 /user_cache_lm.tsv
 scripts/user_cache_lm.tsv
 dist/user_cache_lm.tsv
+user_sem_profile.rsem
+**/user_sem_profile.rsem
 /variant_prefs.json
 scripts/variant_prefs.json
 dist/variant_prefs.json

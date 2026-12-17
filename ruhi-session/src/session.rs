@@ -374,6 +374,7 @@ impl RuhiSession {
     fn bind_user_paths_to_dir(engine: &mut RuhiEngine, dir_path: &Path) {
         engine.bind_user_cache_lm_path(&dir_path.join("user_cache_lm.tsv"));
         engine.bind_user_variant_prefs_path(&dir_path.join("variant_prefs.json"));
+        engine.bind_user_sem_profile_path(&dir_path.join("user_sem_profile.rsem"));
         engine.bind_user_western_prefs_path(&dir_path.join("user_western_prefs.json"));
         let user_dict_path = dir_path.join("user_dict.tsv");
         if user_dict_path.is_file() {
@@ -5185,6 +5186,8 @@ pub(crate) mod tests {
             .bind_user_cache_lm_path(&user_dir.join("user_cache_lm.tsv"));
         sess.engine
             .bind_user_variant_prefs_path(&user_dir.join("variant_prefs.json"));
+        sess.engine
+            .bind_user_sem_profile_path(&user_dir.join("user_sem_profile.rsem"));
         sess.engine
             .bind_user_western_prefs_path(&user_dir.join("user_western_prefs.json"));
         sess.bound_runtime_engine_key = sess.current_engine_addr();

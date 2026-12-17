@@ -434,8 +434,45 @@ pub fn http_get_with_headers(
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (url, user_agent, headers, timeout_secs);
-        Err("Non-Windows HTTP client not configured".to_string())
+        use std::process::Command;
+        let mut cmd = Command::new("curl");
+        cmd.arg("-sS")
+            .arg("-L")
+            .arg("--max-time")
+            .arg(timeout_secs.max(1).to_string())
+            .arg("-w")
+            .arg("\n%{http_code}");
+        if !user_agent.trim().is_empty() {
+            cmd.arg("-A").arg(user_agent.trim());
+        }
+        for &(k, v) in headers {
+            cmd.arg("-H").arg(format!("{k}: {v}"));
+        }
+        cmd.arg(url);
+        let output = cmd
+            .output()
+            .map_err(|e| format!("無法執行系統 curl：{e}"))?;
+        if !output.status.success() {
+            let err_txt = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("HTTP GET 失敗：{}", err_txt.trim()));
+        }
+        let raw = &output.stdout;
+        let (body, status) = match raw.iter().rposition(|&b| b == b'\n') {
+            Some(pos) => {
+                let code_str = String::from_utf8_lossy(&raw[pos + 1..]);
+                let code = code_str.trim().parse::<u16>().unwrap_or(200);
+                (raw[..pos].to_vec(), code)
+            }
+            None => {
+                let code = String::from_utf8_lossy(raw).trim().parse::<u16>().unwrap_or(0);
+                (Vec::new(), code)
+            }
+        };
+        Ok(HttpResponse {
+            status,
+            etag: String::new(),
+            body,
+        })
     }
 }
 
@@ -473,8 +510,53 @@ pub fn http_post_json(
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (url, headers, body_bytes, timeout_secs);
-        Err("Non-Windows HTTP client not configured".to_string())
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut cmd = Command::new("curl");
+        cmd.arg("-sS")
+            .arg("-L")
+            .arg("-X")
+            .arg("POST")
+            .arg("--max-time")
+            .arg(timeout_secs.max(1).to_string())
+            .arg("--data-binary")
+            .arg("@-")
+            .arg("-w")
+            .arg("\n%{http_code}");
+        for &(k, v) in &headers {
+            cmd.arg("-H").arg(format!("{k}: {v}"));
+        }
+        cmd.arg(url)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("無法執行系統 curl：{e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(&body_bytes);
+        }
+        let output = child
+            .wait_with_output()
+            .map_err(|e| format!("等待 HTTP POST 回應失敗：{e}"))?;
+        if !output.status.success() {
+            let err_txt = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("HTTP POST 失敗：{}", err_txt.trim()));
+        }
+        let raw = &output.stdout;
+        let (body, status) = match raw.iter().rposition(|&b| b == b'\n') {
+            Some(pos) => {
+                let code_str = String::from_utf8_lossy(&raw[pos + 1..]);
+                let code = code_str.trim().parse::<u16>().unwrap_or(200);
+                (raw[..pos].to_vec(), code)
+            }
+            None => (Vec::new(), 0u16),
+        };
+        Ok(HttpResponse {
+            status,
+            etag: String::new(),
+            body,
+        })
     }
 }
 

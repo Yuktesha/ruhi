@@ -2688,6 +2688,7 @@ impl RuhiTextService {
             let mut eng = engine_arc.lock().unwrap_or_else(|e| e.into_inner());
             eng.bind_user_cache_lm_path(&paths.sandbox_dir.join("user_cache_lm.tsv"));
             eng.bind_user_variant_prefs_path(&paths.sandbox_dir.join("variant_prefs.json"));
+            eng.bind_user_sem_profile_path(&paths.sandbox_dir.join("user_sem_profile.rsem"));
             eng.bind_user_western_prefs_path(&paths.sandbox_dir.join("user_western_prefs.json"));
             if let Some(gold_dir) = resolve_gold_lm_dir(&paths) {
                 match eng.mount_runtime_gold_lm_dir(&gold_dir) {
@@ -2805,6 +2806,7 @@ impl RuhiTextService {
             *eng = engine;
             eng.bind_user_cache_lm_path(&paths.sandbox_dir.join("user_cache_lm.tsv"));
             eng.bind_user_variant_prefs_path(&paths.sandbox_dir.join("variant_prefs.json"));
+            eng.bind_user_sem_profile_path(&paths.sandbox_dir.join("user_sem_profile.rsem"));
             eng.bind_user_western_prefs_path(&paths.sandbox_dir.join("user_western_prefs.json"));
             if let Some(gold_dir) = resolve_gold_lm_dir(&paths) {
                 match eng.mount_runtime_gold_lm_dir(&gold_dir) {

@@ -1047,6 +1047,12 @@ mod tests {
             let model = GlmbModel::open(p).unwrap();
             let r_noun = model.probe_slot_pos("", "把", "打開");
             assert_eq!(r_noun.top_pos, 0, "把 [SPAN] 打開 should classify as NOUN_INANIMATE (0), got {:?}", r_noun);
+            let r_noun2 = model.probe_slot_pos("", "這個", "很好用");
+            assert_eq!(r_noun2.top_pos, 0, "這個 [SPAN] 很好用 should classify as NOUN_INANIMATE (0), got {:?}", r_noun2);
+            let mut sem_e = crate::router::user_sem_profile::UserSemEntry::new("奇光器", "ㄑㄧˊ ㄍㄨㄤ ㄑㄧˋ");
+            sem_e.observe_probe_result(&r_noun, crate::router::user_sem_profile::compute_frame_hash("把", "打開"), 100);
+            sem_e.observe_probe_result(&r_noun2, crate::router::user_sem_profile::compute_frame_hash("這個", "很好用"), 200);
+            assert_eq!(sem_e.state, crate::router::user_sem_profile::ProfileState::Confirmed, "real BiSem-70M probes should confirm tool noun");
             let r_verb = model.probe_slot_pos("", "他正在", "這份文件");
             assert_eq!(r_verb.top_pos, 3, "他正在 [SPAN] 這份文件 should classify as VERB (3), got {:?}", r_verb);
             let s1 = model.score_critic("", "離RuhOS又更近了一步");

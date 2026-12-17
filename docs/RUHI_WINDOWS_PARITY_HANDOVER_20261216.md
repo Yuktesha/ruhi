@@ -171,3 +171,11 @@
         - `rlnm_zh_tw_r2l.bin`（來源：`deep_xl_r2l_q8.glmh`）
         - `bisem_zh_tw.glmb`（來源：`bisem70m_mbr_q8.glmb`）
      4. 透過 `hot_reload.ps1` 熱重載並以 `--bench --verify-gpu` 驗證 Windows DX12 / Vulkan 下 `RNQ1` 與 `RNP1/RNP2` 皆通過精確度自檢。
+9. **Stage 5 人機分離雙層自建詞庫與漸進式個人語意圖譜跨平台對齊（2026-12-17）**：
+   - **隱藏層二進位分析檔 `user_sem_profile.rsem`（[`user_sem_profile.rs`](../ruhi-core/src/router/user_sem_profile.rs)）**：
+     - 採用 FNV-1a 64-bit 校驗碼之 `RSEM0001` 緊湊二進位格式與 [`user_dict.tsv`](../user_dict.tsv) 雙層分離；僅存抽象詞性／語素分布、分類／性別／關係／西元出生年／職稱標籤與框線指紋雜湊，**絕不儲存原始句子**，並以 `ANY_ACTIVE` 無鎖快路徑保持未建檔時零鎖競爭。
+     - 透過純記憶體「近期實體暫存槽（`RecentEntityRegister`，換段清空）」串接 [`viterbi.rs`](../ruhi-core/src/router/viterbi.rs) 與 [`engine.rs`](../ruhi-core/src/engine.rs)，提供四重消歧（已收斂詞性構式凝聚、`他／她／它／牠` 共指、`你／妳／您` 敬稱語氣且名詞人「名人」不誤切敬語、公眾人物語域活化與 `entity_flags`＋`birth_year` 同音異寫雙向逆向自洽）。
+     - 已同步綁定於 [`ruhi-session/src/session.rs`](../ruhi-session/src/session.rs) 與 Windows TSF [`ruhi-tsf/src/service.rs`](../ruhi-tsf/src/service.rs)（`paths.sandbox_dir.join("user_sem_profile.rsem")`，**零 COM ABI 變動**）。
+   - **偏好設定中心白話介面與 Opt-In 維基百科輔助（[`ruhi-settings`](../ruhi-settings/src/main.rs)、[`wiki_lookup.rs`](../ruhi-settings/src/wiki_lookup.rs)、[`http_client.rs`](../ruhi-settings/src/http_client.rs)）**：
+     - 自訂詞庫新增／編輯卡片導入 `rud()` 階層式白話提示（基礎分類 → 性別／關係／出生年 → 公眾人物職稱與嚴格 Opt-In `[ 🌐 從維基百科帶入簡介 ]` 按鈕），預設完全離線；Linux 透過系統 `curl`、Windows 沿用原生 `WinHTTP` 執行單次主動查詢。
+   - **Windows 端同步編譯項目**：拉齊 Commit 後執行 `cargo test --release --manifest-path C:\ATGprjs\ruhi\ruhi-tsf\Cargo.toml`、`cargo test --manifest-path C:\ATGprjs\ruhi\ruhi-settings\Cargo.toml`、`cargo build --release --manifest-path C:\ATGprjs\ruhi\ruhi-settings\Cargo.toml` 與 `hot_reload.ps1` 即可完整具備 Stage 5 雙層自建詞庫與 `user_sem_profile.rsem` 個人化能力。
