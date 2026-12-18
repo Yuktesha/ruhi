@@ -806,6 +806,7 @@ impl TransitionEngine {
                     let pat = &self.user_trigram_patterns[pat_idx];
                     let mut pat_raw = 0.0;
                     let is_pot_3d = pat.name == "potential_complement_3d_array";
+                    let is_sep_vo_3d = pat.name == "separable_vo_momentum_3d_array";
                     let is_pot_disyllabic = |w: &str| {
                         matches!(
                             w,
@@ -821,9 +822,10 @@ impl TransitionEngine {
                                 | "動態" | "動機" | "動物" | "現象"
                         )
                     };
-                    let matches_slot2 = |w: &str, bpm: &str| {
+                    let matches_slot2 = |v: &str, w: &str, bpm: &str| {
                         (pat.slot2.contains(w) || (is_pot_3d && is_pot_disyllabic(w)))
                             && (!is_pot_3d || Self::is_valid_potential_comp_node(w, bpm))
+                            && (!is_sep_vo_3d || self.has_exact_vo_pair(v, w))
                     };
                     let right_blocks_pot_slot1 = |pos: usize| {
                         is_pot_3d
@@ -850,7 +852,7 @@ impl TransitionEngine {
                         let next_matches = !next_subsumed
                             && dag
                                 .get(&end_idx)
-                                .map(|ns| ns.iter().any(|m| matches_slot2(&m.word, &m.bopomofo)))
+                                .map(|ns| ns.iter().any(|m| matches_slot2(prev_word, &m.word, &m.bopomofo)))
                                 .unwrap_or(false);
                         if next_matches {
                             pat_raw += pat.bonus;
@@ -868,7 +870,7 @@ impl TransitionEngine {
                             && Self::is_bao_subsumed_at(dag, end_idx - 1))
                             || is_pot_subsumed;
                         if !curr_subsumed {
-                            if matches_slot2(curr_word, ctx.curr_bopomofo) {
+                            if matches_slot2(prev2_word, curr_word, ctx.curr_bopomofo) {
                                 pat_raw += pat.bonus;
                             } else if pat.name == "v_dao_bao_satiation_3d_array"
                                 && matches!(curr_word, "保" | "寶" | "堡" | "葆")
@@ -885,7 +887,7 @@ impl TransitionEngine {
                             let next_matches = !next_subsumed
                                 && dag
                                     .get(&end_idx)
-                                    .map(|ns| ns.iter().any(|m| matches_slot2(&m.word, &m.bopomofo)))
+                                    .map(|ns| ns.iter().any(|m| matches_slot2(c0, &m.word, &m.bopomofo)))
                                     .unwrap_or(false);
                             if next_matches {
                                 pat_raw += pat.bonus;
@@ -893,7 +895,7 @@ impl TransitionEngine {
                         }
                     }
                     if let Some((p0, p1)) = prev_two {
-                        if matches_slot2(curr_word, ctx.curr_bopomofo) {
+                        if matches_slot2(p0, curr_word, ctx.curr_bopomofo) {
                             let curr_subsumed = (pat.name == "v_dao_bao_satiation_3d_array"
                                 && curr_word == "飽"
                                 && end_idx >= 1

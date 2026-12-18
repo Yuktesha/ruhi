@@ -31297,4 +31297,255 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn test_separable_vo_subbundle_factorization_no_cross_bundle_hijack() {
+        let mut engine = RuhiEngine::new();
+
+        let bopomofo_to_std_keys = |bpms: &[&str]| -> String {
+            let mut s = String::new();
+            for b in bpms {
+                let syl = crate::fsm::HsuSyllable::from_bopomofo_display(b).expect(b);
+                if !syl.initial.is_empty() {
+                    let ik = match syl.initial.as_str() {
+                        "ㄅ" => '1', "ㄆ" => 'q', "ㄇ" => 'a', "ㄈ" => 'z',
+                        "ㄉ" => '2', "ㄊ" => 'w', "ㄋ" => 's', "ㄌ" => 'x',
+                        "ㄍ" => 'e', "ㄎ" => 'd', "ㄏ" => 'c',
+                        "ㄐ" => 'r', "ㄑ" => 'f', "ㄒ" => 'v',
+                        "ㄓ" => '5', "ㄔ" => 't', "ㄕ" => 'g', "ㄖ" => 'b',
+                        "ㄗ" => 'y', "ㄘ" => 'h', "ㄙ" => 'n',
+                        _ => panic!("unknown std initial {}", syl.initial),
+                    };
+                    s.push(ik);
+                }
+                if !syl.medial.is_empty() {
+                    let mk = match syl.medial.as_str() {
+                        "ㄧ" => 'u', "ㄨ" => 'j', "ㄩ" => 'm',
+                        _ => panic!("unknown std medial {}", syl.medial),
+                    };
+                    s.push(mk);
+                }
+                if !syl.final_part.is_empty() {
+                    let fk = match syl.final_part.as_str() {
+                        "ㄚ" => '8', "ㄛ" => 'i', "ㄜ" => 'k', "ㄝ" => ',',
+                        "ㄞ" => '9', "ㄟ" => 'o', "ㄠ" => 'l', "ㄡ" => '.',
+                        "ㄢ" => '0', "ㄣ" => 'p', "ㄤ" => ';', "ㄥ" => '/',
+                        "ㄦ" => '-',
+                        _ => panic!("unknown std final {}", syl.final_part),
+                    };
+                    s.push(fk);
+                }
+                let tk = match syl.tone {
+                    '1' => ' ', '2' => '6', '3' => '3', '4' => '4', '5' => '7',
+                    _ => ' ',
+                };
+                s.push(tk);
+            }
+            s
+        };
+
+        let bopomofo_to_hsu_keys = |bpms: &[&str]| -> String {
+            let mut s = String::new();
+            for b in bpms {
+                let syl = crate::fsm::HsuSyllable::from_bopomofo_display(b).expect(b);
+                if !syl.initial.is_empty() {
+                    let ik = match syl.initial.as_str() {
+                        "ㄅ" => 'b', "ㄆ" => 'p', "ㄇ" => 'm', "ㄈ" => 'f',
+                        "ㄉ" => 'd', "ㄊ" => 't', "ㄋ" => 'n', "ㄌ" => 'l',
+                        "ㄍ" => 'g', "ㄎ" => 'k', "ㄏ" => 'h',
+                        "ㄓ" | "ㄐ" => 'j', "ㄔ" | "ㄑ" => 'v', "ㄕ" | "ㄒ" => 'c',
+                        "ㄖ" => 'r', "ㄗ" => 'z', "ㄘ" => 'a', "ㄙ" => 's',
+                        _ => panic!("unknown hsu initial {}", syl.initial),
+                    };
+                    s.push(ik);
+                }
+                if !syl.medial.is_empty() {
+                    let mk = match syl.medial.as_str() {
+                        "ㄧ" => 'e', "ㄨ" => 'x', "ㄩ" => 'u',
+                        _ => panic!("unknown hsu medial {}", syl.medial),
+                    };
+                    s.push(mk);
+                }
+                if !syl.final_part.is_empty() {
+                    let fk = match syl.final_part.as_str() {
+                        "ㄚ" => 'y', "ㄛ" => 'h', "ㄜ" => 'g', "ㄝ" => 'e',
+                        "ㄞ" => 'i', "ㄟ" => 'a', "ㄠ" => 'w', "ㄡ" => 'o',
+                        "ㄢ" => 'm', "ㄣ" => 'n', "ㄤ" => 'k', "ㄥ" | "ㄦ" => 'l',
+                        _ => panic!("unknown hsu final {}", syl.final_part),
+                    };
+                    s.push(fk);
+                }
+                let tk = match syl.tone {
+                    '1' => ' ', '2' => 'd', '3' => 'f', '4' => 'j', '5' => 's',
+                    _ => ' ',
+                };
+                s.push(tk);
+            }
+            s
+        };
+
+        let type_bpm = |eng: &mut RuhiEngine, use_hsu: bool, bpms: &[&str]| -> String {
+            eng.reset_buffer();
+            eng.last_committed_word.clear();
+            let keys = if use_hsu {
+                bopomofo_to_hsu_keys(bpms)
+            } else {
+                bopomofo_to_std_keys(bpms)
+            };
+            let mut out = String::new();
+            for ch in keys.chars() {
+                let r = eng.process_key(ch);
+                out.push_str(&r.committed_chunk);
+            }
+            let r_enter = eng.process_key('\n');
+            out.push_str(&r_enter.committed_chunk);
+            out
+        };
+
+        for &(mode, use_hsu) in &[("hsu", true), ("standard", false)] {
+            engine.set_keyboard_mode(mode);
+
+            // 1. 使用者回報實戰句（含 1 聲本調 `ㄧ` 與 2 聲變調 `ㄧˊ` + 跨句女性指代）：
+            //    我太太吳玟蓉，她等一下要去上課了，我陪她一起出門。
+            //    我女兒曹非羽，她住在桃園，她的男朋友洪立凱，他在中油上班。
+            for &yi_bpm in &["ㄧ", "ㄧˊ"] {
+                engine.record_committed("\n\n");
+                engine.record_committed("我太太吳玟蓉，");
+                let c1 = type_bpm(
+                    &mut engine,
+                    use_hsu,
+                    &["ㄊㄚ", "ㄉㄥˇ", yi_bpm, "ㄒㄧㄚˋ", "ㄧㄠˋ", "ㄑㄩˋ", "ㄕㄤˋ", "ㄎㄜˋ", "˙ㄌㄜ"],
+                );
+                assert_eq!(
+                    c1, "她等一下要去上課了",
+                    "mode={mode}, yi={yi_bpm}: 嚴禁被 separable_vo_momentum_3d_array 誤觸劫掠為「藥/下藥」"
+                );
+                engine.record_committed("，");
+                let c2 = type_bpm(
+                    &mut engine,
+                    use_hsu,
+                    &["ㄨㄛˇ", "ㄆㄟˊ", "ㄊㄚ", "ㄧˋ", "ㄑㄧˇ", "ㄔㄨ", "ㄇㄣˊ"],
+                );
+                assert_eq!(c2, "我陪她一起出門", "mode={mode}, yi={yi_bpm}: 陪她一起出門");
+
+                engine.record_committed("\n\n");
+                engine.record_committed("我女兒曹非羽，");
+                let d1 = type_bpm(&mut engine, use_hsu, &["ㄊㄚ", "ㄓㄨˋ", "ㄗㄞˋ", "ㄊㄠˊ", "ㄩㄢˊ"]);
+                assert_eq!(d1, "她住在桃園", "mode={mode}, yi={yi_bpm}: 她住在桃園");
+                engine.record_committed("，");
+                engine.record_committed("她的男朋友洪立凱，");
+                let d2 = type_bpm(
+                    &mut engine,
+                    use_hsu,
+                    &["ㄊㄚ", "ㄗㄞˋ", "ㄓㄨㄥ", "ㄧㄡˊ", "ㄕㄤˋ", "ㄅㄢ"],
+                );
+                assert_eq!(d2, "他在中油上班", "mode={mode}, yi={yi_bpm}: 他在中油上班");
+            }
+
+            // 2. 通則類化：V + 一下 + 要/是/對 + VP（1 聲本調與 2 聲變調皆不得被「藥/試/隊」劫掠）
+            engine.record_committed("\n\n");
+            for &yi_bpm in &["ㄧ", "ㄧˊ"] {
+                let k1 = type_bpm(
+                    &mut engine,
+                    use_hsu,
+                    &["ㄎㄢˋ", yi_bpm, "ㄒㄧㄚˋ", "ㄧㄠˋ", "ㄇㄞˇ", "ㄕㄣˊ", "˙ㄇㄜ"],
+                );
+                assert!(
+                    k1.contains("要") && !k1.contains("藥"),
+                    "mode={mode}, yi={yi_bpm}: `{k1}` must keep `要`, not `藥`"
+                );
+
+                let k2 = type_bpm(
+                    &mut engine,
+                    use_hsu,
+                    &["ㄨㄣˋ", yi_bpm, "ㄒㄧㄚˋ", "ㄧㄠˋ", "ㄅㄨˊ", "ㄧㄠˋ", "ㄑㄩˋ"],
+                );
+                assert!(
+                    k2.contains("要不要") && !k2.contains("藥"),
+                    "mode={mode}, yi={yi_bpm}: `{k2}` must keep `要不要`, not `藥`"
+                );
+
+                let k3 = type_bpm(
+                    &mut engine,
+                    use_hsu,
+                    &["ㄒㄧㄤˇ", yi_bpm, "ㄒㄧㄚˋ", "ㄧㄠˋ", "ㄗㄣˇ", "˙ㄇㄜ", "ㄗㄨㄛˋ"],
+                );
+                assert!(
+                    k3.contains("要") && !k3.contains("藥"),
+                    "mode={mode}, yi={yi_bpm}: `{k3}` must keep `要`, not `藥`"
+                );
+            }
+
+            let k4 = type_bpm(
+                &mut engine,
+                use_hsu,
+                &["ㄎㄢˋ", "ㄧˊ", "ㄒㄧㄚˋ", "ㄉㄨㄟˋ", "ㄅㄨˊ", "ㄉㄨㄟˋ"],
+            );
+            assert_eq!(k4, "看一下對不對", "mode={mode}: 看一下對不對 must not become 隊");
+
+            let k5 = type_bpm(
+                &mut engine,
+                use_hsu,
+                &["ㄨㄣˋ", "ㄧˊ", "ㄒㄧㄚˋ", "ㄕˋ", "ㄅㄨˊ", "ㄕˋ"],
+            );
+            assert_eq!(k5, "問一下是不是", "mode={mode}: 問一下是不是 must not become 試");
+
+            // 3. 正向保留：真正合法之離合動詞＋動量（洗澡/吃藥/考試/排隊/散步/上廁所）與醫療語境「下藥」
+            assert_eq!(
+                type_bpm(&mut engine, use_hsu, &["ㄒㄧˇ", "ㄧˊ", "ㄒㄧㄚˋ", "ㄗㄠˇ"]),
+                "洗一下澡",
+                "mode={mode}: 洗一下澡"
+            );
+            assert_eq!(
+                type_bpm(&mut engine, use_hsu, &["ㄒㄧˇ", "˙ㄍㄜ", "ㄗㄠˇ"]),
+                "洗個澡",
+                "mode={mode}: 洗個澡"
+            );
+            assert_eq!(
+                type_bpm(&mut engine, use_hsu, &["ㄔ", "ㄧˊ", "ㄒㄧㄚˋ", "ㄧㄠˋ"]),
+                "吃一下藥",
+                "mode={mode}: 吃一下藥"
+            );
+            assert_eq!(
+                type_bpm(&mut engine, use_hsu, &["ㄔ", "˙ㄍㄜ", "ㄧㄠˋ"]),
+                "吃個藥",
+                "mode={mode}: 吃個藥"
+            );
+            assert_eq!(
+                type_bpm(&mut engine, use_hsu, &["ㄎㄠˇ", "˙ㄍㄜ", "ㄕˋ"]),
+                "考個試",
+                "mode={mode}: 考個試"
+            );
+            assert_eq!(
+                type_bpm(&mut engine, use_hsu, &["ㄆㄞˊ", "ㄧˊ", "ㄒㄧㄚˋ", "ㄉㄨㄟˋ"]),
+                "排一下隊",
+                "mode={mode}: 排一下隊"
+            );
+            assert_eq!(
+                type_bpm(&mut engine, use_hsu, &["ㄙㄢˋ", "˙ㄍㄜ", "ㄅㄨˋ"]),
+                "散個步",
+                "mode={mode}: 散個步"
+            );
+            assert_eq!(
+                type_bpm(&mut engine, use_hsu, &["ㄕㄤˋ", "ㄧˊ", "ㄒㄧㄚˋ", "ㄘㄜˋ", "ㄙㄨㄛˇ"]),
+                "上一下廁所",
+                "mode={mode}: 上一下廁所"
+            );
+            assert_eq!(
+                type_bpm(&mut engine, use_hsu, &["ㄉㄨㄟˋ", "ㄓㄥˋ", "ㄒㄧㄚˋ", "ㄧㄠˋ"]),
+                "對症下藥",
+                "mode={mode}: 對症下藥"
+            );
+            assert_eq!(
+                type_bpm(&mut engine, use_hsu, &["ㄊㄡ", "ㄊㄡ", "ㄒㄧㄚˋ", "ㄧㄠˋ"]),
+                "偷偷下藥",
+                "mode={mode}: 偷偷下藥"
+            );
+            assert_eq!(
+                type_bpm(&mut engine, use_hsu, &["ㄅㄟˋ", "ㄒㄧㄚˋ", "ㄧㄠˋ"]),
+                "被下藥",
+                "mode={mode}: 被下藥"
+            );
+        }
+    }
 }

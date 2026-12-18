@@ -4506,12 +4506,8 @@ impl TransitionEngine {
         let vo_infixes: Vec<String> = [
             "一下", "個", "一頓", "一趟", "一個", "一場", "一番", "頓",
         ].iter().map(|s| s.to_string()).collect();
-        let vo_objects: Vec<String> = [
-            "澡", "覺", "飯", "廁所", "床", "牙", "臉", "髮", "夢", "汗", "氣", "煙", "菸",
-            "酒", "茶", "天", "話", "玩笑", "客", "忙", "面", "招呼", "手", "躬", "脾氣",
-            "架", "歉", "步", "歌", "舞", "泳", "球", "山", "街", "魚", "照", "相", "假",
-            "差", "會", "卡", "班", "工", "職", "試", "隊", "病", "針", "藥", "院", "帳",
-            "單", "名", "仗", "石頭", "時", "時的", "什麼",
+        let vo_infix_general_followers: Vec<String> = [
+            "石頭", "時", "時的", "什麼",
         ].iter().map(|s| s.to_string()).collect();
         self.grammar_rules.push(GrammarRule {
             prev_pattern: WordPattern::OneOf(vo_momentum_verbs),
@@ -4519,12 +4515,9 @@ impl TransitionEngine {
             bonus: 28.0,
             name: "vo_verb_momentum_infix_array".to_string(),
         });
-        let vo_infix_obj_prev: Vec<String> = [
-            "一下", "一頓", "一趟", "一場", "一番", "頓",
-        ].iter().map(|s| s.to_string()).collect();
         self.grammar_rules.push(GrammarRule {
-            prev_pattern: WordPattern::OneOf(vo_infix_obj_prev),
-            curr_pattern: WordPattern::OneOf(vo_objects),
+            prev_pattern: WordPattern::Exact("一下".to_string()),
+            curr_pattern: WordPattern::OneOf(vo_infix_general_followers),
             bonus: 26.0,
             name: "vo_infix_object_head_array".to_string(),
         });

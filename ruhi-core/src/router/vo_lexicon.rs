@@ -292,6 +292,15 @@ impl TransitionEngine {
             ("打", "卡", 10, 26.0),
             ("刷", "卡", 10, 26.0),
             ("辭", "職", 10, 26.0),
+            ("上", "廁所", 10, 26.0),
+            ("上", "床", 10, 25.0),
+            ("出", "汗", 10, 25.0),
+            ("罷", "工", 10, 26.0),
+            ("喝", "藥", 10, 26.0),
+            ("買", "藥", 10, 26.0),
+            ("配", "藥", 10, 26.0),
+            ("拿", "藥", 10, 26.0),
+            ("結", "單", 10, 26.0),
         ];
         for &(v, o, dist, bonus) in &vo_list {
             let idx = self.vo_pairs.len();
@@ -736,5 +745,20 @@ impl TransitionEngine {
         }
 
         self.apply_rule_score("vo_separable_lookback", best_vo_bonus)
+    }
+
+    /// 檢查 `(verb, obj)` 是否為 `vo_pairs` 註冊之合法離合動賓搭配（O(1) 尾字索引查詢，零配置）
+    #[inline]
+    pub(crate) fn has_exact_vo_pair(&self, verb: &str, obj: &str) -> bool {
+        let Some(last_c) = obj.chars().last() else {
+            return false;
+        };
+        let Some(indices) = self.vo_by_end_char.get(&last_c) else {
+            return false;
+        };
+        indices.iter().any(|&idx| {
+            let pair = &self.vo_pairs[idx];
+            pair.verb == verb && pair.object == obj
+        })
     }
 }
