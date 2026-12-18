@@ -7032,6 +7032,10 @@ fn main() {
     let mut is_check_glms = false;
     let mut is_install_glms = false;
     let mut is_prompt_glms = false;
+    let mut portable_init_dir = String::new();
+    let mut portable_export_dir = String::new();
+    let mut portable_import_dir = String::new();
+    let mut portable_status_dir = String::new();
     let mut pull_community_url = String::new();
     let mut lang_arg = String::new();
     let mut tab_arg = String::new();
@@ -7045,6 +7049,22 @@ fn main() {
             "--check-glms" => is_check_glms = true,
             "--install-glms" => is_install_glms = true,
             "--prompt-glms" => is_prompt_glms = true,
+            "--portable-init" if i + 1 < args.len() => {
+                portable_init_dir = args[i + 1].clone();
+                i += 1;
+            }
+            "--portable-export" if i + 1 < args.len() => {
+                portable_export_dir = args[i + 1].clone();
+                i += 1;
+            }
+            "--portable-import" if i + 1 < args.len() => {
+                portable_import_dir = args[i + 1].clone();
+                i += 1;
+            }
+            "--portable-status" if i + 1 < args.len() => {
+                portable_status_dir = args[i + 1].clone();
+                i += 1;
+            }
             "--pull-community" => {
                 if i + 1 < args.len() && !args[i + 1].starts_with('-') {
                     pull_community_url = args[i + 1].clone();
@@ -7071,6 +7091,59 @@ fn main() {
     }
 
     let root = resolve_ruhi_root();
+    if !portable_init_dir.is_empty() {
+        let vault = PathBuf::from(&portable_init_dir);
+        match ruhi_settings::portable_vault::init_portable_vault(&vault) {
+            Ok(manifest) => {
+                println!("{}", serde_json::to_string_pretty(&manifest).unwrap_or_default());
+                std::process::exit(0);
+            }
+            Err(err) => {
+                eprintln!("[錯誤] 初始化隨身保管庫失敗：{err}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if !portable_export_dir.is_empty() {
+        let vault = PathBuf::from(&portable_export_dir);
+        let user_data_dir = resolve_user_dict_path(&root)
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| root.clone());
+        match ruhi_settings::portable_vault::export_profile_to_vault(&root, &user_data_dir, &vault) {
+            Ok(rep) => {
+                println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
+                std::process::exit(0);
+            }
+            Err(err) => {
+                eprintln!("[錯誤] 匯出個人大腦至隨身保管庫失敗：{err}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if !portable_import_dir.is_empty() {
+        let vault = PathBuf::from(&portable_import_dir);
+        let user_data_dir = resolve_user_dict_path(&root)
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| root.clone());
+        match ruhi_settings::portable_vault::import_profile_from_vault(&vault, &root, &user_data_dir) {
+            Ok(rep) => {
+                println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
+                std::process::exit(0);
+            }
+            Err(err) => {
+                eprintln!("[錯誤] 自隨身保管庫匯入個人大腦失敗：{err}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if !portable_status_dir.is_empty() {
+        let vault = PathBuf::from(&portable_status_dir);
+        let status = ruhi_settings::portable_vault::inspect_portable_vault(&vault);
+        println!("{}", serde_json::to_string_pretty(&status).unwrap_or_default());
+        std::process::exit(if status.profile_ok { 0 } else { 2 });
+    }
     if is_check_glms {
         let glm_dir = ruhi_settings::glm_manager::resolve_glm_data_dir(&root);
         let manifest = ruhi_settings::glm_manager::load_expected_manifest(&root, &glm_dir);

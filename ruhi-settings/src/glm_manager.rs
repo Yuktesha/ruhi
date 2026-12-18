@@ -154,6 +154,12 @@ fn linux_xdg_data_dir_ruhi() -> Option<PathBuf> {
 ///    若該處尚缺完整 GLMs 而 `/usr/share/ruhi/data`（系統級安裝）已齊備則回報系統目錄；下載寫入仍預設落於可寫之使用者資料目錄
 /// 4. Windows：統一使用 `root_dir/data`
 pub fn resolve_glm_data_dir(root_dir: &Path) -> PathBuf {
+    if let Ok(env_data) = std::env::var("RUHI_DATA_DIR") {
+        let trimmed = env_data.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
     let dev_data = root_dir.join("ruhi_lexicon").join("data");
     if dev_data.is_dir() {
         return dev_data;
@@ -162,6 +168,11 @@ pub fn resolve_glm_data_dir(root_dir: &Path) -> PathBuf {
         .map(|v| !v.trim().is_empty())
         .unwrap_or(false)
     {
+        if let Some(parent) = root_dir.parent() {
+            if parent.join("ruhi_portable.json").is_file() && parent.join("data").is_dir() {
+                return parent.join("data");
+            }
+        }
         return root_dir.join("data");
     }
     let local_data = root_dir.join("data");
@@ -734,5 +745,37 @@ mod tests {
         let _ = fs::remove_dir_all(&src);
         let _ = fs::remove_dir_all(&dst);
         let _ = fs::remove_dir_all(&tampered_src);
+    }
+
+    #[test]
+    fn test_resolve_glm_data_dir_portable_and_env_override() {
+        let _guard = crate::config_sync::ENV_TEST_LOCK.lock().unwrap();
+        let prev_data = std::env::var_os("RUHI_DATA_DIR");
+        let prev_root = std::env::var_os("RUHI_ROOT_DIR");
+
+        let vault = mk_tmp_dir("glm_portable");
+        let profile = vault.join("profile");
+        let sibling_data = vault.join("data");
+        fs::create_dir_all(&profile).unwrap();
+        fs::create_dir_all(&sibling_data).unwrap();
+        fs::write(vault.join("ruhi_portable.json"), "{}").unwrap();
+
+        std::env::remove_var("RUHI_DATA_DIR");
+        std::env::set_var("RUHI_ROOT_DIR", &profile);
+        assert_eq!(resolve_glm_data_dir(&profile), sibling_data);
+
+        let override_data = vault.join("custom_data");
+        std::env::set_var("RUHI_DATA_DIR", &override_data);
+        assert_eq!(resolve_glm_data_dir(&profile), override_data);
+
+        match prev_data {
+            Some(v) => std::env::set_var("RUHI_DATA_DIR", v),
+            None => std::env::remove_var("RUHI_DATA_DIR"),
+        }
+        match prev_root {
+            Some(v) => std::env::set_var("RUHI_ROOT_DIR", v),
+            None => std::env::remove_var("RUHI_ROOT_DIR"),
+        }
+        let _ = fs::remove_dir_all(&vault);
     }
 }

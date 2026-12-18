@@ -173,10 +173,16 @@ pub fn route_factor_weights(
     out
 }
 
-/// 解析 Unix Domain Socket 路徑（以 `/` 開頭供測試隔離使用；否則優先取非空且存在之 `XDG_RUNTIME_DIR`，回退至 `std::env::temp_dir()`）
+/// 解析 Unix Domain Socket 路徑（以 `/` 開頭供測試隔離使用；否則優先取 `RUHI_RERANKER_SOCKET` 隨身隔離覆寫、非空且存在之 `XDG_RUNTIME_DIR`，回退至 `std::env::temp_dir()`）
 pub fn resolve_unix_socket_path(pipe_name: &str) -> std::path::PathBuf {
     if pipe_name.starts_with('/') {
         return std::path::PathBuf::from(pipe_name);
+    }
+    if let Ok(sock) = std::env::var("RUHI_RERANKER_SOCKET") {
+        let trimmed = sock.trim();
+        if !trimmed.is_empty() {
+            return std::path::PathBuf::from(trimmed);
+        }
     }
     if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
         if !dir.is_empty() {
@@ -2555,8 +2561,13 @@ mod tests {
         }
     }
 
+    static UNIX_SOCK_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn test_resolve_unix_socket_path_conventions() {
+        let _guard = UNIX_SOCK_ENV_LOCK.lock().unwrap();
+        let prev = std::env::var_os("RUHI_RERANKER_SOCKET");
+        std::env::remove_var("RUHI_RERANKER_SOCKET");
         let custom = "/tmp/ruhi_test_isolated_12345.sock";
         assert_eq!(
             resolve_unix_socket_path(custom),
@@ -2567,6 +2578,35 @@ mod tests {
             default_sock.file_name().and_then(|s| s.to_str()),
             Some("ruhi_neural_reranker_v1.sock")
         );
+        if let Some(v) = prev {
+            std::env::set_var("RUHI_RERANKER_SOCKET", v);
+        } else {
+            std::env::remove_var("RUHI_RERANKER_SOCKET");
+        }
+    }
+
+    #[test]
+    fn test_resolve_unix_socket_path_env_override() {
+        let _guard = UNIX_SOCK_ENV_LOCK.lock().unwrap();
+        let prev = std::env::var_os("RUHI_RERANKER_SOCKET");
+        let portable_sock = "/tmp/ruhi_portable_usb_test.sock";
+        std::env::set_var("RUHI_RERANKER_SOCKET", portable_sock);
+
+        // 顯式 `/` 路徑仍優先，預設名稱則採用隨身隔離 socket
+        assert_eq!(
+            resolve_unix_socket_path("/tmp/explicit_path.sock"),
+            std::path::PathBuf::from("/tmp/explicit_path.sock")
+        );
+        assert_eq!(
+            resolve_unix_socket_path(DEFAULT_PIPE_NAME),
+            std::path::PathBuf::from(portable_sock)
+        );
+
+        if let Some(v) = prev {
+            std::env::set_var("RUHI_RERANKER_SOCKET", v);
+        } else {
+            std::env::remove_var("RUHI_RERANKER_SOCKET");
+        }
     }
 
     #[test]

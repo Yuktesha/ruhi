@@ -33,26 +33,54 @@ pub fn xdg_cache_dir() -> PathBuf {
         .unwrap_or_else(|| home_dir().join(".cache"))
 }
 
+fn env_non_empty_path(key: &str) -> Option<PathBuf> {
+    std::env::var(key).ok().and_then(|raw| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(trimmed))
+        }
+    })
+}
+
 pub fn config_file_path() -> PathBuf {
+    if let Some(root) = env_non_empty_path("RUHI_ROOT_DIR") {
+        let _ = fs::create_dir_all(&root);
+        return root.join("config.json");
+    }
     atg_lib::platform::app_config_file("ruhi", "config.json")
         .unwrap_or_else(|| xdg_config_dir().join("ruhi").join("config.json"))
 }
 
 pub fn resolve_data_dir() -> PathBuf {
-    if let Ok(env_dir) = std::env::var("RUHI_DATA_DIR") {
-        let trimmed = env_dir.trim();
-        if !trimmed.is_empty() {
-            let p = PathBuf::from(trimmed);
-            if p.join("lexicon_core.tsv").is_file() {
-                return p;
+    if let Some(p) = env_non_empty_path("RUHI_DATA_DIR") {
+        if p.join("lexicon_core.tsv").is_file() {
+            return p;
+        }
+    }
+
+    let mut candidates = Vec::new();
+    if let Some(root) = env_non_empty_path("RUHI_ROOT_DIR") {
+        candidates.push(root.join("data"));
+        if let Some(parent) = root.parent() {
+            candidates.push(parent.join("data"));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("data"));
+            if let Some(parent) = dir.parent() {
+                candidates.push(parent.join("data"));
+                if let Some(gp) = parent.parent() {
+                    candidates.push(gp.join("data"));
+                }
             }
         }
     }
 
-    let mut candidates = vec![
-        xdg_data_dir().join("ruhi").join("data"),
-        PathBuf::from("/usr/share/ruhi/data"),
-    ];
+    candidates.push(xdg_data_dir().join("ruhi").join("data"));
+    candidates.push(PathBuf::from("/usr/share/ruhi/data"));
     if let Ok(exe) = std::env::current_exe() {
         for anc in exe.ancestors() {
             let cand = anc.join("ruhi_lexicon").join("data");
@@ -79,7 +107,9 @@ pub fn resolve_data_dir() -> PathBuf {
 }
 
 pub fn resolve_user_data_dir() -> PathBuf {
-    let dir = xdg_data_dir().join("ruhi");
+    let dir = env_non_empty_path("RUHI_USER_DATA_DIR")
+        .or_else(|| env_non_empty_path("RUHI_ROOT_DIR"))
+        .unwrap_or_else(|| xdg_data_dir().join("ruhi"));
     let _ = fs::create_dir_all(&dir);
     dir
 }
@@ -105,22 +135,46 @@ pub fn find_executable(candidates: &[PathBuf], fallback_name: &str) -> Option<Pa
 }
 
 pub fn find_reranker_executable() -> Option<PathBuf> {
+    let mut cands = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            cands.push(dir.join("ruhi_reranker"));
+        }
+    }
+    if let Some(root) = env_non_empty_path("RUHI_ROOT_DIR") {
+        cands.push(root.join("ruhi_reranker"));
+        if let Some(parent) = root.parent() {
+            cands.push(parent.join("bin").join("linux-x86_64").join("ruhi_reranker"));
+        }
+    }
     let home = home_dir();
-    let cands = [
+    cands.extend([
         home.join(".local").join("bin").join("ruhi_reranker"),
         PathBuf::from("/usr/local/bin/ruhi_reranker"),
         PathBuf::from("/usr/bin/ruhi_reranker"),
-    ];
+    ]);
     find_executable(&cands, "ruhi_reranker")
 }
 
 pub fn find_settings_executable() -> Option<PathBuf> {
+    let mut cands = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            cands.push(dir.join("ruhi-settings"));
+        }
+    }
+    if let Some(root) = env_non_empty_path("RUHI_ROOT_DIR") {
+        cands.push(root.join("ruhi-settings"));
+        if let Some(parent) = root.parent() {
+            cands.push(parent.join("bin").join("linux-x86_64").join("ruhi-settings"));
+        }
+    }
     let home = home_dir();
-    let mut cands = vec![
+    cands.extend([
         home.join(".local").join("bin").join("ruhi-settings"),
         PathBuf::from("/usr/local/bin/ruhi-settings"),
         PathBuf::from("/usr/bin/ruhi-settings"),
-    ];
+    ]);
     if let Ok(exe) = std::env::current_exe() {
         for anc in exe.ancestors() {
             let cand = anc
@@ -432,5 +486,54 @@ mod tests {
         assert_eq!(saved_st["appearance"]["font_size"], 42);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_portable_env_isolation_ruhi_root_dir_and_data_dir() {
+        use std::sync::Mutex;
+        static ENV_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = ENV_LOCK.lock().unwrap();
+
+        let prev_root = std::env::var_os("RUHI_ROOT_DIR");
+        let prev_user = std::env::var_os("RUHI_USER_DATA_DIR");
+        let prev_data = std::env::var_os("RUHI_DATA_DIR");
+
+        let vault = std::env::temp_dir().join(format!("ruhi_ibus_portable_test_{}", std::process::id()));
+        let profile = vault.join("profile");
+        let data = vault.join("data");
+        let _ = fs::remove_dir_all(&vault);
+        fs::create_dir_all(&profile).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join("lexicon_core.tsv"), "測試\tㄘㄜˋ ㄕˋ\t100\n").unwrap();
+
+        // 1. Only RUHI_ROOT_DIR set -> config_file_path / resolve_user_data_dir isolated to profile,
+        //    resolve_data_dir discovers sibling <vault>/data automatically.
+        std::env::set_var("RUHI_ROOT_DIR", &profile);
+        std::env::remove_var("RUHI_USER_DATA_DIR");
+        std::env::remove_var("RUHI_DATA_DIR");
+        assert_eq!(config_file_path(), profile.join("config.json"));
+        assert_eq!(resolve_user_data_dir(), profile);
+        assert_eq!(resolve_data_dir(), data);
+
+        // 2. Explicit RUHI_DATA_DIR also respected first
+        let alt_data = vault.join("alt_data");
+        fs::create_dir_all(&alt_data).unwrap();
+        fs::write(alt_data.join("lexicon_core.tsv"), "測試\tㄘㄜˋ ㄕˋ\t100\n").unwrap();
+        std::env::set_var("RUHI_DATA_DIR", &alt_data);
+        assert_eq!(resolve_data_dir(), alt_data);
+
+        match prev_root {
+            Some(v) => std::env::set_var("RUHI_ROOT_DIR", v),
+            None => std::env::remove_var("RUHI_ROOT_DIR"),
+        }
+        match prev_user {
+            Some(v) => std::env::set_var("RUHI_USER_DATA_DIR", v),
+            None => std::env::remove_var("RUHI_USER_DATA_DIR"),
+        }
+        match prev_data {
+            Some(v) => std::env::set_var("RUHI_DATA_DIR", v),
+            None => std::env::remove_var("RUHI_DATA_DIR"),
+        }
+        let _ = fs::remove_dir_all(&vault);
     }
 }

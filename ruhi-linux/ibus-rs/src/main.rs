@@ -37,9 +37,25 @@ use std::time::{Instant, SystemTime};
 static ENGINE_SEQ: AtomicUsize = AtomicUsize::new(1);
 static LOG_LOCK: Mutex<()> = Mutex::new(());
 
+fn resolve_portable_log_path() -> PathBuf {
+    if let Ok(explicit) = std::env::var("RUHI_PORTABLE_LOG") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    if let Ok(root) = std::env::var("RUHI_ROOT_DIR") {
+        let trimmed = root.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("ruhi-ibus.log");
+        }
+    }
+    xdg_cache_dir().join("ruhi-ibus.log")
+}
+
 fn write_log(level: &str, msg: &str) {
     let _guard = LOG_LOCK.lock();
-    let log_path = xdg_cache_dir().join("ruhi-ibus.log");
+    let log_path = resolve_portable_log_path();
     if let Some(parent) = log_path.parent() {
         let _ = fs::create_dir_all(parent);
     }

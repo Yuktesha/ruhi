@@ -734,20 +734,38 @@ pub fn resolve_ruhi_root() -> PathBuf {
     }
 }
 
-/// 解析詞庫資料夾 (`ruhi_lexicon/data`、`data`，Linux 找不到時再回退 `~/.local/share/ruhi/data` 或 `/usr/share/ruhi/data`)
+/// 解析詞庫資料夾 (`RUHI_DATA_DIR`、`ruhi_lexicon/data`、`data`、Vault sibling `data`，Linux 找不到時再回退 `~/.local/share/ruhi/data` 或 `/usr/share/ruhi/data`)
 pub fn resolve_data_dir(root: &Path) -> PathBuf {
-    let local_cands = [
+    if let Ok(env_data) = std::env::var("RUHI_DATA_DIR") {
+        let trimmed = env_data.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.is_dir() {
+                return p;
+            }
+        }
+    }
+    let mut local_cands = vec![
         root.join("ruhi_lexicon").join("data"),
         root.join("data"),
         root.join("dist").join("data"),
     ];
+    if let Some(parent) = root.parent() {
+        if parent.join("ruhi_portable.json").is_file() {
+            local_cands.push(parent.join("data"));
+        }
+    }
     for c in &local_cands {
         if c.is_dir() {
             return c.clone();
         }
     }
     #[cfg(not(target_os = "windows"))]
-    if !root.starts_with(std::env::temp_dir()) {
+    if !root.starts_with(std::env::temp_dir())
+        && !std::env::var("RUHI_ROOT_DIR")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+    {
         let mut sys_cands = vec![
             linux_xdg_data_dir().join("data"),
             PathBuf::from("/usr/share/ruhi/data"),
@@ -1650,6 +1668,9 @@ pub fn save_settings(root: &Path, settings: &mut RuhiSettings) -> Result<(), Str
 
     Ok(())
 }
+
+#[cfg(test)]
+pub static ENV_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {

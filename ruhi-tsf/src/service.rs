@@ -1480,7 +1480,31 @@ impl RuhiPaths {
             .map(|p| p.to_path_buf())
             .unwrap_or_else(|| dll_parent.join(".."));
 
-        let data_dir = if dll_parent.join("ruhi_lexicon").join("data").is_dir() && has_full_lexicon(&dll_parent.join("ruhi_lexicon").join("data")) {
+        let env_data_dir = std::env::var("RUHI_DATA_DIR")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_dir() && has_full_lexicon(p));
+        let env_root_data_dir = std::env::var("RUHI_ROOT_DIR")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .and_then(|s| {
+                let root = std::path::PathBuf::from(s);
+                let direct = root.join("data");
+                if direct.is_dir() && has_full_lexicon(&direct) {
+                    return Some(direct);
+                }
+                let sibling = root.parent().map(|p| p.join("data"));
+                sibling.filter(|p| p.is_dir() && has_full_lexicon(p))
+            });
+
+        let data_dir = if let Some(ed) = env_data_dir {
+            ed
+        } else if let Some(rd) = env_root_data_dir {
+            rd
+        } else if dll_parent.join("ruhi_lexicon").join("data").is_dir() && has_full_lexicon(&dll_parent.join("ruhi_lexicon").join("data")) {
             dll_parent.join("ruhi_lexicon").join("data")
         } else if dll_dir.join("ruhi_lexicon").join("data").is_dir() && has_full_lexicon(&dll_dir.join("ruhi_lexicon").join("data")) {
             dll_dir.join("ruhi_lexicon").join("data")
@@ -1488,6 +1512,8 @@ impl RuhiPaths {
             dll_grandparent.join("ruhi_lexicon").join("data")
         } else if dll_dir.join("data").is_dir() && has_full_lexicon(&dll_dir.join("data")) {
             dll_dir.join("data")
+        } else if dll_grandparent.join("data").is_dir() && has_full_lexicon(&dll_grandparent.join("data")) {
+            dll_grandparent.join("data")
         } else if appdata_ruhi.join("data").is_dir() && has_full_lexicon(&appdata_ruhi.join("data")) {
             appdata_ruhi.join("data")
         } else if dll_dir.join("data").is_dir() {
