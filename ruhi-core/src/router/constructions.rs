@@ -991,6 +991,26 @@ impl TransitionEngine {
     }
 
     #[inline(always)]
+    fn is_naming_subject_noun(w: &str) -> bool {
+        matches!(
+            w,
+            "名字" | "姓名" | "本名" | "小名" | "乳名" | "綽號" | "外號" | "暱稱" | "筆名"
+                | "藝名" | "法號" | "學名" | "書名" | "歌名" | "片名" | "店名" | "校名"
+                | "檔名" | "網名"
+        )
+    }
+
+    #[inline(always)]
+    fn is_name_gradable_adj(w: &str) -> bool {
+        matches!(
+            w,
+            "長" | "短" | "好聽" | "特別" | "常見" | "少見" | "罕見" | "普遍" | "響亮"
+                | "順口" | "拗口" | "難念" | "難記" | "好記" | "簡單" | "複雜" | "古怪"
+                | "奇怪" | "優雅" | "普通"
+        )
+    }
+
+    #[inline(always)]
     fn is_sleep_infix(w: &str) -> bool {
         matches!(
                 w,
@@ -6795,6 +6815,23 @@ impl TransitionEngine {
                     }
                 }
             }
+            if !in_sleep_vo_context
+                && curr_bopomofo == "ㄐㄧㄠˋ"
+                && matches!(curr_word, "叫" | "較")
+            {
+                let naming_left = Self::is_naming_subject_noun(prev_word);
+                let gradable_name_right = ctx
+                    .right_nodes_at_end
+                    .iter()
+                    .any(|m| Self::is_name_gradable_adj(&m.word));
+                if naming_left && !gradable_name_right {
+                    if curr_word == "叫" {
+                        bonus += 14.0;
+                    } else {
+                        bonus -= 10.0;
+                    }
+                }
+            }
         }
         bonus
     }
@@ -9845,7 +9882,13 @@ impl TransitionEngine {
                     prev_word,
                     "比" | "相" | "還" | "更" | "亦" | "也" | "都" | "會" | "卻" | "則" | "往" | "在"
                 );
-                if right_is_comparative_adj || (left_is_jiao_adv && right_is_comparative_adj) {
+                let naming_left = Self::is_naming_subject_noun(prev_word);
+                let gradable_name_right = right_nodes_31_5
+                    .iter()
+                    .any(|m| Self::is_name_gradable_adj(&m.word));
+                if !(naming_left && !gradable_name_right)
+                    && (right_is_comparative_adj || (left_is_jiao_adv && right_is_comparative_adj))
+                {
                     if curr_word == "較" {
                         bonus += 28.0;
                     } else {

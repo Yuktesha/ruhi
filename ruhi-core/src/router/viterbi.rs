@@ -801,7 +801,7 @@ impl ViterbiRouter {
                         super::neural_reranker::rerank_nbest_if_enabled_with_context(
                             clean_prefix,
                             &nbest,
-                            if want_discourse {
+                            if want_discourse || want_user_sem {
                                 Some(&discourse_deltas)
                             } else {
                                 None
@@ -832,7 +832,7 @@ impl ViterbiRouter {
                             return best;
                         }
                     }
-                    if want_discourse {
+                    if want_discourse || want_user_sem {
                         let best = nbest.into_iter().next().unwrap_or((Vec::new(), 0.0));
                         let v_key = transitions.as_deref().map_or(0, |eng| eng.cache_lm_key());
                         let protected = if transitions

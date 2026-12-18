@@ -1557,9 +1557,31 @@ pub fn score_user_sem_sentence_with_year(
         }
     }
 
-    // 決定主導第三人稱目標與敬語目標（句中顯性實體優先，其次為最近提及實體）
+    // 決定主導第三人稱目標與敬語目標（句中顯性實體優先，其次為前文 ctx_prefix 最右提及實體，最後為最近提及實體）
+    let mut prefix_ent: Option<(usize, &UserSemEntry)> = None;
+    if sentence_entities.is_empty() && !ctx_prefix.is_empty() {
+        let mut best_len = 0usize;
+        for e in &st.file.entries {
+            if e.word.is_empty() || e.is_official_managed() {
+                continue;
+            }
+            if let Some(pos) = ctx_prefix.rfind(&e.word) {
+                let end = pos + e.word.len();
+                let wlen = e.word.len();
+                if prefix_ent.map_or(true, |(be, _)| end > be || (end == be && wlen > best_len)) {
+                    prefix_ent = Some((end, e));
+                    best_len = wlen;
+                }
+            }
+        }
+    }
+
     let temp_recent_holder: Option<UserSemEntry>;
+    let mut active_ent_end_in_prefix: Option<usize> = None;
     let active_entity: Option<&UserSemEntry> = if let Some(&(_, e)) = sentence_entities.last() {
+        Some(e)
+    } else if let Some((end_p, e)) = prefix_ent {
+        active_ent_end_in_prefix = Some(end_p);
         Some(e)
     } else if let Some(last_m) = st.recent_entities.back() {
         temp_recent_holder = Some(last_m.as_temp_entry());
@@ -1571,12 +1593,31 @@ pub fn score_user_sem_sentence_with_year(
     // ── (2) 第三人稱代詞共指（他／她／它／牠）─────────────────────────────────────
     if let Some(ent) = active_entity {
         if let Some(target_p) = ent.preferred_pronoun_kind() {
-            for n in nodes {
-                if let Some(p_kind) = is_third_person_pronoun(&n.word) {
-                    if p_kind == target_p {
-                        delta += 4.0;
-                    } else {
-                        delta -= 1.8;
+            let suppressed_by_newer_ling_antecedent =
+                if sentence_entities.is_empty() && !ctx_prefix.is_empty() {
+                    super::discourse_reranker::detect_latest_prefix_antecedent_with_pos(ctx_prefix)
+                        .is_some_and(|(ling_end, ling_kind)| {
+                            use super::discourse_reranker::PrefixAntecedent;
+                            let ling_target = match ling_kind {
+                                PrefixAntecedent::Male => PronounTarget::He,
+                                PrefixAntecedent::Female => PronounTarget::She,
+                                PrefixAntecedent::Inanimate => PronounTarget::It,
+                                PrefixAntecedent::Animal => PronounTarget::Animal,
+                            };
+                            ling_target != target_p
+                                && active_ent_end_in_prefix.map_or(true, |e_end| ling_end > e_end)
+                        })
+                } else {
+                    false
+                };
+            if !suppressed_by_newer_ling_antecedent {
+                for n in nodes {
+                    if let Some(p_kind) = is_third_person_pronoun(&n.word) {
+                        if p_kind == target_p {
+                            delta += 4.0;
+                        } else {
+                            delta -= 1.8;
+                        }
                     }
                 }
             }
@@ -2009,6 +2050,28 @@ mod tests {
         assert!(
             score_user_sem_sentence_with_year(key, &rev_a, "請問您昨天看到她了嗎", 2026)
                 > score_user_sem_sentence_with_year(key, &rev_b, "請問您昨天看到她了嗎", 2026)
+        );
+
+        // 所有格親屬轉換防護：前文出現「陳明憲立委的太太叫做心慧、千尋，」時，不得因陳明憲為男性而反推「他」蓋過「太太」之陰性共指；
+        // 但若前文僅有「陳明憲昨天在立法院質詢，」未發生親屬主語移轉，仍應維持「他 > 她」。
+        assert!(
+            score_user_sem_sentence_with_year(
+                key,
+                &he_s,
+                "陳明憲立委的太太叫做心慧、千尋，",
+                2026,
+            ) <= score_user_sem_sentence_with_year(
+                key,
+                &she_s,
+                "陳明憲立委的太太叫做心慧、千尋，",
+                2026,
+            ),
+            "newer linguistic antecedent 太太 after registered male entity must suppress stale male pronoun bias"
+        );
+        assert!(
+            score_user_sem_sentence_with_year(key, &he_s, "陳明憲昨天在立法院質詢，", 2026)
+                > score_user_sem_sentence_with_year(key, &she_s, "陳明憲昨天在立法院質詢，", 2026),
+            "registered male entity without newer conflicting antecedent must still favor 他 over 她 via ctx_prefix"
         );
 
         clear_for_key(key);

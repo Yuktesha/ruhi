@@ -2705,6 +2705,7 @@ impl RuhiSession {
             Some(prefix_str.as_str())
         };
 
+        let engine_id = &self.engine as *const RuhiEngine as usize;
         let RuhiEngine {
             ref router,
             ref mut transitions,
@@ -2738,6 +2739,8 @@ impl RuhiSession {
                 }
             }
         }
+        let _neural_ctx_guard =
+            ruhi::router::neural_reranker::ScopedContextPrefix::for_engine(engine_id);
         let (nodes, _) =
             router.solve_best_path_with_prefix(total_len, &dag, Some(transitions), prefix_opt);
         if nodes.is_empty() {
@@ -7120,6 +7123,35 @@ pub(crate) mod tests {
             pop_live.candidates.iter().take(9).any(|c| c == "其實"),
             "實際鍵入後於第 2 字按 Down 亦必須看見「其實」，實際：{:?}",
             &pop_live.candidates[..pop_live.candidates.len().min(12)]
+        );
+    }
+
+    #[test]
+    fn test_session_cross_clause_female_and_tiao_dog_coreference_261218() {
+        let _guard = lock_test_runtime();
+        let mut sess = make_session();
+
+        // 1. 跨多逗號陰性共指於輸入座組字流中重算：「她們都是女人，」 + 「她們都很愛我」（許氏鍵位）
+        let p_fem = sess.paste_text("我的太太吳玟蓉，我的女兒曹非羽，她們都是女人，");
+        assert!(p_fem.composed.ends_with("她們都是女人，"));
+        let typed_fem = type_chars(&mut sess, "ty mnddo hnfijxhf");
+        assert_eq!(
+            typed_fem.composed,
+            "我的太太吳玟蓉，我的女兒曹非羽，她們都是女人，她們都很愛我",
+            "輸入座跨逗號陰性共指應解為「她們都很愛我」，實際：{:?}",
+            typed_fem.composed
+        );
+
+        // 2. 跨逗號「一條狗，名字叫小黃，」 + 「牠很愛吃綠豆」（許氏鍵位）
+        let _ = sess.reset();
+        let p_dog = sess.paste_text("我的朋友養了一條狗，名字叫小黃，");
+        assert!(p_dog.composed.ends_with("名字叫小黃，"));
+        let typed_dog = type_chars(&mut sess, "ty hnfijv lujdoj");
+        assert_eq!(
+            typed_dog.composed,
+            "我的朋友養了一條狗，名字叫小黃，牠很愛吃綠豆",
+            "輸入座跨逗號動物「一條狗」應解為「牠很愛吃綠豆」，實際：{:?}",
+            typed_dog.composed
         );
     }
 }

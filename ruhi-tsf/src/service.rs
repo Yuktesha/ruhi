@@ -8172,6 +8172,7 @@ impl RuhiTextService_Impl {
             Some(prefix_str.as_str())
         };
 
+        let engine_id = (&*engine) as *const RuhiEngine as usize;
         let nodes = {
             let RuhiEngine {
                 ref router,
@@ -8210,6 +8211,8 @@ impl RuhiTextService_Impl {
                     }
                 }
             }
+            let _neural_ctx_guard =
+                ruhi::router::neural_reranker::ScopedContextPrefix::for_engine(engine_id);
             let (solved_nodes, _) =
                 router.solve_best_path_with_prefix(total_len, &dag, Some(transitions), prefix_opt);
             solved_nodes

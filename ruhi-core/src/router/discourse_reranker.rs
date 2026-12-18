@@ -75,7 +75,7 @@ const ANIMAL_EXACT_TOKENS: &[&str] = &[
     "獅", "象", "猴", "兔", "鼠", "龜", "蛙", "蜂", "蝶", "鷹", "鶴",
 ];
 
-const ANIMAL_CLASSIFIERS: &[&str] = &["隻", "匹", "頭"];
+const ANIMAL_CLASSIFIERS: &[&str] = &["隻", "匹", "頭", "條"];
 
 /// 嚴格屬於無生事物或抽象概念之領屬本質屬性（排除人物共有之「優點／缺點」）
 const INANIMATE_ATTR_AFTER_DE: &[&str] = &[
@@ -141,6 +141,18 @@ const HUMAN_PREDICATE_CUES: &[&str] = &[
     "傷害", "執著", "無辜", "到達",
 ];
 
+/// 嚴格屬於人類社會／言語／機構之謂語（與人畜共有之「愛／喜歡／吃／睡／生病」區隔，避免阻擋動物先行詞「牠」）
+const HUMAN_EXCLUSIVE_PREDICATE_CUES: &[&str] = &[
+    "說", "告訴", "回答", "詢問", "抗議", "逃稅", "控告", "認為", "以為", "相信", "決定", "打算",
+    "學習", "工作", "上班", "退休", "畢業", "結婚", "離婚", "聊天", "道歉", "原諒", "批評", "稱讚",
+    "抱怨", "提醒", "邀請", "親自", "測試", "贖罪", "從事", "受過", "看書", "看著書", "啟蒙", "養育",
+];
+
+/// 嚴格屬於人類身分／社會關係／智慧財產之領屬名詞（不適用於動物領屬「牠的名字／眼睛」）
+const HUMAN_EXCLUSIVE_ATTR_AFTER_DE: &[&str] = &[
+    "工作", "妻", "妻子", "老婆", "丈夫", "老公", "老師", "學生", "意見", "想法", "作品",
+];
+
 /// 有生主體專屬生理／狀態謂語（人類與動物皆可，但無生事物「它」不適用；僅用於阻擋跨句無生先行詞誤導）
 const ANIMATE_PREDICATE_CUES: &[&str] = &[
     "在睡", "沒睡", "睡覺", "睡著", "睡了", "睡醒", "醒了", "很餓", "好餓", "吃飽", "肚子餓",
@@ -182,7 +194,7 @@ const CROSS_SENTENCE_INANIMATE_CUES: &[&str] = &[
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PrefixAntecedent {
+pub(crate) enum PrefixAntecedent {
     Animal,
     Female,
     Male,
@@ -202,7 +214,15 @@ fn max_end_pos(text: &str, patterns: &[&str], best: &mut Option<usize>) {
 }
 
 /// 由跨句前文右側最近位置掃描顯性實體先行詞，並防止「其他」或「馬路／牛肉麵」誤觸發
+#[inline]
 fn detect_latest_prefix_antecedent(prefix_text: &str) -> Option<PrefixAntecedent> {
+    detect_latest_prefix_antecedent_with_pos(prefix_text).map(|(_, kind)| kind)
+}
+
+/// 由跨句前文右側最近位置掃描顯性實體先行詞與結束位元組偏移
+pub(crate) fn detect_latest_prefix_antecedent_with_pos(
+    prefix_text: &str,
+) -> Option<(usize, PrefixAntecedent)> {
     if prefix_text.trim().is_empty() {
         return None;
     }
@@ -232,7 +252,7 @@ fn detect_latest_prefix_antecedent(prefix_text: &str) -> Option<PrefixAntecedent
             '一' | '二' | '兩' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十' | '這' | '那' | '每'
         ) {
             if let Some(&(_, cls)) = chars.get(i + 1) {
-                if matches!(cls, '隻' | '匹' | '頭') {
+                if matches!(cls, '隻' | '匹' | '頭' | '條') {
                     for k in (i + 2)..chars.len().min(i + 6) {
                         let (k_byte, k_ch) = chars[k];
                         if !('\u{4E00}'..='\u{9FFF}').contains(&k_ch) {
@@ -280,7 +300,7 @@ fn detect_latest_prefix_antecedent(prefix_text: &str) -> Option<PrefixAntecedent
             }
         }
     }
-    best.map(|(_, _, k)| k)
+    best.map(|(pos, _, k)| (pos, k))
 }
 
 fn contains_any_substr(text: &str, patterns: &[&str]) -> bool {
@@ -597,12 +617,21 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
             it_evidence += 1.4;
         }
 
+        let strict_human_pred =
+            !is_de_poss && contains_any_substr(&pred_window, HUMAN_EXCLUSIVE_PREDICATE_CUES);
+        let strict_human_poss =
+            is_de_poss && contains_any_substr(&after_de, HUMAN_EXCLUSIVE_ATTR_AFTER_DE);
+
         // 若本句無顯性局部先行詞且有跨句先行詞，補上溫和跨句有生性／性別先驗（不蓋過局部人類、有生或無生謂語）
         if let Some(p_ant) = prefix_ant {
             if !has_animal_for_p && !has_female && !has_male {
                 match p_ant {
                     PrefixAntecedent::Animal => {
-                        if !copula_human_np && human_evidence < 0.5 && it_evidence < 0.5 {
+                        if !copula_human_np
+                            && !strict_human_pred
+                            && !strict_human_poss
+                            && it_evidence < 0.5
+                        {
                             match p_kind {
                                 PronounKind::Animal => total_score += 5.0,
                                 PronounKind::It | PronounKind::He | PronounKind::She => {
@@ -615,8 +644,8 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
                     PrefixAntecedent::Female => {
                         if !copula_inanimate_np && it_evidence < 0.5 {
                             match p_kind {
-                                PronounKind::She => total_score += 2.0,
-                                PronounKind::He => total_score -= 0.8,
+                                PronounKind::She => total_score += 3.5,
+                                PronounKind::He => total_score -= 1.5,
                                 PronounKind::It | PronounKind::Animal => total_score -= 1.0,
                             }
                         }
@@ -652,11 +681,12 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
             }
         } else if human_evidence > it_evidence + 0.5 {
             let delta = (human_evidence - it_evidence).min(2.6);
+            let explicit_female_ctx =
+                has_female || (!has_male && prefix_ant == Some(PrefixAntecedent::Female));
             match p_kind {
                 PronounKind::He => total_score += delta,
-                PronounKind::She if has_female || (!has_male && !coref_has_he) => {
-                    total_score += delta * 0.5
-                }
+                PronounKind::She if explicit_female_ctx => total_score += delta,
+                PronounKind::She if !has_male && !coref_has_he => total_score += delta * 0.5,
                 PronounKind::It | PronounKind::Animal => total_score -= delta * 0.45,
                 _ => {}
             }
@@ -953,6 +983,55 @@ mod tests {
         assert!(
             score_discourse_sentence(&neuro_he) >= score_discourse_sentence(&neuro_it),
             "human plural possessive 他們的神經細胞 must NOT be flipped to 它們"
+        );
+    }
+
+    #[test]
+    fn test_cross_clause_female_and_tiao_animal_coreference_261218() {
+        // 1. 跨多逗號陰性共指：「我的太太吳玟蓉，我的女兒曹非羽，她們都是女人，」 -> 「她們都很愛我」
+        let she_love = mk(&["她們", "都", "很", "愛", "我"]);
+        let he_love = mk(&["他們", "都", "很", "愛", "我"]);
+        let p_fam = "我的太太吳玟蓉，我的女兒曹非羽，她們都是女人，";
+        let s_she = score_discourse_sentence_with_prefix(&she_love, p_fam);
+        let s_he = score_discourse_sentence_with_prefix(&he_love, p_fam);
+        assert!(
+            s_she - s_he >= 4.0,
+            "female prefix must strongly favor 她們都很愛我 over 他們都很愛我 (she={s_she}, he={s_he})"
+        );
+
+        // 2. 跨逗號單數陰性配偶：「沈伯洋立委的太太叫做心慧、千尋，」 -> 「她也是很有名的法律補教業名師」
+        let she_prof = mk(&["她", "也是", "很", "有名", "的", "法律", "補教業", "名師"]);
+        let he_prof = mk(&["他", "也是", "很", "有名", "的", "法律", "補教業", "名師"]);
+        let p_wife = "沈伯洋立委的太太叫做心慧、千尋，";
+        let sw_she = score_discourse_sentence_with_prefix(&she_prof, p_wife);
+        let sw_he = score_discourse_sentence_with_prefix(&he_prof, p_wife);
+        assert!(
+            sw_she - sw_he >= 4.0,
+            "太太 prefix must strongly favor 她 over 他 (she={sw_she}, he={sw_he})"
+        );
+
+        // 3. 「條」量詞動物與共有有生謂語：「我的朋友養了一條狗，名字叫小黃，」 -> 「牠很愛吃綠豆」
+        let anim_dog = mk(&["牠", "很", "愛", "吃", "綠豆"]);
+        let he_dog = mk(&["他", "很", "愛", "吃", "綠豆"]);
+        let p_dog = "我的朋友養了一條狗，名字叫小黃，";
+        let sd_anim = score_discourse_sentence_with_prefix(&anim_dog, p_dog);
+        let sd_he = score_discourse_sentence_with_prefix(&he_dog, p_dog);
+        assert!(
+            sd_anim - sd_he >= 6.0,
+            "一條狗 prefix + 愛吃 must favor 牠 over 他 (anim={sd_anim}, he={sd_he})"
+        );
+        assert_eq!(
+            detect_latest_prefix_antecedent("我走過一條路。"),
+            None,
+            "一條路 must NOT falsely trigger Animal"
+        );
+
+        // 4. 對比防護：純男性前文仍維持「他們都很愛我」
+        let p_male = "我爸爸和弟弟剛回來。";
+        assert!(
+            score_discourse_sentence_with_prefix(&he_love, p_male)
+                > score_discourse_sentence_with_prefix(&she_love, p_male),
+            "male prefix must still favor 他們都很愛我 over 她們都很愛我"
         );
     }
 }
