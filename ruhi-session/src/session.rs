@@ -525,6 +525,7 @@ impl RuhiSession {
         let punct_mode = normalize_punct_mode(&config.punctuation_commit_mode);
         let space_behavior = normalize_space_behavior(&config.space_behavior);
         let q_cycle_max = config.q_cycle_max.clamp(1, 20);
+        engine.q_popup_threshold = q_cycle_max;
         let mount_extensions = config.mount_extensions;
         let korean_dubeolsik_enabled = is_korean_dubeolsik_layout(&config.korean_layout);
         let backspace_mode = ruhi::engine::RuhiEngine::normalize_backspace_mode(&config.backspace_mode);
@@ -645,6 +646,7 @@ impl RuhiSession {
         self.punctuation_commit_mode = normalize_punct_mode(&config.punctuation_commit_mode);
         self.space_behavior = normalize_space_behavior(&config.space_behavior);
         self.q_cycle_max = config.q_cycle_max.clamp(1, 20);
+        self.engine.q_popup_threshold = self.q_cycle_max;
         // 僅掛載注音（許氏／標準大千／倚天26）與歐文時預設使用 user_abbrev；桌面端可切換 aux_ime
         self.engine.backtick_inline_mode = normalize_backtick_inline_mode(&config.backtick_inline_mode);
         ruhi::router::variant_prefs::set_runtime_config(
@@ -3993,6 +3995,15 @@ impl RuhiSession {
                     let resp = self.engine.build_response("show_candidate_popup", "");
                     return self.snapshot_from_response(&resp);
                 }
+                "q" | "Q"
+                    if matches!(self.engine.keyboard_mode.as_str(), "hsu" | "auto")
+                        && !self.engine.is_auto_active_standard() =>
+                {
+                    self.pending_cand_idx = (self.pending_cand_idx + 1) % total;
+                    self.q_press_count = 0;
+                    let resp = self.engine.build_response("show_candidate_popup", "");
+                    return self.snapshot_from_response(&resp);
+                }
                 _ => {
                     // Including Home/End/Shift+Nav/Ctrl+Nav or any typing key: close popup and fall through
                     self.clear_pending_candidates();
@@ -4006,6 +4017,7 @@ impl RuhiSession {
                 self.engine.mode = EngineMode::Normal;
                 self.engine.candidate_target_range = None;
                 self.engine.candidate_cycle_idx = 0;
+                self.engine.q_press_count = 0;
                 let resp = self.engine.build_response("close_candidates", "");
                 return self.snapshot_from_response(&resp);
             }
@@ -4016,15 +4028,25 @@ impl RuhiSession {
                 let idx = self.engine.candidate_cycle_idx;
                 if self.engine.select_candidate(idx).is_some() {
                     self.engine.mode = EngineMode::Normal;
+                    self.engine.q_press_count = 0;
                     let resp = self.engine.build_response("update_candidate", "");
                     return self.finalize_engine_response(resp, false);
                 }
+            }
+            if (key_str == "q" || key_str == "Q")
+                && matches!(self.engine.keyboard_mode.as_str(), "hsu" | "auto")
+                && !self.engine.is_auto_active_standard()
+            {
+                self.engine.nav_candidate_next();
+                let resp = self.engine.build_response("show_candidate_popup", "");
+                return self.snapshot_from_response(&resp);
             }
             if key_str.chars().count() == 1 {
                 let ch = key_str.chars().next().unwrap();
                 if let Some(target_idx) = self.engine.resolve_menu_quick_select_idx(ch, true) {
                     if self.engine.select_candidate(target_idx).is_some() {
                         self.engine.mode = EngineMode::Normal;
+                        self.engine.q_press_count = 0;
                         let resp = self.engine.build_response("update_candidate", "");
                         return self.finalize_engine_response(resp, false);
                     }
@@ -4056,6 +4078,7 @@ impl RuhiSession {
             if !is_nav {
                 self.engine.mode = EngineMode::Normal;
                 self.engine.candidate_target_range = None;
+                self.engine.q_press_count = 0;
             }
         }
 
@@ -7345,5 +7368,80 @@ pub(crate) mod tests {
             ruhi::router::neural_reranker::set_in_process_model(None, 4.5);
             ruhi::router::neural_reranker::set_in_process_r2l_model(None);
         }
+    }
+
+    #[test]
+    fn test_q_quick_cycle_single_char_no_panic_and_popup_advances() {
+        let Some(data_dir) = repo_data_dir() else {
+            return;
+        };
+        let tmp_dir = new_temp_user_dir("q_quick_cycle_single_char");
+        let mut cfg = RuhiSessionConfig::default();
+        cfg.chinese_keyboard_mode = "auto".to_string();
+        cfg.initial_keyboard_mode = "auto".to_string();
+        cfg.q_cycle_max = 3;
+        cfg.variant_memory_enabled = true;
+        cfg.variant_preset = "general".to_string();
+        cfg.user_data_dir = tmp_dir.to_string_lossy().to_string();
+        let mut sess = RuhiSession::new(&data_dir, cfg);
+        isolate_session_user_dir(&mut sess, &tmp_dir);
+        sess.ensure_runtime_bindings();
+
+        // 1. Fresh buffer: m + j -> 案; q#1/#2 inline cycle, q#3 opens popup, q#4..#6 advance idx, then quick-select 'a' + Return
+        let _ = sess.process_key_str("m");
+        let base = sess.process_key_str("j");
+        assert_eq!(base.composed, "案");
+
+        let q1 = sess.process_key_str("q");
+        assert_eq!(q1.action, "cycle_candidate");
+        assert!(!q1.composed.is_empty());
+
+        let q2 = sess.process_key_str("q");
+        assert_eq!(q2.action, "cycle_candidate");
+
+        let q3 = sess.process_key_str("q");
+        assert_eq!(q3.action, "show_candidate_popup");
+        assert!(q3.show_candidates);
+        assert!(q3.quick_select_active);
+
+        let q4 = sess.process_key_str("q");
+        assert_eq!(q4.action, "show_candidate_popup");
+        assert!(q4.show_candidates);
+        assert_ne!(q4.candidate_idx, q3.candidate_idx, "q#4 must advance highlight in popup");
+
+        let q5 = sess.process_key_str("q");
+        assert_eq!(q5.action, "show_candidate_popup");
+        assert_ne!(q5.candidate_idx, q4.candidate_idx, "q#5 must keep advancing highlight in popup");
+
+        let picked = sess.process_key_str("a");
+        assert!(!picked.show_candidates);
+        let committed = sess.process_key_str("Return");
+        assert!(!committed.committed_chunk.is_empty());
+
+        // 2. Comma + single char + q x 6 + quick-select 's' + Return (zero panic)
+        let _ = sess.reset();
+        for k in ["m", "j", ",", "m", "j", "q", "q", "q", "q", "q", "q", "s", "Return"] {
+            let _ = sess.process_key_str(k);
+        }
+
+        // 3. Pending path (Left + Right) + q x 6 + 'd' + Return (zero panic & advancing highlight)
+        let _ = sess.reset();
+        let _ = sess.process_key_str("m");
+        let _ = sess.process_key_str("j");
+        let _ = sess.process_key_str("Left");
+        let _ = sess.process_key_str("Right");
+        let pq1 = sess.process_key_str("q");
+        assert_eq!(pq1.action, "cycle_candidate");
+        let pq2 = sess.process_key_str("q");
+        assert_eq!(pq2.action, "cycle_candidate");
+        let pq3 = sess.process_key_str("q");
+        assert_eq!(pq3.action, "show_candidate_popup");
+        assert!(pq3.quick_select_active);
+        let pq4 = sess.process_key_str("q");
+        assert_eq!(pq4.action, "show_candidate_popup");
+        assert_ne!(pq4.candidate_idx, pq3.candidate_idx);
+        let _ = sess.process_key_str("d");
+        let p_ret = sess.process_key_str("Return");
+        assert!(!p_ret.committed_chunk.is_empty());
     }
 }

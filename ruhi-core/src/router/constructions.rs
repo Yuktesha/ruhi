@@ -937,7 +937,9 @@ impl TransitionEngine {
         // 拓撲結構 IV 雙向離合動賓中插橋接 (`V -> [Infix] -> O`)：於中綴節點即以 O(1) 前瞻確認動賓合法性，
         // 同時對同音非離合偽動詞（如 流>留、定>訂、溜>遛、案>按、路>露、上>賞）施加對稱抑制，
         // 並以多字詞吞併護欄排除非離合多字詞（如「定了一個未來」中的「未來」）。
-        if !sep_vo_trigram_fired && !prev_word.is_empty() && Self::is_vo_infix_word(curr_word) {
+        let is_direct_infix = Self::is_vo_infix_word(curr_word);
+        let is_quant_mod = !is_direct_infix && Self::is_vo_quant_mod_word(curr_word);
+        if !sep_vo_trigram_fired && !prev_word.is_empty() && (is_direct_infix || is_quant_mod) {
             let curr_shatters_compound = ctx.curr_char_len == 1
                 && dag.get(&ctx.start_idx).is_some_and(|ns| {
                     ns.iter().any(|k| k.length() >= 2 && k.weight >= 350)
@@ -949,11 +951,8 @@ impl TransitionEngine {
                         .any(|k| k.end_idx == ctx.start_idx && k.length() >= 2 && k.weight >= 350)
                 });
             if !curr_shatters_compound && !prev_shatters_compound {
-                let matches_vo_obj_at_end = |v: &str| -> bool {
-                    if !self.vo_verbs.contains(v) {
-                        return false;
-                    }
-                    dag.get(&end_idx).is_some_and(|ns| {
+                let matches_vo_obj_at = |obj_start_idx: usize, v: &str| -> bool {
+                    dag.get(&obj_start_idx).is_some_and(|ns| {
                         ns.iter().any(|m| {
                             let bing_blocked = m.word == "病"
                                 && dag.get(&m.end_idx).is_some_and(|ns2| {
@@ -972,6 +971,21 @@ impl TransitionEngine {
                             !m_subsumed
                         })
                     })
+                };
+                let matches_vo_obj_at_end = |v: &str| -> bool {
+                    if !self.vo_verbs.contains(v) {
+                        return false;
+                    }
+                    if is_direct_infix {
+                        matches_vo_obj_at(end_idx, v)
+                    } else {
+                        dag.get(&end_idx).is_some_and(|cl_ns| {
+                            cl_ns.iter().any(|cl| {
+                                Self::is_vo_classifier_word(&cl.word)
+                                    && matches_vo_obj_at(cl.end_idx, v)
+                            })
+                        })
+                    }
                 };
 
                 if matches_vo_obj_at_end(prev_word) {
@@ -19509,8 +19523,29 @@ impl TransitionEngine {
             }
         }
 
-        // B. 句末程度補語「已極」vs 並列連詞「以及」（句尾不可能出現並列連詞）
-        if matches!(curr_word, "已極" | "以及") && right_nodes.is_empty() {
+        // B. 拓撲結構 III 程度補語「已極」vs 並列連詞「以及」：
+        //    僅當左鄰確為評價／心理／程度謂詞且句尾無後接成分時（如「墮落已極」、「敗壞已極」）方偏向「已極」，
+        //    嚴禁於單獨輸入「以及」或即時串流打字尚未輸入下詞時（如「蘋果以及」）誤搶為「已極」。
+        let is_yiji_degree_pred = |w: &str| {
+            matches!(
+                w,
+                "墮落" | "敗壞" | "荒謬" | "荒唐" | "無聊" | "悲痛" | "痛恨" | "憤怒"
+                    | "疲憊" | "危險" | "嚴重" | "愚蠢" | "愚昧" | "可惡" | "可笑" | "可悲"
+                    | "可憐" | "後悔" | "懊惱" | "羞愧" | "驚訝" | "惶恐" | "焦急" | "痛苦"
+                    | "傷心" | "難過" | "失望" | "沮喪" | "厭惡" | "震驚" | "委屈" | "卑鄙"
+                    | "無恥" | "殘忍" | "囂張" | "猖狂" | "混亂" | "簡陋" | "破舊" | "奢華"
+                    | "華麗" | "醜陋" | "骯髒" | "腐敗" | "腐化" | "淒慘" | "悲慘" | "慘烈"
+                    | "惡劣" | "瘋狂" | "快樂" | "高興" | "興奮" | "滿意" | "開心" | "欣喜"
+                    | "感動" | "精彩" | "精巧" | "美麗" | "壯觀" | "稀奇" | "罕見" | "龐大"
+                    | "繁榮" | "興盛" | "複雜" | "困難" | "忙碌" | "勞累" | "睏倦" | "厭煩"
+                    | "煩躁" | "害怕" | "恐懼" | "緊張" | "慌張" | "尷尬" | "無奈" | "孤單"
+                    | "寂寞"
+            )
+        };
+        if matches!(curr_word, "已極" | "以及")
+            && right_nodes.is_empty()
+            && is_yiji_degree_pred(prev_word)
+        {
             if curr_word == "已極" {
                 bonus += 24.0;
             } else {
@@ -19918,10 +19953,31 @@ impl TransitionEngine {
     fn is_vo_infix_word(w: &str) -> bool {
         matches!(
             w,
-            "一下" | "個" | "一個" | "了" | "過" | "著" | "完" | "好"
+            "一下" | "兩下" | "個" | "一個" | "兩個" | "三個" | "幾個" | "五個"
+                | "兩件" | "三件" | "一張" | "一口" | "一陣"
+                | "了" | "過" | "著" | "完" | "好"
                 | "一頓" | "一趟" | "一場" | "一番" | "一次" | "一遍"
                 | "半天" | "一會兒" | "什麼" | "甚麼"
                 | "我" | "你" | "他" | "她" | "我的" | "你的" | "他的" | "她的"
+        )
+    }
+
+    #[inline]
+    fn is_vo_quant_mod_word(w: &str) -> bool {
+        matches!(
+            w,
+            "一" | "兩" | "二" | "三" | "四" | "五" | "六" | "七" | "八" | "九" | "十"
+                | "幾" | "百" | "千" | "萬" | "半" | "整" | "數"
+                | "無限" | "無數" | "很多" | "許多" | "好幾" | "一堆" | "無比"
+        )
+    }
+
+    #[inline]
+    fn is_vo_classifier_word(w: &str) -> bool {
+        matches!(
+            w,
+            "個" | "件" | "張" | "口" | "陣" | "下" | "次" | "遍" | "場" | "頓" | "趟"
+                | "條" | "隻" | "碗" | "杯" | "封" | "通" | "句" | "聲" | "步" | "把" | "間"
         )
     }
 }

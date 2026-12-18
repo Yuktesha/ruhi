@@ -1812,7 +1812,7 @@ fn archaic_first_char_bits() -> &'static [u64; 1024] {
                 }
             }
         }
-        for ch in ['說', '無', '上', '日', '六', '紅', '導', '滑'] {
+        for ch in ['說', '無', '上', '日', '六', '紅', '導', '滑', '見'] {
             let code = ch as u32;
             if code < 65536 {
                 bits[(code >> 6) as usize] |= 1u64 << (code & 63);
@@ -1843,7 +1843,7 @@ pub fn is_archaic_polyphonic(word: &str, bopomofo: &str) -> bool {
             return false;
         }
     }
-    if matches!((word, bopomofo), ("說", "ㄩㄝˋ") | ("說", "ㄕㄨㄟˋ") | ("無", "ㄇㄛˊ") | ("上", "ㄕㄤˇ") | ("日", "ㄇㄧˋ") | ("六", "ㄌㄨˋ") | ("紅", "ㄍㄨㄥ") | ("導", "ㄉㄠˋ") | ("滑", "ㄍㄨˇ")) { return true; }
+    if matches!((word, bopomofo), ("說", "ㄩㄝˋ") | ("說", "ㄕㄨㄟˋ") | ("無", "ㄇㄛˊ") | ("上", "ㄕㄤˇ") | ("日", "ㄇㄧˋ") | ("六", "ㄌㄨˋ") | ("紅", "ㄍㄨㄥ") | ("導", "ㄉㄠˋ") | ("滑", "ㄍㄨˇ") | ("見", "ㄒㄧㄢˋ")) { return true; }
     ARCHAIC_POLYPHONICS.binary_search_by(|&(w, b)| {
         match w.cmp(word) {
             std::cmp::Ordering::Equal => b.cmp(bopomofo),

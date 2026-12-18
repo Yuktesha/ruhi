@@ -3769,30 +3769,46 @@ impl RuhiEngine {
         out
     }
 
-    /// 自已送出文字切出 2–6 字連續基本漢字詞彙並擷取 `(word, bpm_hc, hsu_hc)`，供即時近期頭碼記憶使用（不排除 TOPIC_STOPWORDS）
+    /// 自已送出文字以動態規劃最大總權重切出 2–6 字連續基本漢字詞彙並擷取 `(word, bpm_hc, hsu_hc)`，
+    /// 避免貪婪前向切詞誤切跨詞界假詞（例如從「這已極為罕見」錯切出「已極」）。
     fn extract_recent_headcode_words(&self, text: &str) -> Vec<(String, String, String)> {
         let mut out = Vec::new();
         let mut run: Vec<char> = Vec::new();
         let flush_run = |run: &mut Vec<char>,
                          out: &mut Vec<(String, String, String)>,
                          lex: &LexiconManager| {
-            let mut pos = 0usize;
-            while pos < run.len() {
-                let mut matched_len = 0usize;
-                let max_len = 6.min(run.len() - pos);
-                for len in (2..=max_len).rev() {
-                    let cand: String = run[pos..pos + len].iter().collect();
-                    if lex.has_persistent_word(&cand) {
+            let n = run.len();
+            if n >= 2 {
+                let mut dp: Vec<(u64, usize)> = vec![(0, 1); n + 1];
+                for i in (0..n).rev() {
+                    let mut best = (dp[i + 1].0, 1usize);
+                    let max_len = 6.min(n - i);
+                    for len in 2..=max_len {
+                        let cand: String = run[i..i + len].iter().collect();
+                        if lex.has_persistent_word(&cand) {
+                            let w = lex.max_word_weight(&cand).unwrap_or(100) as u64;
+                            let edge = ((len - 1) as u64) * 500 + w;
+                            let total = edge + dp[i + len].0;
+                            if total > best.0 {
+                                best = (total, len);
+                            }
+                        }
+                    }
+                    dp[i] = best;
+                }
+                let mut pos = 0usize;
+                while pos < n {
+                    let step = dp[pos].1;
+                    if step >= 2 {
+                        let cand: String = run[pos..pos + step].iter().collect();
                         if let Some((bpm_hc, hsu_hc)) = lex.extract_word_headcodes(&cand) {
                             if !bpm_hc.is_empty() || !hsu_hc.is_empty() {
                                 out.push((cand, bpm_hc, hsu_hc));
                             }
                         }
-                        matched_len = len;
-                        break;
                     }
+                    pos += step.max(1);
                 }
-                pos += if matched_len > 0 { matched_len } else { 1 };
             }
             run.clear();
         };
@@ -10391,7 +10407,11 @@ impl RuhiEngine {
             }
             self.q_press_count += 1;
             if self.q_press_count >= self.q_popup_threshold {
-                self.mode = EngineMode::CandidatePopup;
+                if self.mode == EngineMode::CandidatePopup {
+                    self.nav_candidate_next();
+                } else {
+                    self.mode = EngineMode::CandidatePopup;
+                }
                 return self.build_response("show_candidate_popup", "");
             } else {
                 self.cycle_next_candidate();
@@ -12369,9 +12389,11 @@ impl RuhiEngine {
         );
         if !self.is_latin_mode && crate::router::cache_lm::is_valid_recent_cjk_word(accepted) {
             if let Some((bpm_hc, hsu_hc)) = self.lexicon.extract_word_headcodes(accepted) {
-                crate::router::cache_lm::record_recent_words_for_key(
+                crate::router::cache_lm::record_explicit_recent_word_for_key(
                     self.transitions.cache_lm_key(),
-                    &[(accepted.to_string(), bpm_hc, hsu_hc)],
+                    accepted,
+                    &bpm_hc,
+                    &hsu_hc,
                     now,
                 );
             }
@@ -31697,6 +31719,8 @@ mod tests {
                 (&["ㄉㄧㄥˋ", "˙ㄌㄜ", "ㄧˊ", "˙ㄍㄜ", "ㄨㄟˋ", "ㄌㄞˊ"], "定了一個未來"),
                 (&["ㄉㄤ", "ㄔㄨ", "ㄨㄛˇ", "˙ㄇㄣ", "ㄎㄞ", "ㄕˇ", "ㄕㄤˋ", "ㄌㄨˋ", "˙ㄉㄜ", "ㄕˊ", "ㄏㄡˋ"], "當初我們開始上路的時候"),
                 (&["ㄒㄧㄚˋ", "ㄘˋ", "ㄎㄞ", "ㄑㄧˇ", "ㄕˋ", "ㄔㄨㄤ", "ㄕˊ", "ㄨˊ", "ㄈㄥˋ", "ㄏㄨㄢˊ", "ㄩㄢˊ", "ㄍㄜˋ", "ㄖㄣˊ", "ㄏㄨㄚˋ", "ㄅㄢˇ", "ㄇㄧㄢˋ"], "下次開啟視窗時無縫還原個人化版面"),
+                (&["ㄉㄧㄥˋ", "ㄌㄧㄤˇ", "˙ㄍㄜ", "ㄈㄤˊ", "ㄐㄧㄢ"], "訂兩個房間"),
+                (&["ㄢˋ", "ㄨˊ", "ㄒㄧㄢˋ", "˙ㄍㄜ", "ㄗㄢˋ"], "按無限個讚"),
             ];
             for &(bpms, expected) in vo_cases {
                 assert_eq!(
@@ -31744,6 +31768,32 @@ mod tests {
                     "mode={mode}: 排程/排成雙線性分岔 `{expected}`"
                 );
             }
+
+            // 4. 串流打字「以及」vs「已極」保護 + 動態規劃近期頭碼切詞防跨界偽詞
+            let yiji_cases: &[(&[&str], &str)] = &[
+                (&["ㄧˇ", "ㄐㄧˊ"], "以及"),
+                (&["ㄆㄧㄥˊ", "ㄍㄨㄛˇ", "ㄧˇ", "ㄐㄧˊ"], "蘋果以及"),
+                (&["ㄆㄧㄥˊ", "ㄍㄨㄛˇ", "ㄧˇ", "ㄐㄧˊ", "ㄒㄧㄤ", "ㄐㄧㄠ"], "蘋果以及香蕉"),
+                (&["ㄉㄨㄛˋ", "ㄌㄨㄛˋ", "ㄧˇ", "ㄐㄧˊ"], "墮落已極"),
+                (&["ㄅㄞˋ", "ㄏㄨㄞˋ", "ㄧˇ", "ㄐㄧˊ"], "敗壞已極"),
+            ];
+            for &(bpms, expected) in yiji_cases {
+                assert_eq!(
+                    type_bpm(&mut engine, use_hsu, bpms),
+                    expected,
+                    "mode={mode}: 以及/已極串流雙模態測試 `{expected}`"
+                );
+            }
+            let recent = engine.extract_recent_headcode_words("這已極為罕見");
+            let words: Vec<&str> = recent.iter().map(|(w, _, _)| w.as_str()).collect();
+            assert!(
+                !words.contains(&"已極"),
+                "mode={mode}: DP 切詞絕不可從「這已極為罕見」切出跨界偽詞「已極」: {words:?}"
+            );
+            assert!(
+                words.contains(&"極為"),
+                "mode={mode}: DP 切詞應正確保留「極為」: {words:?}"
+            );
         }
     }
 }

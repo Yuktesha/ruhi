@@ -692,8 +692,11 @@ impl VariantPrefsState {
             let mut matched_end: Option<usize> = None;
             'doublet_loop: for def in DOUBLETS {
                 let len = def.a.chars().count();
+                if len == 0 || len > n {
+                    continue;
+                }
                 let min_start = i.saturating_sub(len - 1);
-                let max_start = i.min(n.saturating_sub(len));
+                let max_start = i.min(n - len);
                 for start in min_start..=max_start {
                     let end = start + len;
                     let raw_sub: String = raw_chars[start..end].iter().collect();
@@ -1188,6 +1191,19 @@ mod tests {
         record_sentence_span_diffs_for_key(key, "我們在台灣生活", "我們在臺灣生活", 1_700_000_300);
         assert_eq!(score_word_for_key(key, "臺灣"), 24.0);
         assert_eq!(score_word_for_key(key, "台灣"), -24.0);
+
+        remove_key(key);
+    }
+
+    #[test]
+    fn test_record_sentence_span_diffs_short_1char_2char_no_panic() {
+        let key = 0xDEAD_1007usize;
+        remove_key(key);
+        set_key_config(key, true, VariantPreset::General);
+
+        // 單字與雙字改字不得因 DOUBLETS 長度 3 > 字串長度 n 而切片越界崩潰
+        record_sentence_span_diffs_for_key(key, "案", "岸", 1_700_000_400);
+        record_sentence_span_diffs_for_key(key, "測試", "測驗", 1_700_000_401);
 
         remove_key(key);
     }

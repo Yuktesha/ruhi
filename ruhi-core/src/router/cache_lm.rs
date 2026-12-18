@@ -36,6 +36,8 @@ const SENTENCE_TOTAL_CLAMP: f64 = 32.0;
 const MAX_ENTRIES_PER_TABLE: usize = 2048;
 const MAX_RECENT_WORDS: usize = 256;
 const RECENT_WORD_HALF_LIFE_SECS: f64 = 7.0 * 86_400.0;
+const PASSIVE_RECENT_WORD_HALF_LIFE_SECS: f64 = 15.0 * 60.0;
+const RECENT_WORD_MIN_EMIT_SCORE: f64 = 900.0;
 const PRUNE_MIN_ABS_STRENGTH: f64 = 0.25;
 const RELOAD_THROTTLE_SECS: u64 = 2;
 const COMPETITIVE_RIGHT_MIN_WEIGHT: u32 = 100;
@@ -53,6 +55,7 @@ pub struct RecentWordEntry {
     pub hsu_hc: String,
     pub last_ts: u64,
     pub hits: u32,
+    pub explicit: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -175,7 +178,12 @@ fn apply_delta<K>(
         hits: 0,
     });
     let cur = decayed_strength(entry, now_secs);
-    let updated = (cur + delta).clamp(neg_cap, pos_cap) as f32;
+    let base = if (cur > 0.0 && delta < 0.0) || (cur < 0.0 && delta > 0.0) {
+        0.0
+    } else {
+        cur
+    };
+    let updated = (base + delta).clamp(neg_cap, pos_cap) as f32;
     entry.strength = updated;
     entry.last_ts = now_secs;
     entry.hits = entry.hits.saturating_add(1);
@@ -230,8 +238,15 @@ impl ContextualCacheLm {
                 .iter()
                 .map(|(w, e)| {
                     let dt = now_secs.saturating_sub(e.last_ts) as f64;
-                    let score = (1.0 + (e.hits.min(20) as f64) * 0.05)
-                        * 0.5_f64.powf(dt / RECENT_WORD_HALF_LIFE_SECS);
+                    let hl = if e.explicit {
+                        RECENT_WORD_HALF_LIFE_SECS
+                    } else {
+                        PASSIVE_RECENT_WORD_HALF_LIFE_SECS
+                    };
+                    let tier = if e.explicit { 10.0 } else { 1.0 };
+                    let score = tier
+                        * (1.0 + (e.hits.min(20) as f64) * 0.05)
+                        * 0.5_f64.powf(dt / hl);
                     (w.clone(), score, e.last_ts)
                 })
                 .collect();
@@ -303,9 +318,14 @@ impl ContextualCacheLm {
         if rejected == accepted || !is_valid_cjk_word(rejected) || !is_valid_cjk_word(accepted) {
             return;
         }
+        let evicted_recent = self.tables.recent_words.remove(rejected).is_some();
         let left_ch = last_cjk_char(prev_ctx);
         let right_ch = first_cjk_char(next_ctx);
         if left_ch.is_empty() && right_ch.is_empty() {
+            if evicted_recent {
+                self.dirty = true;
+                self.rebuild_known_words_and_snapshot(now_secs);
+            }
             return;
         }
         self.record_pair_with_deltas(
@@ -362,6 +382,9 @@ impl ContextualCacheLm {
             let cor_span: String = cor_chars[s..e].iter().collect();
             if !is_valid_cjk_word(&raw_span) || !is_valid_cjk_word(&cor_span) {
                 continue;
+            }
+            if self.tables.recent_words.remove(&raw_span).is_some() {
+                mutated = true;
             }
             let left_ch = if s > 0 && is_cjk_char(cor_chars[s - 1]) {
                 cor_chars[s - 1].to_string()
@@ -453,6 +476,7 @@ impl ContextualCacheLm {
             if kind == "W" {
                 let bpm_hc = left;
                 let hsu_hc = right;
+                let strength = parts[4].parse::<f32>().unwrap_or(1.0);
                 let Ok(last_ts) = parts[5].parse::<u64>() else {
                     continue;
                 };
@@ -467,6 +491,7 @@ impl ContextualCacheLm {
                             hsu_hc: hsu_hc.to_string(),
                             last_ts,
                             hits,
+                            explicit: strength >= 1.5,
                         },
                     );
                 }
@@ -566,9 +591,10 @@ impl ContextualCacheLm {
         let mut w_rows: Vec<_> = self.tables.recent_words.iter().collect();
         w_rows.sort_by(|a, b| a.0.cmp(b.0));
         for (w, e) in w_rows {
+            let tier_val = if e.explicit { "2.0000" } else { "1.0000" };
             buf.push_str(&format!(
-                "W\t{}\t{}\t{}\t1.0000\t{}\t{}\n",
-                e.bpm_hc, w, e.hsu_hc, e.last_ts, e.hits
+                "W\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                e.bpm_hc, w, e.hsu_hc, tier_val, e.last_ts, e.hits
             ));
         }
 
@@ -878,6 +904,7 @@ pub fn record_recent_words_for_key(
                         hsu_hc: hsu_hc.clone(),
                         last_ts: now_secs,
                         hits: 1,
+                        explicit: false,
                     },
                 );
             }
@@ -887,6 +914,45 @@ pub fn record_recent_words_for_key(
             lm.dirty = true;
             lm.rebuild_known_words_and_snapshot(now_secs);
         }
+    }
+}
+
+pub fn record_explicit_recent_word_for_key(
+    key: usize,
+    word: &str,
+    bpm_hc: &str,
+    hsu_hc: &str,
+    now_secs: u64,
+) {
+    if !is_valid_recent_cjk_word(word) || (bpm_hc.is_empty() && hsu_hc.is_empty()) {
+        return;
+    }
+    if let Ok(mut map) = store().write() {
+        let lm = map.entry(key).or_default();
+        if let Some(old) = lm.tables.recent_words.get_mut(word) {
+            old.last_ts = now_secs.max(old.last_ts);
+            old.hits = old.hits.saturating_add(1);
+            old.explicit = true;
+            if old.bpm_hc.is_empty() && !bpm_hc.is_empty() {
+                old.bpm_hc = bpm_hc.to_string();
+            }
+            if old.hsu_hc.is_empty() && !hsu_hc.is_empty() {
+                old.hsu_hc = hsu_hc.to_string();
+            }
+        } else {
+            lm.tables.recent_words.insert(
+                word.to_string(),
+                RecentWordEntry {
+                    bpm_hc: bpm_hc.to_string(),
+                    hsu_hc: hsu_hc.to_string(),
+                    last_ts: now_secs,
+                    hits: 1,
+                    explicit: true,
+                },
+            );
+        }
+        lm.dirty = true;
+        lm.rebuild_known_words_and_snapshot(now_secs);
     }
 }
 
@@ -908,9 +974,17 @@ fn collect_recent_headcode_matches(
             continue;
         }
         let dt = now_secs.saturating_sub(e.last_ts) as f64;
-        let decay = 0.5_f64.powf(dt / RECENT_WORD_HALF_LIFE_SECS);
-        let fresh_boost = if dt <= 600.0 { 2_000.0 } else { 0.0 };
-        let score = (10_000.0 + fresh_boost + (e.hits.min(20) as f64) * 50.0) * decay;
+        let score = if e.explicit {
+            let decay = 0.5_f64.powf(dt / RECENT_WORD_HALF_LIFE_SECS);
+            let fresh_recency = 2_000.0 * 0.5_f64.powf(dt / 300.0);
+            (10_000.0 + fresh_recency + (e.hits.min(10) as f64) * 10.0) * decay
+        } else {
+            let decay = 0.5_f64.powf(dt / PASSIVE_RECENT_WORD_HALF_LIFE_SECS);
+            1_600.0 * decay
+        };
+        if score < RECENT_WORD_MIN_EMIT_SCORE {
+            continue;
+        }
         hits.push((w.clone(), score, e.last_ts));
     }
     hits.sort_by(|a, b| {
@@ -1214,6 +1288,92 @@ mod tests {
 
         remove_key(key_w);
         remove_key(key_r);
+        let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn test_recent_words_explicit_vs_passive_decay_eviction_and_single_shot_reversal() {
+        let key = 0xDEAD_BEEF_0012usize;
+        remove_key(key);
+        let tmp = std::env::temp_dir().join(format!(
+            "ruhi_cache_lm_explicit_passive_{}.tsv",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&tmp);
+        bind_path_for_key(key, &tmp);
+
+        let t0 = 1_700_000_000u64;
+        // 1. Passive word gets recorded via commit, decays below emit threshold after 30 min
+        record_recent_words_for_key(
+            key,
+            &[("已極".to_string(), "ㄧㄐ".to_string(), "ej".to_string())],
+            t0,
+        );
+        let passive_now = lookup_recent_headcodes_for_key(key, &["ㄧㄐ".to_string()], 2, t0 + 10);
+        assert_eq!(passive_now.first().map(|(w, _)| w.as_str()), Some("已極"));
+        let passive_after_30m =
+            lookup_recent_headcodes_for_key(key, &["ㄧㄐ".to_string()], 2, t0 + 1800);
+        assert!(
+            passive_after_30m.is_empty(),
+            "passive W row must decay out within 30m, got {passive_after_30m:?}"
+        );
+
+        // 2. Explicit selection beats higher-hit passive word immediately & survives roundtrip
+        for i in 0..5 {
+            record_recent_words_for_key(
+                key,
+                &[("已極".to_string(), "ㄧㄐ".to_string(), "ej".to_string())],
+                t0 + 100 + i,
+            );
+        }
+        record_explicit_recent_word_for_key(key, "以及", "ㄧㄐ", "ej", t0 + 105);
+        let both = lookup_recent_headcodes_for_key(key, &["ㄧㄐ".to_string()], 2, t0 + 106);
+        assert_eq!(both.first().map(|(w, _)| w.as_str()), Some("以及"));
+
+        flush_if_dirty_for_key(key);
+        let key_reloaded = 0xDEAD_BEEF_0013usize;
+        remove_key(key_reloaded);
+        bind_path_for_key(key_reloaded, &tmp);
+        let reloaded_hits =
+            lookup_recent_headcodes_for_key(key_reloaded, &["ej".to_string()], 2, t0 + 106);
+        assert_eq!(reloaded_hits.first().map(|(w, _)| w.as_str()), Some("以及"));
+
+        // 3. Correcting 已極 -> 以及 evicts 已極 from recent_words even with empty prev/next context
+        record_correction_for_key(key, "", "已極", "以及", "", t0 + 110);
+        let after_evict = lookup_recent_headcodes_for_key(key, &["ㄧㄐ".to_string()], 2, t0 + 111);
+        assert!(
+            !after_evict.iter().any(|(w, _)| w == "已極"),
+            "rejected word must be evicted from recent_words: {after_evict:?}"
+        );
+
+        // 4. Single-shot preference reversal on T/L/R entries (flips sign on 1st correction)
+        record_correction_for_key(key, "果", "已極", "以及", "香", t0 + 200);
+        record_correction_for_key(key, "果", "已極", "以及", "香", t0 + 201);
+        record_correction_for_key(key, "果", "以及", "已極", "香", t0 + 202);
+        let snap = snapshot_if_non_empty(key).unwrap();
+        let e_reverted_acc = snap
+            .tables
+            .trigrams
+            .get(&("果".to_string(), "已極".to_string(), "香".to_string()))
+            .unwrap();
+        let e_reverted_rej = snap
+            .tables
+            .trigrams
+            .get(&("果".to_string(), "以及".to_string(), "香".to_string()))
+            .unwrap();
+        assert!(
+            e_reverted_acc.strength > 0.0,
+            "single correction must immediately flip accepted positive, got {}",
+            e_reverted_acc.strength
+        );
+        assert!(
+            e_reverted_rej.strength < 0.0,
+            "single correction must immediately flip rejected negative, got {}",
+            e_reverted_rej.strength
+        );
+
+        remove_key(key);
+        remove_key(key_reloaded);
         let _ = fs::remove_file(&tmp);
     }
 }
