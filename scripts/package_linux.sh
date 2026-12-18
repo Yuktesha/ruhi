@@ -96,8 +96,8 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
     echo "[*] 1/4 編譯 ruhi-session (libruhi_session.so)..."
     cargo build --release --manifest-path "$ROOT/ruhi-session/Cargo.toml"
 
-    echo "[*] 2/4 編譯 ruhi-core 神經重排守護進程 (ruhi_reranker) 與原生 IBus 引擎 (ibus-engine-ruhi)..."
-    cargo build --release --manifest-path "$ROOT/ruhi-core/Cargo.toml" --bin ruhi_reranker
+    echo "[*] 2/4 編譯 ruhi-core 雙專家神經重排守護進程 (ruhi_reranker --features gpu-wgpu) 與原生 IBus 引擎 (ibus-engine-ruhi)..."
+    cargo build --release --manifest-path "$ROOT/ruhi-core/Cargo.toml" --bin ruhi_reranker --features gpu-wgpu
     cargo build --release --manifest-path "$ROOT/ruhi-linux/ibus-rs/Cargo.toml"
 
     if [ -f "$ROOT/ruhi_lexicon/data/longkan.tsv" ] && { [ ! -f "$ROOT/ruhi_lexicon/data/longkan.bin" ] || [ "$ROOT/ruhi_lexicon/data/longkan.tsv" -nt "$ROOT/ruhi_lexicon/data/longkan.bin" ]; }; then

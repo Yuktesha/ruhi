@@ -1,4 +1,4 @@
-# RuhI 現況交接書（v0.9.26.12.18｜2026-12-18 Windows 定版打包暨雙系統補編接力）
+# RuhI 現況交接書（v0.9.26.12.18｜2026-12-18 三平台聯合發布整備完成）
 
 > 本文件為每次新對話啟動時應優先閱讀的單一權威實況摘要，取代過時之過渡期筆記。  
 > 更早期歷程仍留存於 [`CHANGELOG.md`](../CHANGELOG.md) 與 [`RUHI_V1_BENCHMARK_REPORT.md`](RUHI_V1_BENCHMARK_REPORT.md)，使用者操作手冊請見 [`USER_MANUAL.md`](USER_MANUAL.md)。
@@ -7,7 +7,7 @@
 
 ## 一、目前穩定基準點（Milestone Snapshot）
 
-- **目前釋出／交接基準**：已於 Windows 端完成 **`v0.9.26.12.18`** 跨平台版號對齊、`glmb.rs` Windows `Mmap` 測試修復、`BiSem-70M`（`bisem_zh_tw.glmb`）雙專家隨包封裝、全套單元測試與品質閘門驗證，並產出 Windows Portable ZIP 與 Inno Setup 安裝程式存入共用發佈暫存槽 `E:\releases\ruhi\v0.9.26.12.18\`，待切至 Ubuntu 端補齊 Linux（`.tar.gz` / `.deb`）與 Android（`.apk`，`versionCode = 18`）後統一發佈。
+- **目前釋出基準（`RuhI v0.9.26.12.18` 三平台齊備，待指示發布 GitHub Release）**：Windows 端已產出 Portable ZIP 與 Inno Setup 安裝程式；Ubuntu 端接手補齊 `ruhi-android`（外接鍵盤手機／平板自動切換、底部 35% 封頂停駐與所見即所得 `0.90×–1.60×` 行距微調，`e0aa555` / `6850725`，`59 passed`）並於全套品質閘門（`ruhi-core` 418、`gpu-wgpu` `glmb` 3、`ruhi-session` 49、`ruhi-settings` 35、`ibus-rs` 5、`ruhi_eval --gate PASS`、`_lib_rs` 56）通過後，完成 Linux（`gpu-wgpu` 啟用之 `.tar.gz` ＋ `.deb`）與 Android（`arm64.apk`，`versionCode = 18`）補編，三平台產物及統一 `SHA256SUMS.txt`、`RELEASE_NOTES_v0.9.26.12.18.md` 皆已存入共用發佈暫存槽 `RUHOS_SSD/releases/ruhi/v0.9.26.12.18/`。
 - **2026-12-17 活躍雙向神經模型與詞庫執行期產物（已暫存至 `E:\models\ruhi\` / `RUHOS_SSD/models/ruhi/`，附 `SHA256SUMS.txt`）**：
   - **正向主專家 (`Deep-XL 105M L2R Q8`, `rlnm_zh_tw.bin`)**：SHA-256 `0a76c67103dea11544dfa2bb93fe11d21ae2fc8d7d0d8465dedbeeef3f6ebfc9`
   - **逆向主專家 (`Deep-XL 105M R2L Q8`, `rlnm_zh_tw_r2l.bin`)**：SHA-256 `b58f7fe9693fb576e56669e47d24c3f3ce3fdf963f88f4a481cb8588eef2ed93`
@@ -108,3 +108,6 @@
    - **跨平台架構與體驗**：完成 [`desk_ui.rs`](../ruhi-core/src/desk_ui.rs) 共用抽象層、零 Python 原生 Rust `ibus-rs` 引擎、[`atg_lib::platform`](../ruhi-settings/atg_lib/src/platform/mod.rs) OS 方言翻譯層、外部貼上與 `Shift+Tab` 全句聯合重算、`mmap_core` 跨詞查詢修復、`一一`／`更近(了)一步` 語意修正，以及 Linux `ruhi-reload`（含 GNOME 桌面捷徑）。
    - **GOLD 階層式神經架構 Stage 0–6**：實作 `GLMH0001`/`GLMF0001` 與 `GLMB0001`（`wgpu` DX12/Vulkan/Metal GPU ＋ CPU SIMD 雙後端）、`Deep-XL 105M` ＋ `BiSem-70M` 雙專家側車、`user_sem_profile.rsem` 雙層個人化自建詞庫與白話設定 UI、以及 Stage 6 Opt-In 匿名群集演化與 `OFFICIAL_MANAGED` 非破壞性接管。
    - **Windows Portable / 安裝版單一權威路徑修正（回應 `@sandcloud25` 回報）**：拔除 `config_sync.rs` 硬編碼 `C:\ATGprjs\ruhi` 回退並對齊 `ruhi-tsf/src/service.rs` 五階路徑解析（零 COM ABI 變動），同步強化 `package_release.py`、`一鍵安裝.ps1`、`一鍵解除安裝.ps1` 與 `ruhi_setup.iss` 的搬移卸載與殘留登錄碼清理。
+5. **`2026-12-18` `v0.9.26.12.18` Ubuntu 接力 Android 外接鍵盤深化與三平台發佈彙整（待確認推送 GitHub）**：
+   - **Android 體驗優化（`e0aa555` / `6850725`）**：加入 `DeskDisplayModeResolver`（`smallestScreenWidthDp >= 600` 或外接第二螢幕判定平板採浮動、手機自動底部停駐推擠視窗）、`DockedHardwareDeskBudgetCalculator` 嚴格 `35%` 高度封頂、`InputDeskView.applyDeskTextTypography` 共用絕對像素 `lineHeight` 與設定頁 `AndroidView(TextView)` `0.90×–1.60×` 即時行距預覽，並透過 `GSConnect` 實機於 LINE 驗證通過。
+   - **Linux `gpu-wgpu` 齊步與統一發布槽整備**：[`scripts/package_linux.sh`](../scripts/package_linux.sh) 啟用 `ruhi_reranker --features gpu-wgpu`，並產出三平台完整發佈檔、`RELEASE_NOTES_v0.9.26.12.18.md` 與 `SHA256SUMS.txt` 備妥待命於 `RUHOS_SSD/releases/ruhi/v0.9.26.12.18/`。

@@ -4,13 +4,13 @@
 ### Responsive Universal Human Input — Native Open-Source IME (Rust + GOLD)
 
 > **「如雲行水流自在歡喜」**  
-> **RuhI**（**R**esponsive **U**niversal **H**uman **I**nput，梵語字根 *Ruh / Rūhi* 意為「萌芽、生長、向上攀升」），是一款結合 Rust 原生系統架構與 GOLD 金語言核心打造的次世代自適應通用人本輸入法與語意調校系統；**現推進至 `v0.9.26.12.18`（`2026-12-18`），導入 `desk_ui` 跨平台輸入座共用抽象層、零 Python 原生 Rust `ibus-rs` 引擎、GOLD 階層式雙專家神經架構（`Deep-XL 105M` ＋ `BiSem-70M` `wgpu` DX12/Vulkan GPU 與 CPU SIMD 雙後端）、Stage 5 雙層自建詞庫與漸進式個人語意圖譜（`user_sem_profile.rsem`）、Stage 6 Opt-In 匿名群集演化與 `OFFICIAL_MANAGED` 非破壞性接管，並強化 Windows Portable 單一權威路徑與安裝／卸載清理**，備妥跨平台安裝包暨完整開源原始碼。
+> **RuhI**（**R**esponsive **U**niversal **H**uman **I**nput，梵語字根 *Ruh / Rūhi* 意為「萌芽、生長、向上攀升」），是一款結合 Rust 原生系統架構與 GOLD 金語言核心打造的次世代自適應通用人本輸入法與語意調校系統；**現推進至 `v0.9.26.12.18`（`2026-12-18`），導入 `desk_ui` 跨平台輸入座共用抽象層、零 Python 原生 Rust `ibus-rs` 引擎、GOLD 階層式雙專家神經架構（`Deep-XL 105M` ＋ `BiSem-70M` `wgpu` DX12/Vulkan GPU 與 CPU SIMD 雙後端）、Stage 5 雙層自建詞庫與漸進式個人語意圖譜（`user_sem_profile.rsem`）、Stage 6 Opt-In 匿名群集演化與 `OFFICIAL_MANAGED` 非破壞性接管、Windows Portable 單一權威路徑暨卸載清理、以及 Android 外接鍵盤手機／平板自動切換（手機底部 35% 封頂停駐＋所見即所得行距自訂）**，備妥跨平台安裝包暨完整開源原始碼。
 
 [![Version](https://img.shields.io/badge/version-v0.9.26.12.18-blue.svg)]()
 [![Rust + GOLD](https://img.shields.io/badge/language-Rust%20%2B%20GOLD-orange.svg)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%2011%2F10%20%7C%20Linux%20(IBus%2FFcitx5)%20%7C%20Android%20(v0.9.26.12.18)%20%7C%20macOS%20(Source)-blue.svg)]()
 [![License](https://img.shields.io/badge/license-Apache%202.0-green.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-458%20passed-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/tests-569%20passed%20%2B%2050%20Win%20TSF-brightgreen.svg)]()
 [![LINE OpenChat](https://img.shields.io/badge/LINE%20%E7%A4%BE%E7%BE%A4-%E5%A6%82%E5%96%9C%E9%80%9A%E7%94%A8%E6%99%BA%E6%85%A7%E5%9E%8B%E8%BC%B8%E5%85%A5%E6%B3%95-00C300.svg)](https://line.me/ti/g2/iyLVoHye-Ho49K9SzQBaftTgFzej7stw9S1jSw?utm_source=invitation&utm_medium=link_copy&utm_campaign=default)
 
 </div>
@@ -71,7 +71,7 @@
 **如喜注音從誕生之初，便選擇了獨樹一幟的第三條正道——全面從「形式語言學與漢語構式語法」切入：**
 * **打字當下 100% 語言學結構解碼（毫秒級確定性反應、零顯卡負擔）**：將中央研究院《漢語知識標記語料庫（Sinica Corpus）》動詞論元結構、呂叔湘《現代漢語八百詞》虛詞呼應網、Li & Thompson 準分裂句焦點構式，化為引擎內建的 **多維語法槽位陣列（$A_{\text{array}} \times B_{\text{array}}$）**。引擎是因為真正理解漢語的「詞類、主謂賓搭配與句法構式」，才能在毫秒間精準分辨「在／再」、「的／得／地」、「心裡／心理」、「小時候／兩小時後」、「戴口罩／帶口罩」、「權利／權力」、「買的是／買的試」等二十餘組同音難題。
 * **AI 是幕後的「語言學分析師」，而非前台搶方向盤的打字員**：使用者可於 `ruhi-settings` 偏好設定中心啟用 Zero-PII 隱私過濾並回饋匿名對照雙句；透過神經符號分析與語意閘門將問題提煉為**可解釋、可舉一反三的形式化語法構式規則**，並經過記憶體內 **Viterbi 三重零迴歸沙盒** 驗證後寫入詞庫，讓日常打字永遠保持純粹、極速與 100% 可預期。
-* **選配離線輕量神經重排（`v0.9.26.12.16` `ruhi_reranker` ＋ 雙向 `C6` `RLNM0001`）**：預設維持上述純語言學＋詞三元離線管線（零背景行程）；如需進一步提升長句與跨句語境準確率，可於安裝程式或偏好設定中心一鍵啟用純 Rust 雙向 `C6-L2R-32k + C6-R2L-32k` INT8 離線因果字元 Transformer（單向 `22,847,208` 位元組、`22.59M` 參數、無須 GPU，含 AArch64 NEON SIMD 加速、跨句前文 KV 快取、七特徵融合與多樣化繞道重組，8 執行緒雙向微基準實測 `p50 = 12.55 ms / p95 = 31.27 ms`、`35 ms` 硬逾時安全回退），將 `dev.tsv` 雙向神經 CER 壓低至 **`1.81%`**（整句命中 **`85.58%`**，離線 `3.09%`）；既有凍結基準內部盲測 `test.tsv` 相對降錯 **`39.93%`**（`2.58%`）、外部盲測 `typing_tw.tsv` 相對降錯 **`32.32%`**（`6.10%`）（詳見 [`docs/RUHI_V1_BENCHMARK_REPORT.md`](docs/RUHI_V1_BENCHMARK_REPORT.md) 與 [`docs/RUHI_V1_NEURAL_RERANKER_SPEC.md`](docs/RUHI_V1_NEURAL_RERANKER_SPEC.md)）。
+* **選配離線輕量神經重排（`v0.9.26.12.18` `ruhi_reranker` ＋ `Deep-XL 105M` 雙向主專家 ＋ `BiSem-70M` 詞性語意專家）**：預設維持上述純語言學＋詞三元離線管線（零背景行程）；如需進一步提升長句與跨句語境準確率，可於安裝程式或偏好設定中心一鍵啟用純 Rust `wgpu`（DX12／Vulkan GPU 與 CPU SIMD 雙後端自動降級）雙專家離線側車——結合雙向 **`Deep-XL 105M` (`GLMH0001` L2R + R2L)** 與 **`BiSem-70M` (`GLMB0001`)** `ProbeSlotPos`（`RNP1 → RNP2`）非同步詞性語意探針，維持 **`35 ms`** 硬逾時安全邊界。（`v0.9.26.12.16` 既有 `C6` CPU 基準：`dev.tsv` 雙向 CER **`1.81%`**、整句 **`85.58%`**，`test.tsv` 相對降錯 **`39.93%`**、`typing_tw.tsv` 相對降錯 **`32.32%`**；詳見 [`docs/RUHI_V1_BENCHMARK_REPORT.md`](docs/RUHI_V1_BENCHMARK_REPORT.md) 與 [`docs/RUHI_V1_NEURAL_RERANKER_SPEC.md`](docs/RUHI_V1_NEURAL_RERANKER_SPEC.md)。）
 * **7 合 1 跨輸入法反查教練**：想邊打注音邊學龍龕、四角號碼、行列 30 或倉頡？可在輸入座開啟即時反查提示，或一鍵開啟 [🎬 4K 跨輸入法互動查碼與拆碼教學工作台](docs/ruhi_interactive_workbench.html)，輸入整串句子即可同屏對照七種輸入法的拆解步驟。
 
 ---

@@ -18,6 +18,14 @@
 - **單一五階設定路徑解析與安裝防呆（[`config_sync.rs`](ruhi-settings/src/config_sync.rs)、[`service.rs`](ruhi-tsf/src/service.rs)、[`package_release.py`](scripts/package_release.py)、[`一鍵安裝.ps1`](scripts/一鍵安裝.ps1)、[`一鍵解除安裝.ps1`](scripts/一鍵解除安裝.ps1)、[`ruhi_setup.iss`](installer/ruhi_setup.iss)）**：移除硬編碼開發路徑回退，Portable 壓縮包具象化初始設定檔，安裝／搬移／解除安裝徹底反註冊舊版 DLL 並清理殘留 `CLSID`／`TIP`／`Assemblies`／`SortOrder` 機碼。
 - **Windows 測試修復（[`glmb.rs`](ruhi-core/src/router/glmb.rs)）**：修正 `test_glmb0001_synthetic_q8_and_q4k_roundtrip_and_checksum` 在覆寫損毀位元組前先 `drop(model)` 釋放 `Mmap` 映射，消除 Windows 錯誤碼 `1224`。
 
+### 📱 Android 外接鍵盤底部固定停駐與所見即所得行距微調（`versionCode = 18`）
+- **手機／平板自動偵測與獨立選擇（[`DeskPositionCalculator.kt`](ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/ui/DeskPositionCalculator.kt)、[`RuhiPrefs.kt`](ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/config/RuhiPrefs.kt)、[`RuhiInputMethodService.kt`](ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/service/RuhiInputMethodService.kt)）**：以 `smallestScreenWidthDp >= 600` 或外接第二螢幕（如 DeX）自動辨識平板／大螢幕，預設模式切換為 `auto`（手機自動採底部停駐固定區域推擠視窗、平板與大螢幕自動採游標浮動），並於偏好設定提供 4 項獨立切換與一次性升級遷移。
+- **方案 B 精簡待機＋最高螢幕 35% 封頂（[`InputDeskView.kt`](ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/ui/InputDeskView.kt)）**：外接鍵盤於底部停駐時僅維持單行微狀態列保留視野，組字與候選字區動態分配並嚴格限制於螢幕高度 `35%` 以內（`DockedHardwareDeskBudgetCalculator`），超長內容於內部捲動，不遮擋通訊／編輯視窗原文。
+- **組字區行距自訂與 100% 所見即所得預覽（[`InputDeskView.kt`](ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/ui/InputDeskView.kt)、[`MainActivity.kt`](ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/MainActivity.kt)）**：抽離共用 `applyDeskTextTypography` 精準設定 `TextView.lineHeight`（停用 `includeFontPadding` 與 `isFallbackLineSpacing`），提供 `0.90× ～ 1.60×`（每階 `5%`，預設 `1.15×`）滑桿微調，並以真正 `AndroidView(TextView)` 驅動設定頁即時預覽；Android 單元測試 **59 passed; 0 failed**。
+
+### 🧪 `v0.9.26.12.18` 雙系統品質驗證總結
+- **跨平台全套測試與閘門通過**：`lint_scoring_rules.py` **`0` 違規**、雙份 `lexicon_core.tsv` 位元組完全一致；Windows 端 `ruhi-tsf` **`50 passed; 0 failed`**；Ubuntu 端實測 `ruhi-core --lib` **`418 passed; 0 failed; 9 ignored`**、`ruhi-core --features gpu-wgpu --lib glmb` **`3 passed; 0 failed`**、`ruhi-session --lib` **`49 passed; 0 failed`**、`ruhi-settings` **`35 passed; 0 failed`**、`ibus-rs` **`5 passed; 0 failed`**、`ruhi-android` **`59 passed; 0 failed`**（Ubuntu／Android 合計 **569 passed**）、`ruhi_eval --set dev --gate` **`PASS`**（離線 CER `3.09%` / `1,387` 字錯 / 整句 `76.46%`）。
+
 ## v0.9.26.12.16 (2026-12-16) — Linux UX 深化、Windows 輸入座視覺與螢幕邊緣對齊暨 Android 可旋轉鍵盤完善
 
 ### 🐧 Linux IBus / Wayland 與偏好設定中心精進
