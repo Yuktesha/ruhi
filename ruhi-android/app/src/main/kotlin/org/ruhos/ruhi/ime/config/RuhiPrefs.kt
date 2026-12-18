@@ -26,9 +26,13 @@ data class RuhiImeSettings(
   val softKeyboardForceRotateLandscape: Boolean = true,
   val softKeyboardLandscapeSplitMode: String = SOFT_KB_LANDSCAPE_SPLIT_RIGHT,
   val softKeyboardAutoHeadcodeCandidates: Boolean = true,
-  val hardwareSendShortcut: String = HARDWARE_SEND_CTRL_ENTER,
+  val hardwareSendShortcut: String = HARDWARE_SEND_CTRL_OR_FN_ENTER,
+  val hardwareSendStrategy: String = HARDWARE_SEND_STRATEGY_AUTO,
   val clipboardHistoryEnabled: Boolean = true,
   val deskDisplayMode: String = DESK_MODE_AUTO,
+  val deskAppAwareAutoSwitch: Boolean = true,
+  val perAppDeskModes: Map<String, String> = emptyMap(),
+  val perAppSendStrategies: Map<String, String> = emptyMap(),
   val deskFontSizeSp: Int = 22,
   val candidateFontSizeSp: Int = 20,
   val deskLineSpacingPercent: Int = DESK_LINE_SPACING_DEFAULT_PERCENT,
@@ -43,13 +47,28 @@ data class RuhiImeSettings(
   val isFloatingDesk: Boolean
     get() = deskDisplayMode == DESK_MODE_CURSOR_FOLLOW || deskDisplayMode == DESK_MODE_FLOATING
 
-  fun effectiveDeskDisplayMode(isTabletOrLargeScreen: Boolean): String =
-    org.ruhos.ruhi.ime.ui.DeskDisplayModeResolver.resolve(deskDisplayMode, isTabletOrLargeScreen)
+  fun effectiveDeskDisplayMode(
+    isTabletOrLargeScreen: Boolean,
+    packageName: String = "",
+  ): String =
+    org.ruhos.ruhi.ime.ui.DeskDisplayModeResolver.resolve(
+      configuredMode = deskDisplayMode,
+      isTabletOrLargeScreen = isTabletOrLargeScreen,
+      appAwareAutoSwitch = deskAppAwareAutoSwitch,
+      packageName = packageName,
+      perAppDeskModes = perAppDeskModes,
+    )
 
-  fun isFloatingDeskFor(isTabletOrLargeScreen: Boolean): Boolean =
+  fun isFloatingDeskFor(
+    isTabletOrLargeScreen: Boolean,
+    packageName: String = "",
+  ): Boolean =
     org.ruhos.ruhi.ime.ui.DeskDisplayModeResolver.isFloatingEffective(
-      deskDisplayMode,
-      isTabletOrLargeScreen,
+      configuredMode = deskDisplayMode,
+      isTabletOrLargeScreen = isTabletOrLargeScreen,
+      appAwareAutoSwitch = deskAppAwareAutoSwitch,
+      packageName = packageName,
+      perAppDeskModes = perAppDeskModes,
     )
 
   fun shouldShowSoftKeyboard(hasHardKeyboard: Boolean): Boolean =
@@ -124,10 +143,19 @@ data class RuhiImeSettings(
     const val SOFT_KB_LANDSCAPE_SPLIT_LEFT = "left"
     const val SOFT_KB_LANDSCAPE_SPLIT_FULL = "full"
 
+    const val HARDWARE_SEND_CTRL_OR_FN_ENTER = "ctrl_or_fn_enter"
     const val HARDWARE_SEND_CTRL_ENTER = "ctrl_enter"
+    const val HARDWARE_SEND_FN_ENTER = "fn_enter"
     const val HARDWARE_SEND_ALT_ENTER = "alt_enter"
     const val HARDWARE_SEND_SHIFT_ENTER = "shift_enter"
     const val HARDWARE_SEND_OFF = "off"
+
+    const val HARDWARE_SEND_STRATEGY_AUTO = "auto"
+    const val HARDWARE_SEND_STRATEGY_EDITOR_ACTION = "editor_action"
+    const val HARDWARE_SEND_STRATEGY_CTRL_ENTER = "ctrl_enter"
+    const val HARDWARE_SEND_STRATEGY_ALT_ENTER = "alt_enter"
+    const val HARDWARE_SEND_STRATEGY_FN_ENTER = "fn_enter"
+    const val HARDWARE_SEND_STRATEGY_RAW_ENTER = "raw_enter"
   }
 }
 
@@ -154,8 +182,12 @@ object RuhiPrefs {
   private const val KEY_SOFT_KB_LANDSCAPE_SPLIT_MODE = "soft_keyboard_landscape_split_mode"
   private const val KEY_SOFT_KB_AUTO_HEADCODE = "soft_keyboard_auto_headcode_candidates"
   private const val KEY_HARDWARE_SEND_SHORTCUT = "hardware_send_shortcut"
+  private const val KEY_HARDWARE_SEND_STRATEGY = "hardware_send_strategy"
   private const val KEY_CLIPBOARD_HISTORY_ENABLED = "clipboard_history_enabled"
   private const val KEY_DESK_DISPLAY_MODE = "desk_display_mode"
+  private const val KEY_DESK_APP_AWARE_AUTO_SWITCH = "desk_app_aware_auto_switch"
+  private const val KEY_PER_APP_DESK_MODES = "per_app_desk_modes_json"
+  private const val KEY_PER_APP_SEND_STRATEGIES = "per_app_send_strategies_json"
   private const val KEY_DESK_MODE_MIGRATED_AUTO_V1 = "desk_mode_migrated_auto_v1"
   private const val KEY_DESK_FONT_SIZE_SP = "desk_font_size_sp"
   private const val KEY_CANDIDATE_FONT_SIZE_SP = "candidate_font_size_sp"
@@ -233,12 +265,46 @@ object RuhiPrefs {
 
   private fun normalizeHardwareSendShortcut(raw: String?): String =
     when (raw) {
+      RuhiImeSettings.HARDWARE_SEND_CTRL_OR_FN_ENTER,
       RuhiImeSettings.HARDWARE_SEND_CTRL_ENTER,
+      RuhiImeSettings.HARDWARE_SEND_FN_ENTER,
       RuhiImeSettings.HARDWARE_SEND_ALT_ENTER,
       RuhiImeSettings.HARDWARE_SEND_SHIFT_ENTER,
       RuhiImeSettings.HARDWARE_SEND_OFF -> raw
-      else -> RuhiImeSettings.HARDWARE_SEND_CTRL_ENTER
+      else -> RuhiImeSettings.HARDWARE_SEND_CTRL_OR_FN_ENTER
     }
+
+  private fun normalizeHardwareSendStrategy(raw: String?): String =
+    org.ruhos.ruhi.ime.service.HardwareSendStrategy.fromId(raw).id
+
+  private fun parseStringMapJson(raw: String?, validator: (String) -> String?): Map<String, String> {
+    if (raw.isNullOrBlank()) return emptyMap()
+    return try {
+      val obj = JSONObject(raw)
+      val out = linkedMapOf<String, String>()
+      val keys = obj.keys()
+      while (keys.hasNext()) {
+        val k = keys.next().trim()
+        val v = validator(obj.optString(k, ""))
+        if (k.isNotEmpty() && v != null) {
+          out[k] = v
+        }
+      }
+      out
+    } catch (_: Throwable) {
+      emptyMap()
+    }
+  }
+
+  private fun encodeStringMapJson(map: Map<String, String>): String {
+    val obj = JSONObject()
+    map.forEach { (k, v) ->
+      if (k.isNotBlank() && v.isNotBlank()) {
+        obj.put(k.trim(), v)
+      }
+    }
+    return obj.toString()
+  }
 
   private fun normalizeDeskMode(raw: String?): String =
     when (raw) {
@@ -291,7 +357,30 @@ object RuhiPrefs {
       softKeyboardLandscapeSplitMode =
         normalizeSoftKbLandscapeSplitMode(s.softKeyboardLandscapeSplitMode),
       hardwareSendShortcut = normalizeHardwareSendShortcut(s.hardwareSendShortcut),
+      hardwareSendStrategy = normalizeHardwareSendStrategy(s.hardwareSendStrategy),
       deskDisplayMode = normalizeDeskMode(s.deskDisplayMode),
+      perAppDeskModes =
+        s.perAppDeskModes.mapNotNull { (k, v) ->
+          val pkg = k.trim()
+          val m =
+            when (v) {
+              RuhiImeSettings.DESK_MODE_DOCK_BOTTOM,
+              RuhiImeSettings.DESK_MODE_CURSOR_FOLLOW,
+              RuhiImeSettings.DESK_MODE_FLOATING -> v
+              else -> null
+            }
+          if (pkg.isNotEmpty() && m != null) pkg to m else null
+        }.toMap(),
+      perAppSendStrategies =
+        s.perAppSendStrategies.mapNotNull { (k, v) ->
+          val pkg = k.trim()
+          val st = org.ruhos.ruhi.ime.service.HardwareSendStrategy.fromId(v)
+          if (pkg.isNotEmpty() && st != org.ruhos.ruhi.ime.service.HardwareSendStrategy.AUTO) {
+            pkg to st.id
+          } else {
+            null
+          }
+        }.toMap(),
       deskFontSizeSp = s.deskFontSizeSp.coerceIn(15, 34),
       candidateFontSizeSp = s.candidateFontSizeSp.coerceIn(13, 30),
       deskLineSpacingPercent =
@@ -374,7 +463,14 @@ object RuhiPrefs {
           normalizeHardwareSendShortcut(
             sp.getString(
               KEY_HARDWARE_SEND_SHORTCUT,
-              RuhiImeSettings.HARDWARE_SEND_CTRL_ENTER,
+              RuhiImeSettings.HARDWARE_SEND_CTRL_OR_FN_ENTER,
+            )
+          ),
+        hardwareSendStrategy =
+          normalizeHardwareSendStrategy(
+            sp.getString(
+              KEY_HARDWARE_SEND_STRATEGY,
+              RuhiImeSettings.HARDWARE_SEND_STRATEGY_AUTO,
             )
           ),
         clipboardHistoryEnabled = sp.getBoolean(KEY_CLIPBOARD_HISTORY_ENABLED, true),
@@ -382,6 +478,21 @@ object RuhiPrefs {
           normalizeDeskMode(
             sp.getString(KEY_DESK_DISPLAY_MODE, RuhiImeSettings.DESK_MODE_AUTO)
           ),
+        deskAppAwareAutoSwitch = sp.getBoolean(KEY_DESK_APP_AWARE_AUTO_SWITCH, true),
+        perAppDeskModes =
+          parseStringMapJson(sp.getString(KEY_PER_APP_DESK_MODES, null)) { v ->
+            when (v) {
+              RuhiImeSettings.DESK_MODE_DOCK_BOTTOM,
+              RuhiImeSettings.DESK_MODE_CURSOR_FOLLOW,
+              RuhiImeSettings.DESK_MODE_FLOATING -> v
+              else -> null
+            }
+          },
+        perAppSendStrategies =
+          parseStringMapJson(sp.getString(KEY_PER_APP_SEND_STRATEGIES, null)) { v ->
+            val st = org.ruhos.ruhi.ime.service.HardwareSendStrategy.fromId(v)
+            if (st != org.ruhos.ruhi.ime.service.HardwareSendStrategy.AUTO) st.id else null
+          },
         deskFontSizeSp = sp.getInt(KEY_DESK_FONT_SIZE_SP, 22),
         candidateFontSizeSp = sp.getInt(KEY_CANDIDATE_FONT_SIZE_SP, 20),
         deskLineSpacingPercent =
@@ -426,8 +537,12 @@ object RuhiPrefs {
       .putString(KEY_SOFT_KB_LANDSCAPE_SPLIT_MODE, next.softKeyboardLandscapeSplitMode)
       .putBoolean(KEY_SOFT_KB_AUTO_HEADCODE, next.softKeyboardAutoHeadcodeCandidates)
       .putString(KEY_HARDWARE_SEND_SHORTCUT, next.hardwareSendShortcut)
+      .putString(KEY_HARDWARE_SEND_STRATEGY, next.hardwareSendStrategy)
       .putBoolean(KEY_CLIPBOARD_HISTORY_ENABLED, next.clipboardHistoryEnabled)
       .putString(KEY_DESK_DISPLAY_MODE, next.deskDisplayMode)
+      .putBoolean(KEY_DESK_APP_AWARE_AUTO_SWITCH, next.deskAppAwareAutoSwitch)
+      .putString(KEY_PER_APP_DESK_MODES, encodeStringMapJson(next.perAppDeskModes))
+      .putString(KEY_PER_APP_SEND_STRATEGIES, encodeStringMapJson(next.perAppSendStrategies))
       .putBoolean(KEY_DESK_MODE_MIGRATED_AUTO_V1, true)
       .putInt(KEY_DESK_FONT_SIZE_SP, next.deskFontSizeSp)
       .putInt(KEY_CANDIDATE_FONT_SIZE_SP, next.candidateFontSizeSp)
@@ -457,4 +572,37 @@ object RuhiPrefs {
     val norm = normalizeKeyboardMode(mode)
     prefs(context).edit().putString(KEY_INITIAL_MODE, norm).apply()
   }
+
+  fun savePerAppDeskMode(context: Context, packageName: String, mode: String): RuhiImeSettings =
+    update(context) { cur ->
+      val pkg = packageName.trim()
+      if (pkg.isEmpty()) {
+        cur.copy(deskDisplayMode = mode)
+      } else {
+        cur.copy(perAppDeskModes = cur.perAppDeskModes + (pkg to mode))
+      }
+    }
+
+  fun savePerAppSendStrategy(
+    context: Context,
+    packageName: String,
+    strategyId: String,
+  ): RuhiImeSettings =
+    update(context) { cur ->
+      val pkg = packageName.trim()
+      val st = org.ruhos.ruhi.ime.service.HardwareSendStrategy.fromId(strategyId)
+      if (pkg.isEmpty()) {
+        cur.copy(hardwareSendStrategy = st.id)
+      } else if (st == org.ruhos.ruhi.ime.service.HardwareSendStrategy.AUTO) {
+        cur.copy(perAppSendStrategies = cur.perAppSendStrategies - pkg)
+      } else {
+        cur.copy(perAppSendStrategies = cur.perAppSendStrategies + (pkg to st.id))
+      }
+    }
+
+  fun clearPerAppDeskModes(context: Context): RuhiImeSettings =
+    update(context) { it.copy(perAppDeskModes = emptyMap()) }
+
+  fun clearPerAppSendStrategies(context: Context): RuhiImeSettings =
+    update(context) { it.copy(perAppSendStrategies = emptyMap()) }
 }

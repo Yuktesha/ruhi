@@ -19982,6 +19982,44 @@ impl TransitionEngine {
             }
         }
 
+        // D. 拓撲結構 III 雙線性鞍點分岔「過渡（轉銜）」vs「過度（過量）」
+        if matches!(curr_word, "過渡" | "過度") {
+            let right_is_transitional = right_nodes.iter().any(|m| {
+                matches!(
+                    m.word.as_str(),
+                    "名稱" | "命名" | "代號" | "稱呼" | "期" | "時期" | "期間" | "階段"
+                        | "方案" | "措施" | "辦法" | "條款" | "條文" | "政策" | "政權"
+                        | "政府" | "內閣" | "版本" | "做法" | "狀態" | "性質" | "現象"
+                        | "角色" | "地帶" | "區域" | "空間" | "像素" | "動畫" | "效果"
+                        | "漸層" | "色彩" | "顏色" | "曲線" | "橋樑" | "橋梁" | "步驟"
+                        | "形式" | "金屬" | "元素" | "產品" | "機制"
+                )
+            });
+            let right_is_excessive = right_nodes.iter().any(|m| {
+                matches!(
+                    m.word.as_str(),
+                    "封裝" | "包裝" | "使用" | "依賴" | "消費" | "開發" | "反應" | "緊張"
+                        | "焦慮" | "疲勞" | "解讀" | "誇大" | "投資" | "敏感" | "擔心"
+                        | "憂慮" | "勞累" | "保護" | "吹捧" | "強調" | "放大" | "樂觀"
+                        | "悲觀" | "膨脹" | "集中" | "消耗" | "追求" | "設計" | "優化"
+                        | "渲染" | "曝光" | "訓練" | "擬合"
+                )
+            });
+            if right_is_transitional && !right_is_excessive {
+                if curr_word == "過渡" {
+                    bonus += 24.0;
+                } else {
+                    bonus -= 20.0;
+                }
+            } else if right_is_excessive && !right_is_transitional {
+                if curr_word == "過度" {
+                    bonus += 22.0;
+                } else {
+                    bonus -= 18.0;
+                }
+            }
+        }
+
         bonus.clamp(-35.0, 35.0)
     }
 
@@ -20330,7 +20368,7 @@ static DISPATCH_SPECS: &[DispatchSlotSpec] = &[
     DispatchSlotSpec {
         rule_id: "cjk_sub_guard_v099_vo_infix_diag_paicheng",
         words: &[
-            "什麼", "甚麼", "排程", "排成", "並", "病",
+            "什麼", "甚麼", "排程", "排成", "並", "病", "過渡", "過度",
             "看", "說", "講", "笑", "吵", "哭", "跑", "走", "裝", "急",
             "怕", "等", "問", "想", "吃", "喝", "睡", "玩", "打",
             "管", "躲", "搶", "鬧", "罵", "喊", "叫", "發", "動",

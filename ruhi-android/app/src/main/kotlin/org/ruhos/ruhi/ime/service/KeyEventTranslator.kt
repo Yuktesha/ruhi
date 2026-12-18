@@ -12,6 +12,7 @@ data class KeyInput(
   val isAltPressed: Boolean = false,
   val isMetaPressed: Boolean = false,
   val isCapsLockOn: Boolean = false,
+  val isFunctionPressed: Boolean = false,
 )
 
 data class TranslatorState(
@@ -168,7 +169,12 @@ object KeyEventTranslator {
     ) {
       val matchesSubmit =
         when (prefs.hardwareSendShortcut) {
+          "ctrl_or_fn_enter" ->
+            (input.isCtrlPressed && !input.isAltPressed && !input.isShiftPressed) ||
+              (input.isFunctionPressed && !input.isCtrlPressed && !input.isAltPressed && !input.isShiftPressed)
           "ctrl_enter" -> input.isCtrlPressed && !input.isAltPressed && !input.isShiftPressed
+          "fn_enter" ->
+            input.isFunctionPressed && !input.isCtrlPressed && !input.isAltPressed && !input.isShiftPressed
           "alt_enter" -> input.isAltPressed && !input.isCtrlPressed && !input.isShiftPressed
           "shift_enter" -> input.isShiftPressed && !input.isCtrlPressed && !input.isAltPressed
           else -> false

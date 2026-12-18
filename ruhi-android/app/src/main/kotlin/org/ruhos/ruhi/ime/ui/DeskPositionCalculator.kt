@@ -190,16 +190,37 @@ object DeskDisplayModeResolver {
   fun isTabletOrLargeScreen(smallestScreenWidthDp: Int, isSecondaryDisplay: Boolean): Boolean =
     isSecondaryDisplay || smallestScreenWidthDp >= TABLET_SMALLEST_WIDTH_DP
 
-  fun resolve(configuredMode: String, isTabletOrLargeScreen: Boolean): String =
-    when (configuredMode) {
-      "dock_bottom",
-      "cursor_follow",
-      "floating" -> configuredMode
-      else -> if (isTabletOrLargeScreen) "cursor_follow" else "dock_bottom"
-    }
+  fun resolve(
+    configuredMode: String,
+    isTabletOrLargeScreen: Boolean,
+    appAwareAutoSwitch: Boolean = false,
+    packageName: String = "",
+    perAppDeskModes: Map<String, String> = emptyMap(),
+  ): String =
+    org.ruhos.ruhi.ime.service.HardwareKeyboardAppPolicy.resolveDeskDisplayMode(
+      configuredMode = configuredMode,
+      appAwareAutoSwitch = appAwareAutoSwitch,
+      isTabletOrLargeScreen = isTabletOrLargeScreen,
+      packageName = packageName,
+      perAppDeskModes = perAppDeskModes,
+    )
 
-  fun isFloatingEffective(configuredMode: String, isTabletOrLargeScreen: Boolean): Boolean =
-    when (resolve(configuredMode, isTabletOrLargeScreen)) {
+  fun isFloatingEffective(
+    configuredMode: String,
+    isTabletOrLargeScreen: Boolean,
+    appAwareAutoSwitch: Boolean = false,
+    packageName: String = "",
+    perAppDeskModes: Map<String, String> = emptyMap(),
+  ): Boolean =
+    when (
+      resolve(
+        configuredMode = configuredMode,
+        isTabletOrLargeScreen = isTabletOrLargeScreen,
+        appAwareAutoSwitch = appAwareAutoSwitch,
+        packageName = packageName,
+        perAppDeskModes = perAppDeskModes,
+      )
+    ) {
       "cursor_follow",
       "floating" -> true
       else -> false

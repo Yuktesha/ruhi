@@ -41,6 +41,8 @@ class InputDeskView(
   private val onCommit: () -> Unit,
   private val onReset: () -> Unit,
   private val onOpenSettings: () -> Unit,
+  private val onToggleDeskMode: (() -> Unit)? = null,
+  private val onCycleSendStrategy: (() -> Unit)? = null,
 ) : LinearLayout(context) {
 
   private class BoundedVerticalScrollView(context: Context) : ScrollView(context) {
@@ -169,6 +171,8 @@ class InputDeskView(
   private val widthBadgeView: TextView
   private val statusHintView: TextView
   private val statusSpacer: View
+  private val deskModeQuickBtn: TextView
+  private val sendStrategyQuickBtn: TextView
   private val commitBtn: TextView
   private val resetBtn: TextView
   private val settingsBtn: TextView
@@ -447,6 +451,20 @@ class InputDeskView(
       View(context).apply {
         contentDescription = "拖曳輸入座"
       }
+    deskModeQuickBtn =
+      makePill("底", palette.pillBg, palette.pillFg, bold = false, strokeColor = palette.pillBorder)
+        .apply {
+          visibility = GONE
+          contentDescription = "切換目前 APP 輸入座浮動或底部停駐"
+          setOnClickListener { onToggleDeskMode?.invoke() }
+        }
+    sendStrategyQuickBtn =
+      makePill("送:自動", palette.pillBg, palette.pillFg, bold = false, strokeColor = palette.pillBorder)
+        .apply {
+          visibility = GONE
+          contentDescription = "切換目前 APP 送出快捷鍵策略"
+          setOnClickListener { onCycleSendStrategy?.invoke() }
+        }
 
     commitBtn =
       makePill("送", palette.hsuAccent, palette.hsuAccentFg, bold = true, strokeColor = palette.goldAccent)
@@ -469,6 +487,8 @@ class InputDeskView(
     statusRow.addView(widthBadgeView, rowMarginRight(6))
     statusRow.addView(statusHintView, rowMarginRight(6))
     statusRow.addView(statusSpacer, LayoutParams(0, dp(18), 1f))
+    statusRow.addView(deskModeQuickBtn, rowMarginRight(4))
+    statusRow.addView(sendStrategyQuickBtn, rowMarginRight(4))
     statusRow.addView(commitBtn, rowMarginRight(4))
     statusRow.addView(resetBtn)
     statusRow.addView(settingsBtn)
@@ -610,7 +630,17 @@ class InputDeskView(
 
     val statusPadH = dp(6)
     val statusPadV = dp(2)
-    listOf(modeBadgeView, widthBadgeView, commitBtn, resetBtn, settingsBtn, pagePrevBtn, pageNextBtn)
+    listOf(
+        modeBadgeView,
+        widthBadgeView,
+        deskModeQuickBtn,
+        sendStrategyQuickBtn,
+        commitBtn,
+        resetBtn,
+        settingsBtn,
+        pagePrevBtn,
+        pageNextBtn,
+      )
       .forEach { pill ->
         pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, statusBadgeFontSp)
         pill.setPadding(statusPadH, statusPadV, statusPadH, statusPadV)
@@ -938,6 +968,20 @@ class InputDeskView(
     statusDivider.visibility = if (showDesk || showCand) VISIBLE else GONE
     applyContentPadding()
     applyDockedHardwareHeightBudget()
+  }
+
+  fun setHardwareQuickControls(
+    visible: Boolean,
+    isFloating: Boolean,
+    sendStrategyLabel: String,
+  ) {
+    val vis = if (visible) VISIBLE else GONE
+    deskModeQuickBtn.visibility = vis
+    sendStrategyQuickBtn.visibility = vis
+    if (visible) {
+      deskModeQuickBtn.text = if (isFloating) "浮" else "底"
+      sendStrategyQuickBtn.text = sendStrategyLabel
+    }
   }
 
   fun renderLoading(loading: Boolean) {

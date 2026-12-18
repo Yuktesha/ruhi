@@ -66,6 +66,8 @@ import kotlin.math.roundToInt
 import org.ruhos.ruhi.ime.config.RuhiImeSettings
 import org.ruhos.ruhi.ime.config.RuhiPrefs
 import org.ruhos.ruhi.ime.data.RuhiAssetManager
+import org.ruhos.ruhi.ime.service.HardwareKeyboardAppPolicy
+import org.ruhos.ruhi.ime.service.HardwareSendStrategy
 import org.ruhos.ruhi.ime.ui.DeskDisplayModeResolver
 import org.ruhos.ruhi.ime.ui.InputDeskView
 import org.ruhos.ruhi.ime.ui.theme.Theme
@@ -505,7 +507,7 @@ private fun RuhiSettingsScreen() {
             if (isTabletDetected) {
               "目前偵測為平板／大螢幕：自動模式採用「浮動模式」"
             } else {
-              "目前偵測為手機螢幕：自動模式採用「底部停駐固定區域輸入座」（最高佔螢幕 35%，不遮擋文字）"
+              "目前偵測為手機螢幕：自動模式預設「底部停駐輸入座（最高 35%）」；啟用 APP 感知時，於 Google 文件／Word／Notion 等文書軟體自動切換「游標跟隨」"
             },
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -515,7 +517,7 @@ private fun RuhiSettingsScreen() {
           verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
           listOf(
-              RuhiImeSettings.DESK_MODE_AUTO to "自動偵測（手機停駐／平板浮動）",
+              RuhiImeSettings.DESK_MODE_AUTO to "自動偵測（依螢幕／APP 切換）",
               RuhiImeSettings.DESK_MODE_DOCK_BOTTOM to "底部停駐固定區域輸入座",
               RuhiImeSettings.DESK_MODE_CURSOR_FOLLOW to "游標跟隨（智慧浮動）",
               RuhiImeSettings.DESK_MODE_FLOATING to "可拖曳浮動座",
@@ -527,6 +529,48 @@ private fun RuhiSettingsScreen() {
                 label = { Text(label) },
               )
             }
+        }
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(
+              text = "手機外接鍵盤 APP 感知自動切換",
+              style = MaterialTheme.typography.bodyMedium,
+            )
+            Text(
+              text =
+                "僅在「自動偵測」生效：文書編輯器（Google 文件、Word、Notion、Obsidian）浮動跟隨游標；聊天與搜尋維持底部停駐，亦可在輸入座按 [浮/底] 記憶個別 APP。",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Switch(
+            checked = settings.deskAppAwareAutoSwitch,
+            onCheckedChange = { checked ->
+              updateSettings { it.copy(deskAppAwareAutoSwitch = checked) }
+            },
+          )
+        }
+        if (settings.perAppDeskModes.isNotEmpty()) {
+          val summary =
+            settings.perAppDeskModes.entries.joinToString("、") { (pkg, mode) ->
+              val modeLbl =
+                if (mode == RuhiImeSettings.DESK_MODE_DOCK_BOTTOM) "底部停駐" else "浮動"
+              "${HardwareKeyboardAppPolicy.shortAppLabel(pkg)}=$modeLbl"
+            }
+          Text(
+            text = "已記憶之個別 APP 顯示模式：$summary",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+          )
+          OutlinedButton(
+            onClick = { updateSettings { it.copy(perAppDeskModes = emptyMap()) } },
+          ) {
+            Text("清除個別 APP 輸入座記憶 (${settings.perAppDeskModes.size})")
+          }
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -912,7 +956,9 @@ private fun RuhiSettingsScreen() {
           verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
           listOf(
-              RuhiImeSettings.HARDWARE_SEND_CTRL_ENTER to "Ctrl + Enter（預設）",
+              RuhiImeSettings.HARDWARE_SEND_CTRL_OR_FN_ENTER to "Ctrl+Enter / Fn+Enter〔雙軌預設〕",
+              RuhiImeSettings.HARDWARE_SEND_CTRL_ENTER to "僅 Ctrl + Enter",
+              RuhiImeSettings.HARDWARE_SEND_FN_ENTER to "僅 Fn + Enter",
               RuhiImeSettings.HARDWARE_SEND_ALT_ENTER to "Alt + Enter",
               RuhiImeSettings.HARDWARE_SEND_SHIFT_ENTER to "Shift + Enter",
               RuhiImeSettings.HARDWARE_SEND_OFF to "關閉",
@@ -925,12 +971,43 @@ private fun RuhiSettingsScreen() {
               )
             }
         }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text("外接鍵盤送出訊號策略（依 APP 自動適配或單 APP 記憶）", style = MaterialTheme.typography.labelLarge)
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          HardwareSendStrategy.values().forEach { strategy ->
+            FilterChip(
+              selected = settings.hardwareSendStrategy == strategy.id,
+              onClick = { updateSettings { it.copy(hardwareSendStrategy = strategy.id) } },
+              label = { Text(strategy.displayLabel) },
+            )
+          }
+        }
         Text(
           text =
-            "使用外接實體鍵盤時，直接按此組合鍵即可先送上組字內容並觸發 APP 的送出／搜尋動作（如 LINE、Threads 送出訊息），無須伸手點螢幕。",
+            "按下快捷鍵時先送出組字並依策略發送送出訊號（LINE/Threads 自動送 Action；Discord/Slack/Notion/AI 對話自動送 Ctrl+Enter；亦可點輸入座右方 [送:...] 針對目前 APP 獨立切換）。",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (settings.perAppSendStrategies.isNotEmpty()) {
+          val summary =
+            settings.perAppSendStrategies.entries.joinToString("、") { (pkg, id) ->
+              val lbl = HardwareSendStrategy.fromId(id).shortLabel
+              "${HardwareKeyboardAppPolicy.shortAppLabel(pkg)}=$lbl"
+            }
+          Text(
+            text = "已記憶之個別 APP 送出策略：$summary",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+          )
+          OutlinedButton(
+            onClick = { updateSettings { it.copy(perAppSendStrategies = emptyMap()) } },
+          ) {
+            Text("清除個別 APP 送出記憶 (${settings.perAppSendStrategies.size})")
+          }
+        }
 
         HorizontalDivider()
 

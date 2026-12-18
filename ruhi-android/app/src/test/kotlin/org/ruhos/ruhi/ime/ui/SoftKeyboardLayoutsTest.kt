@@ -480,7 +480,8 @@ class SoftKeyboardLayoutsTest {
     val defaults = RuhiImeSettings()
     assertEquals(RuhiImeSettings.SOFT_KB_LANDSCAPE_SPLIT_RIGHT, defaults.softKeyboardLandscapeSplitMode)
     assertTrue(defaults.softKeyboardAutoHeadcodeCandidates)
-    assertEquals(RuhiImeSettings.HARDWARE_SEND_CTRL_ENTER, defaults.hardwareSendShortcut)
+    assertEquals(RuhiImeSettings.HARDWARE_SEND_CTRL_OR_FN_ENTER, defaults.hardwareSendShortcut)
+    assertEquals(RuhiImeSettings.HARDWARE_SEND_STRATEGY_AUTO, defaults.hardwareSendStrategy)
 
     val defaultJson = defaults.toEngineConfigJson()
     assertTrue(defaultJson.contains("\"auto_live_headcode_candidates\":false"))

@@ -221,6 +221,28 @@ class KeyEventTranslatorTest {
       KeyEventTranslator.translate(shiftEnter, activeHsuState(), shiftPrefs),
     )
 
+    // Fn+Enter and Ctrl/Fn dual trigger
+    val fnEnter = KeyInput(KeyEvent.KEYCODE_ENTER, '\n'.code, isFunctionPressed = true)
+    val fnOnlyPrefs = defaultPrefs.copy(hardwareSendShortcut = "fn_enter")
+    assertEquals(
+      TranslatedKeyAction.SubmitEditorAction,
+      KeyEventTranslator.translate(fnEnter, idleHsuState(), fnOnlyPrefs),
+    )
+    assertEquals(
+      TranslatedKeyAction.PassThrough,
+      KeyEventTranslator.translate(ctrlEnter, idleHsuState(), fnOnlyPrefs),
+    )
+
+    val dualPrefs = defaultPrefs.copy(hardwareSendShortcut = "ctrl_or_fn_enter")
+    assertEquals(
+      TranslatedKeyAction.SubmitEditorAction,
+      KeyEventTranslator.translate(fnEnter, activeHsuState(), dualPrefs),
+    )
+    assertEquals(
+      TranslatedKeyAction.SubmitEditorAction,
+      KeyEventTranslator.translate(ctrlEnter, idleHsuState(), dualPrefs),
+    )
+
     // Off: idle passes through, composing falls back to engine Ctrl+Enter
     val offPrefs = defaultPrefs.copy(hardwareSendShortcut = "off")
     assertEquals(

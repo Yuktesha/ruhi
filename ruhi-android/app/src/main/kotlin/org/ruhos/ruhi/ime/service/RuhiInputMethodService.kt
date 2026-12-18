@@ -180,6 +180,9 @@ class RuhiInputMethodService : InputMethodService() {
   private val lastSplitDeskTouchableRect = Rect()
   private var imeContainerListenerAttached: Boolean = false
   private var appSelectionAnchor: Int = -1
+  private var currentTargetPackage: String = ""
+  private var currentInputOptions: Int = 0
+  private var currentInputType: Int = 0
 
   private var dragStartRawX = 0f
   private var dragStartRawY = 0f
@@ -340,6 +343,8 @@ class RuhiInputMethodService : InputMethodService() {
             }
           startActivity(intent)
         },
+        onToggleDeskMode = { togglePerAppDeskMode() },
+        onCycleSendStrategy = { cyclePerAppSendStrategy() },
       )
 
     card.onCursorTap = { cpPos -> dispatchEngineOp { RuhiNativeBridge.nativeSetCursorPos(it, cpPos) } }
@@ -439,6 +444,9 @@ class RuhiInputMethodService : InputMethodService() {
   override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
     super.onStartInput(attribute, restarting)
     consumedKeyCodes.clear()
+    currentTargetPackage = attribute?.packageName.orEmpty().trim()
+    currentInputOptions = attribute?.imeOptions ?: 0
+    currentInputType = attribute?.inputType ?: 0
     isPasswordField =
       attribute != null && KeyEventTranslator.isPasswordOrRestrictedInputType(attribute.inputType)
     val nextField =
@@ -481,6 +489,11 @@ class RuhiInputMethodService : InputMethodService() {
 
   override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
     super.onStartInputView(info, restarting)
+    if (info != null) {
+      currentTargetPackage = info.packageName.orEmpty().trim()
+      currentInputOptions = info.imeOptions
+      currentInputType = info.inputType
+    }
     syncLayoutModeAndEngine(forceSyncEngine = false)
     val inputClass = (info?.inputType ?: 0) and InputType.TYPE_MASK_CLASS
     val wantsNumpad =
@@ -667,6 +680,7 @@ class RuhiInputMethodService : InputMethodService() {
         isAltPressed = event.isAltPressed,
         isMetaPressed = event.isMetaPressed,
         isCapsLockOn = event.isCapsLockOn,
+        isFunctionPressed = event.isFunctionPressed,
       )
     val state =
       TranslatorState(
@@ -843,24 +857,90 @@ class RuhiInputMethodService : InputMethodService() {
     }
   }
 
+  private fun currentEffectiveSendStrategy(
+    settings: RuhiImeSettings = currentSettings,
+  ): HardwareSendStrategy =
+    HardwareKeyboardAppPolicy.resolveSendStrategy(
+      configuredStrategyId = settings.hardwareSendStrategy,
+      packageName = currentTargetPackage,
+      imeOptions = currentInputOptions,
+      inputType = currentInputType,
+      perAppSendStrategies = settings.perAppSendStrategies,
+    )
+
+  private fun togglePerAppDeskMode() {
+    val curEffective = effectiveDeskDisplayMode(currentSettings)
+    val nextMode = HardwareKeyboardAppPolicy.nextDeskToggleMode(curEffective)
+    val updated = RuhiPrefs.savePerAppDeskMode(this, currentTargetPackage, nextMode)
+    currentSettings = updated
+    appliedConfigVersion = updated.configVersion
+    manualDragInSession = false
+    lastComputedDeskPos = null
+    applyDisplayModeLayout(updated)
+    configureImeWindowForMode()
+    refreshDeskView()
+    syncWindowInsetsAndRelayout()
+  }
+
+  private fun cyclePerAppSendStrategy() {
+    val curStrategy = currentEffectiveSendStrategy(currentSettings)
+    val nextStrategy = HardwareKeyboardAppPolicy.nextSendStrategy(curStrategy)
+    val updated = RuhiPrefs.savePerAppSendStrategy(this, currentTargetPackage, nextStrategy.id)
+    currentSettings = updated
+    appliedConfigVersion = updated.configVersion
+    refreshDeskView()
+  }
+
+  private fun sendModifiedEnterCombo(metaState: Int) {
+    val ic = currentInputConnection ?: return
+    val now = SystemClock.uptimeMillis()
+    ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0, metaState))
+    ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, 0, metaState))
+  }
+
   private fun performSubmitEditorAction() {
     val ic = currentInputConnection ?: return
     val info = currentInputEditorInfo
-    val actionId = (info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
-    if (
-      actionId != EditorInfo.IME_ACTION_NONE &&
-        actionId != EditorInfo.IME_ACTION_UNSPECIFIED &&
-        ic.performEditorAction(actionId)
-    ) {
-      return
+    val strategy =
+      HardwareKeyboardAppPolicy.resolveSendStrategy(
+        configuredStrategyId = currentSettings.hardwareSendStrategy,
+        packageName = info?.packageName.orEmpty().ifBlank { currentTargetPackage },
+        imeOptions = info?.imeOptions ?: currentInputOptions,
+        inputType = info?.inputType ?: currentInputType,
+        perAppSendStrategies = currentSettings.perAppSendStrategies,
+      )
+    when (strategy) {
+      HardwareSendStrategy.CTRL_ENTER -> {
+        sendModifiedEnterCombo(KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON)
+      }
+      HardwareSendStrategy.ALT_ENTER -> {
+        sendModifiedEnterCombo(KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON)
+      }
+      HardwareSendStrategy.FN_ENTER -> {
+        sendModifiedEnterCombo(KeyEvent.META_FUNCTION_ON)
+      }
+      HardwareSendStrategy.RAW_ENTER -> {
+        sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+      }
+      HardwareSendStrategy.EDITOR_ACTION,
+      HardwareSendStrategy.AUTO -> {
+        val actionId = (info?.imeOptions ?: currentInputOptions) and EditorInfo.IME_MASK_ACTION
+        if (
+          actionId != EditorInfo.IME_ACTION_NONE &&
+            actionId != EditorInfo.IME_ACTION_UNSPECIFIED &&
+            ic.performEditorAction(actionId)
+        ) {
+          return
+        }
+        if (sendDefaultEditorAction(true)) {
+          return
+        }
+        if (ic.performEditorAction(EditorInfo.IME_ACTION_SEND)) {
+          return
+        }
+        sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+      }
     }
-    if (sendDefaultEditorAction(true)) {
-      return
-    }
-    if (ic.performEditorAction(EditorInfo.IME_ACTION_SEND)) {
-      return
-    }
-    sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
   }
 
   private fun selectedDeskSlice(snap: EngineSnapshot?): String {
@@ -1338,6 +1418,13 @@ class RuhiInputMethodService : InputMethodService() {
 
   private fun refreshDeskView() {
     val snap = latestSnapshot
+    val showHwQuickControls = !softKeyboardVisible && hasConnectedHardKeyboard()
+    val sendLabel = currentEffectiveSendStrategy(currentSettings).shortLabel
+    deskView?.setHardwareQuickControls(
+      visible = showHwQuickControls,
+      isFloating = isFloatingMode(),
+      sendStrategyLabel = sendLabel,
+    )
     deskView?.render(snap, engineReady, isPasswordField)
     val mode = snap?.keyboardMode ?: latestKeyboardMode
     val typingCtx = TouchErrorCorrector.extractTypingContext(snap, mode, SoftPanelMode.ALPHA)
@@ -1368,10 +1455,10 @@ class RuhiInputMethodService : InputMethodService() {
   }
 
   private fun effectiveDeskDisplayMode(settings: RuhiImeSettings = currentSettings): String =
-    settings.effectiveDeskDisplayMode(isTabletOrLargeScreen())
+    settings.effectiveDeskDisplayMode(isTabletOrLargeScreen(), currentTargetPackage)
 
   private fun isFloatingMode(settings: RuhiImeSettings = currentSettings): Boolean =
-    settings.isFloatingDeskFor(isTabletOrLargeScreen()) && !softKeyboardVisible
+    settings.isFloatingDeskFor(isTabletOrLargeScreen(), currentTargetPackage) && !softKeyboardVisible
 
   private fun shouldTrackForcedOrientation(settings: RuhiImeSettings = currentSettings): Boolean =
     !isFloatingMode(settings) &&
