@@ -134,6 +134,8 @@ var
   AppDir: string;
   TelemetryVal: string;
   NeuralVal: string;
+  GlmCheckCode: Integer;
+  GlmLaunchCode: Integer;
 begin
   if CurStep = ssPostInstall then
   begin
@@ -224,6 +226,23 @@ begin
       'if (Test-Path $p) { $j = Get-Content $p -Raw -Encoding UTF8 | ConvertFrom-Json; $j | Add-Member -NotePropertyName enable_neural_reranker -NotePropertyValue ' + NeuralVal + ' -Force; if (-not $j.PSObject.Properties[''neural_reranker_lambda'']) { $j | Add-Member -NotePropertyName neural_reranker_lambda -NotePropertyValue 4.5 -Force }; if (-not $j.PSObject.Properties[''neural_reranker_timeout_ms'']) { $j | Add-Member -NotePropertyName neural_reranker_timeout_ms -NotePropertyValue 35 -Force }; [System.IO.File]::WriteAllText($p, ($j | ConvertTo-Json -Depth 5), $enc) }; ' +
       '$sp = ''' + AppDir + '\settings_config.json''; ' +
       'if (Test-Path $sp) { $sj = Get-Content $sp -Raw -Encoding UTF8 | ConvertFrom-Json; if (-not $sj.PSObject.Properties[''grammar''] -or $null -eq $sj.grammar) { $sj | Add-Member -NotePropertyName grammar -NotePropertyValue ([PSCustomObject]@{}) -Force }; $sj.grammar | Add-Member -NotePropertyName enable_neural_reranker -NotePropertyValue ' + NeuralVal + ' -Force; if (-not $sj.grammar.PSObject.Properties[''neural_reranker_lambda'']) { $sj.grammar | Add-Member -NotePropertyName neural_reranker_lambda -NotePropertyValue 4.5 -Force }; if (-not $sj.grammar.PSObject.Properties[''neural_reranker_timeout_ms'']) { $sj.grammar | Add-Member -NotePropertyName neural_reranker_timeout_ms -NotePropertyValue 35 -Force }; [System.IO.File]::WriteAllText($sp, ($sj | ConvertTo-Json -Depth 5), $enc) }"');
+
+    // 5c. 檢查 GLMs 獨立模型包狀態（僅於全新缺少或版本過舊，exit code = 2 時才詢問使用者是否開啟設定中心下載）
+    if (not WizardSilent) and FileExists(AppDir + '\ruhi-settings.exe') then
+    begin
+      if Exec(AppDir + '\ruhi-settings.exe', '--check-glms', AppDir, SW_HIDE, ewWaitUntilTerminated, GlmCheckCode) then
+      begin
+        if GlmCheckCode = 2 then
+        begin
+          if MsgBox('偵測到本機尚未安裝如喜雙專家 GLMs 語意模型包（約 271 MB），或本機模型版本過舊。' + #13#10 + #13#10 +
+            '是否同意開啟「如喜偏好設定中心」下載並驗證最新 GLMs 模型？（選「否」仍可完整使用離線規則與 N-gram 引擎，日後隨時可於設定中心補載。）',
+            mbConfirmation, MB_YESNO) = IDYES then
+          begin
+            Exec(AppDir + '\ruhi-settings.exe', '--prompt-glms', AppDir, SW_SHOWNORMAL, ewNoWait, GlmLaunchCode);
+          end;
+        end;
+      end;
+    end;
 
     // 6. 重新喚起文字服務框架
     StartCtfmon();

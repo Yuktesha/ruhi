@@ -76,7 +76,7 @@ else
         ! -name "morpheme_ontology.json" ! -name "tailcat_official_feed.json" -delete
 fi
 
-for bin_name in ngram_zh_tw.bin rlnm_zh_tw.bin rlnm_zh_tw_r2l.bin longkan.bin; do
+for bin_name in ngram_zh_tw.bin rlnm_zh_tw.bin rlnm_zh_tw_r2l.bin bisem_zh_tw.glmb longkan.bin; do
     if [ -f "$ROOT_DIR/ruhi_lexicon/data/$bin_name" ]; then
         cp -p "$ROOT_DIR/ruhi_lexicon/data/$bin_name" "$TARGET_DATA_DIR/$bin_name"
     fi

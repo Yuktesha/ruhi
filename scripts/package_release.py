@@ -79,6 +79,11 @@ def main():
         default=None,
         help="指定發布顯示版本號（預設自 ruhi-core/Cargo.toml 讀取）",
     )
+    parser.add_argument(
+        "--with-glms",
+        action="store_true",
+        help="將約 271 MB 雙專家 GLMs 權重檔一併封入主包（預設採輕量分包模式，僅附 glm_manifest.json）",
+    )
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parent.parent
@@ -213,32 +218,38 @@ def main():
             f"錯誤：缺少必要語言模型二進位檔 {ng_bin}，無法封裝完整發布包。"
         )
     shutil.copy2(ng_bin, release_data / "ngram_zh_tw.bin")
-    rlnm_bin = root / "ruhi_lexicon" / "data" / "rlnm_zh_tw.bin"
-    if not rlnm_bin.is_file():
-        raise FileNotFoundError(
-            f"錯誤：缺少選配神經語言模型二進位檔 {rlnm_bin}，無法封裝完整 v1.0 發布包。"
-        )
-    shutil.copy2(rlnm_bin, release_data / "rlnm_zh_tw.bin")
-    rlnm_r2l_bin = root / "ruhi_lexicon" / "data" / "rlnm_zh_tw_r2l.bin"
-    if not rlnm_r2l_bin.is_file():
-        raise FileNotFoundError(
-            f"錯誤：缺少選配反向神經語言模型二進位檔 {rlnm_r2l_bin}，無法封裝完整雙向重排發布包。"
-        )
-    shutil.copy2(rlnm_r2l_bin, release_data / "rlnm_zh_tw_r2l.bin")
-    bisem_glmb = root / "ruhi_lexicon" / "data" / "bisem_zh_tw.glmb"
-    if not bisem_glmb.is_file():
-        raise FileNotFoundError(
-            f"錯誤：缺少雙向語意專家模型檔 {bisem_glmb}，無法封裝完整 Stage 4/5 發布包。"
-        )
-    shutil.copy2(bisem_glmb, release_data / "bisem_zh_tw.glmb")
-    for bin_label, bin_path in [
+
+    glm_manifest = root / "ruhi_lexicon" / "data" / "glm_manifest.json"
+    if glm_manifest.is_file():
+        shutil.copy2(glm_manifest, release_data / "glm_manifest.json")
+
+    verify_bins = [
         ("lexicon_core.bin", release_data / "lexicon_core.bin"),
         ("longkan.bin", release_data / "longkan.bin"),
         ("ngram_zh_tw.bin", release_data / "ngram_zh_tw.bin"),
-        ("rlnm_zh_tw.bin", release_data / "rlnm_zh_tw.bin"),
-        ("rlnm_zh_tw_r2l.bin", release_data / "rlnm_zh_tw_r2l.bin"),
-        ("bisem_zh_tw.glmb", release_data / "bisem_zh_tw.glmb"),
-    ]:
+    ]
+    if args.with_glms:
+        rlnm_bin = root / "ruhi_lexicon" / "data" / "rlnm_zh_tw.bin"
+        rlnm_r2l_bin = root / "ruhi_lexicon" / "data" / "rlnm_zh_tw_r2l.bin"
+        bisem_glmb = root / "ruhi_lexicon" / "data" / "bisem_zh_tw.glmb"
+        for req_p in (rlnm_bin, rlnm_r2l_bin, bisem_glmb):
+            if not req_p.is_file():
+                raise FileNotFoundError(f"錯誤：--with-glms 模式缺少模型檔案 {req_p}")
+        shutil.copy2(rlnm_bin, release_data / "rlnm_zh_tw.bin")
+        shutil.copy2(rlnm_r2l_bin, release_data / "rlnm_zh_tw_r2l.bin")
+        shutil.copy2(bisem_glmb, release_data / "bisem_zh_tw.glmb")
+        verify_bins.extend([
+            ("rlnm_zh_tw.bin", release_data / "rlnm_zh_tw.bin"),
+            ("rlnm_zh_tw_r2l.bin", release_data / "rlnm_zh_tw_r2l.bin"),
+            ("bisem_zh_tw.glmb", release_data / "bisem_zh_tw.glmb"),
+        ])
+    else:
+        print(
+            "    [輕量分包模式] 已略過 ~271 MB GLMs 權重檔（隨附 glm_manifest.json，"
+            "安裝或開啟設定中心時依本機版本按需詢問下載）"
+        )
+
+    for bin_label, bin_path in verify_bins:
         if bin_path.is_file():
             mb = bin_path.stat().st_size / (1024 * 1024)
             digest = calculate_sha256(bin_path)

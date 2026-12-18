@@ -148,6 +148,23 @@ Write-Host "  ★ 直接按 [Win + 空白鍵] 即可切換至如喜輸入法開�
 Write-Host "========================================================" -ForegroundColor Cyan
 Write-Host ""
 
+$settingsExe = Join-Path $installDir "ruhi-settings.exe"
+if (Test-Path $settingsExe) {
+    try {
+        $null = & $settingsExe --check-glms 2>$null
+        if ($LASTEXITCODE -eq 2) {
+            $ans = Read-Host "偵測到尚未安裝 GLMs 雙專家語意模型包 (~271 MB) 或版本過舊，是否開啟設定中心下載？ [y/N]"
+            if ($ans -match '^(y|yes)$') {
+                Start-Process -FilePath $settingsExe -ArgumentList "--prompt-glms" -WorkingDirectory $installDir
+            } else {
+                Write-Host "  [提示] 已略過 GLMs 下載（離線規則與 N-gram 引擎正常可用；日後可於設定中心補載）。" -ForegroundColor DarkGray
+            }
+        } elseif ($LASTEXITCODE -eq 0) {
+            Write-Host "  [OK] 本機雙專家 GLMs 模型已是相容最新狀態。" -ForegroundColor Green
+        }
+    } catch {}
+}
+
 if ((Test-Path "C:\ATGprjs\ruhi\config.json") -and (-not (Test-Path "C:\ATGprjs\ruhi\ruhi-core")) -and ($installDir -ine "C:\ATGprjs\ruhi")) {
     Write-Host "  [提示] 偵測到舊版設定遺留目錄 C:\ATGprjs\ruhi（已由新版單一設定路徑取代），確認無個人詞庫需保留後可安全刪除。" -ForegroundColor Yellow
     Write-Host ""

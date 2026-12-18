@@ -561,6 +561,20 @@ pub struct RuhiStudioApp {
     pub distill_min_hits: u32,
     pub distill_min_strength: f32,
     pub distill_report: DistillReport,
+    pub glm_report: ruhi_settings::glm_manager::GlmCheckReport,
+    pub show_glm_consent_modal: bool,
+    pub glm_dl_state: std::sync::Arc<std::sync::Mutex<GlmDownloadUiState>>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct GlmDownloadUiState {
+    pub in_progress: bool,
+    pub file_name: String,
+    pub file_index: usize,
+    pub total_files: usize,
+    pub overall_downloaded: u64,
+    pub overall_total: u64,
+    pub finished_ok: Option<Result<ruhi_settings::glm_manager::GlmCheckReport, String>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -756,6 +770,10 @@ impl RuhiStudioApp {
         .max()
         .unwrap_or(0);
 
+        let glm_dir = ruhi_settings::glm_manager::resolve_glm_data_dir(&root_dir);
+        let glm_manifest = ruhi_settings::glm_manager::load_expected_manifest(&root_dir, &glm_dir);
+        let glm_report = ruhi_settings::glm_manager::inspect_local_glm_status(&glm_dir, &glm_manifest);
+
         Self {
             root_dir,
             data_dir,
@@ -802,6 +820,193 @@ impl RuhiStudioApp {
             distill_min_hits,
             distill_min_strength,
             distill_report,
+            glm_report,
+            show_glm_consent_modal: false,
+            glm_dl_state: std::sync::Arc::new(std::sync::Mutex::new(GlmDownloadUiState::default())),
+        }
+    }
+
+    fn refresh_glm_report(&mut self) {
+        let glm_dir = ruhi_settings::glm_manager::resolve_glm_data_dir(&self.root_dir);
+        let manifest = ruhi_settings::glm_manager::load_expected_manifest(&self.root_dir, &glm_dir);
+        self.glm_report = ruhi_settings::glm_manager::inspect_local_glm_status(&glm_dir, &manifest);
+    }
+
+    fn start_glm_download(&mut self, ctx: &egui::Context) {
+        if self
+            .glm_dl_state
+            .lock()
+            .map(|g| g.in_progress)
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let glm_dir = ruhi_settings::glm_manager::resolve_glm_data_dir(&self.root_dir);
+        let manifest = ruhi_settings::glm_manager::load_expected_manifest(&self.root_dir, &glm_dir);
+        if let Ok(mut st) = self.glm_dl_state.lock() {
+            st.in_progress = true;
+            st.file_name.clear();
+            st.file_index = 0;
+            st.total_files = manifest.files.len();
+            st.overall_downloaded = 0;
+            st.overall_total = manifest.total_bytes();
+            st.finished_ok = None;
+        }
+        let dl_state = std::sync::Arc::clone(&self.glm_dl_state);
+        let egui_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let res =
+                ruhi_settings::glm_manager::install_glms_from_remote(&glm_dir, &manifest, |prog| {
+                    if let Ok(mut st) = dl_state.lock() {
+                        st.file_name = prog.file_name;
+                        st.file_index = prog.file_index;
+                        st.total_files = prog.total_files;
+                        st.overall_downloaded = prog.overall_downloaded;
+                        st.overall_total = prog.overall_total;
+                    }
+                    egui_ctx.request_repaint();
+                });
+            if let Ok(mut st) = dl_state.lock() {
+                st.in_progress = false;
+                st.finished_ok = Some(res);
+            }
+            egui_ctx.request_repaint();
+        });
+    }
+
+    fn poll_glm_download_completion(&mut self) {
+        let finished = self
+            .glm_dl_state
+            .lock()
+            .ok()
+            .and_then(|mut st| st.finished_ok.take());
+        if let Some(res) = finished {
+            match res {
+                Ok(rep) => {
+                    self.glm_report = rep;
+                    self.show_glm_consent_modal = false;
+                    if !self.settings.grammar.enable_neural_reranker {
+                        self.settings.grammar.enable_neural_reranker = true;
+                        self.auto_save_settings_quiet();
+                    }
+                    self.shell
+                        .toasts
+                        .success("雙專家 GLMs 模型包下載與 SHA-256 校驗完成！");
+                }
+                Err(err) => {
+                    self.shell
+                        .toasts
+                        .error(format!("下載 GLMs 失敗：{err}"));
+                }
+            }
+        }
+    }
+
+    fn render_glm_consent_modal(&mut self, ctx: &egui::Context) {
+        if !self.show_glm_consent_modal {
+            return;
+        }
+        let scale = self.shell.ui_scale;
+        let palette = self.shell.palette;
+        let mut keep_open = self.show_glm_consent_modal;
+        let dl_snap = self.glm_dl_state.lock().map(|g| g.clone()).unwrap_or_default();
+        let total_mb = (self.glm_report.download_bytes.max(1) as f64) / (1024.0 * 1024.0);
+        let reason_txt = match self.glm_report.status {
+            ruhi_settings::glm_manager::GlmStatusKind::Outdated => format!(
+                "偵測到本機 GLMs 模型版本過舊（目前：{:?}，最低要求：v{}）。",
+                self.glm_report.installed_version, self.glm_report.min_version
+            ),
+            _ => format!(
+                "偵測到全新安裝或尚缺雙專家 GLMs 模型檔案（現有 {}/{} 檔）。",
+                self.glm_report.present_files, self.glm_report.total_files
+            ),
+        };
+
+        egui::Window::new("選配下載：雙專家 GLMs 高階語意模型包")
+            .open(&mut keep_open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .fixed_size([480.0 * scale, 0.0])
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new(reason_txt).strong());
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "如喜主程式與離線規則引擎／N-gram 已經可獨立運作。\n\
+                         若您希望啟用 GPU/CPU 雙向神經重排（Deep-XL 105M × 2 ＋ BiSem-70M），\
+                         需下載約 {total_mb:.1} MB 模型權重（目標版本 v{}），後續小版升級皆免重複下載。\n\
+                         存放目錄：{}",
+                        self.glm_report.expected_version, self.glm_report.data_dir
+                    ))
+                    .color(palette.fg_muted.to_egui()),
+                );
+                ui.add_space(10.0);
+
+                if dl_snap.in_progress {
+                    let frac = if dl_snap.overall_total > 0 {
+                        (dl_snap.overall_downloaded as f32) / (dl_snap.overall_total as f32)
+                    } else {
+                        0.0
+                    };
+                    ui.add(
+                        egui::ProgressBar::new(frac.clamp(0.0, 1.0))
+                            .show_percentage()
+                            .animate(true),
+                    );
+                    ui.label(format!(
+                        "正在下載 ({}/{})：{} ({:.1} / {:.1} MB)...",
+                        dl_snap.file_index.max(1),
+                        dl_snap.total_files.max(1),
+                        dl_snap.file_name,
+                        dl_snap.overall_downloaded as f64 / (1024.0 * 1024.0),
+                        dl_snap.overall_total as f64 / (1024.0 * 1024.0),
+                    ));
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("同意下載並校驗安裝").clicked() {
+                            self.start_glm_download(ctx);
+                        }
+                        if ui.button("從本機／USB 資料夾匯入").clicked() {
+                            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                                let glm_dir = ruhi_settings::glm_manager::resolve_glm_data_dir(
+                                    &self.root_dir,
+                                );
+                                let manifest =
+                                    ruhi_settings::glm_manager::load_expected_manifest(
+                                        &self.root_dir,
+                                        &glm_dir,
+                                    );
+                                match ruhi_settings::glm_manager::import_glms_from_local_dir(
+                                    &folder,
+                                    &glm_dir,
+                                    &manifest,
+                                ) {
+                                    Ok(rep) => {
+                                        self.glm_report = rep;
+                                        self.show_glm_consent_modal = false;
+                                        self.settings.grammar.enable_neural_reranker = true;
+                                        self.auto_save_settings_quiet();
+                                        self.shell.toasts.success(
+                                            "已從本機資料夾匯入並校驗 GLMs 模型包！",
+                                        );
+                                    }
+                                    Err(err) => {
+                                        self.shell
+                                            .toasts
+                                            .error(format!("匯入 GLMs 失敗：{err}"));
+                                    }
+                                }
+                            }
+                        }
+                        if ui.button("暫時略過（維持離線規則引擎）").clicked() {
+                            self.show_glm_consent_modal = false;
+                        }
+                    });
+                }
+            });
+        if !keep_open {
+            self.show_glm_consent_modal = false;
         }
     }
 
@@ -3577,48 +3782,172 @@ impl RuhiStudioApp {
         ui.add_space(10.0);
 
         ui.group(|ui| {
-            ui.heading("輕量神經語言模型重排序 (RLNM0001 Sidecar・選配)");
+            ui.heading("雙專家 GLMs 神經語言模型獨立套件 (v1.0・跨平台共用選配)");
             ui.add_space(6.0);
 
-            let has_model = [
-                self.root_dir.join("ruhi_lexicon").join("data").join("rlnm_zh_tw.bin"),
-                self.root_dir.join("data").join("rlnm_zh_tw.bin"),
-                self.root_dir.join("dist").join("data").join("rlnm_zh_tw.bin"),
-            ]
-            .into_iter()
-            .find(|p| p.is_file());
-            let has_exe = [
-                self.root_dir.join("ruhi_reranker.exe"),
-                self.root_dir.join("dist").join("ruhi_reranker.exe"),
+            self.poll_glm_download_completion();
+            let exe_name = if cfg!(target_os = "windows") {
+                "ruhi_reranker.exe"
+            } else {
+                "ruhi_reranker"
+            };
+            let mut exe_candidates = vec![
+                self.root_dir.join(exe_name),
+                self.root_dir.join("dist").join(exe_name),
                 self.root_dir
                     .join("ruhi-core")
                     .join("target")
                     .join("release")
-                    .join("ruhi_reranker.exe"),
-            ]
-            .into_iter()
-            .any(|p| p.is_file());
+                    .join(exe_name),
+            ];
+            if let Some(home) = dirs::home_dir() {
+                exe_candidates.push(home.join(".local").join("bin").join(exe_name));
+            }
+            if cfg!(not(target_os = "windows")) {
+                exe_candidates.push(PathBuf::from("/usr/local/bin").join(exe_name));
+                exe_candidates.push(PathBuf::from("/usr/bin").join(exe_name));
+            }
+            let has_exe = exe_candidates.into_iter().any(|p| p.is_file());
 
-            let status_text = match (has_model, has_exe) {
-                (Some(mp), true) => {
-                    let mb = std::fs::metadata(&mp)
-                        .map(|m| m.len() as f64 / (1024.0 * 1024.0))
-                        .unwrap_or(0.0);
-                    format!("狀態：已偵測 RLNM0001 模型 ({:.2} MB) 與 ruhi_reranker.exe，開啟後自動無視窗常駐。", mb)
-                }
-                (Some(_), false) => "狀態：已偵測模型檔，尚未編譯或部署 ruhi_reranker.exe（開啟時會自動安全退回離線引擎）。".to_string(),
-                (None, _) => "狀態：尚未安裝 rlnm_zh_tw.bin 模型檔（可先停用或待下載模型後啟用）。".to_string(),
+            let rep = &self.glm_report;
+            let installed_mb = (rep.total_installed_bytes as f64) / (1024.0 * 1024.0);
+            let missing_mb = (rep.download_bytes as f64) / (1024.0 * 1024.0);
+            let status_text = match (rep.status, has_exe) {
+                (ruhi_settings::glm_manager::GlmStatusKind::UpToDate, true) => format!(
+                    "狀態：GLMs 模型包已就緒 v{}（{}/{} 檔，共 {:.2} MB）與 {} 就緒，開啟後自動常駐。",
+                    rep.installed_version.as_deref().unwrap_or(&rep.expected_version),
+                    rep.present_files,
+                    rep.total_files,
+                    installed_mb,
+                    exe_name
+                ),
+                (ruhi_settings::glm_manager::GlmStatusKind::UpdateAvailable, true) => format!(
+                    "狀態：本機 GLMs v{} 相容可用（有新版 v{} 可選更新，共 {}/{} 檔 / {:.2} MB）。",
+                    rep.installed_version.as_deref().unwrap_or("?"),
+                    rep.expected_version,
+                    rep.present_files,
+                    rep.total_files,
+                    installed_mb
+                ),
+                (
+                    ruhi_settings::glm_manager::GlmStatusKind::UpToDate
+                    | ruhi_settings::glm_manager::GlmStatusKind::UpdateAvailable,
+                    false,
+                ) => format!(
+                    "狀態：已偵測 GLMs 模型 ({}/{} 檔，{:.2} MB)，尚未找到 {}（將自動安全退回離線引擎）。",
+                    rep.present_files, rep.total_files, installed_mb, exe_name
+                ),
+                (ruhi_settings::glm_manager::GlmStatusKind::Outdated, _) => format!(
+                    "狀態：本機 GLMs 版本過舊（{} < 最低需求 v{}），建議點擊下方按鈕更新至 v{}。",
+                    rep.installed_version.as_deref().unwrap_or("未知"),
+                    rep.min_version,
+                    rep.expected_version
+                ),
+                (ruhi_settings::glm_manager::GlmStatusKind::Missing, _) => format!(
+                    "狀態：尚未安裝完整 GLMs 模型（已備 {}/{} 檔；缺 {} 需下載約 {:.1} MB），目前以輕量規則與 N-gram 核心運作。",
+                    rep.present_files,
+                    rep.total_files,
+                    rep.missing_files.join("、"),
+                    missing_mb
+                ),
             };
             ui.label(egui::RichText::new(status_text).color(palette.fg_muted.to_egui()));
-            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(format!("模型存放目錄：{}", rep.data_dir))
+                    .size(11.5 * self.shell.ui_scale)
+                    .color(palette.fg_muted.to_egui()),
+            );
+            ui.add_space(6.0);
+
+            let dl_snap = self.glm_dl_state.lock().map(|g| g.clone()).unwrap_or_default();
+            if dl_snap.in_progress {
+                let frac = if dl_snap.overall_total > 0 {
+                    (dl_snap.overall_downloaded as f32) / (dl_snap.overall_total as f32)
+                } else {
+                    0.0
+                };
+                ui.add(
+                    egui::ProgressBar::new(frac.clamp(0.0, 1.0))
+                        .show_percentage()
+                        .animate(true),
+                );
+                ui.label(format!(
+                    "正在下載與校驗 ({}/{})：{} ({:.1} / {:.1} MB)...",
+                    dl_snap.file_index.max(1),
+                    dl_snap.total_files.max(1),
+                    dl_snap.file_name,
+                    dl_snap.overall_downloaded as f64 / (1024.0 * 1024.0),
+                    dl_snap.overall_total as f64 / (1024.0 * 1024.0),
+                ));
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    let dl_label = if matches!(
+                        self.glm_report.status,
+                        ruhi_settings::glm_manager::GlmStatusKind::UpToDate
+                    ) {
+                        "重新校驗／檢查 GLMs 模型"
+                    } else {
+                        "下載／更新 GLMs 模型包"
+                    };
+                    if ui.button(dl_label).clicked() {
+                        if matches!(
+                            self.glm_report.status,
+                            ruhi_settings::glm_manager::GlmStatusKind::UpToDate
+                        ) {
+                            self.refresh_glm_report();
+                            self.shell
+                                .toasts
+                                .info("本機雙專家 GLMs 模型包已是最新版本。");
+                        } else {
+                            self.start_glm_download(ui.ctx());
+                        }
+                    }
+                    if ui.button("從本機／USB 資料夾匯入 GLMs").clicked() {
+                        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                            let glm_dir =
+                                ruhi_settings::glm_manager::resolve_glm_data_dir(&self.root_dir);
+                            let manifest = ruhi_settings::glm_manager::load_expected_manifest(
+                                &self.root_dir,
+                                &glm_dir,
+                            );
+                            match ruhi_settings::glm_manager::import_glms_from_local_dir(
+                                &folder,
+                                &glm_dir,
+                                &manifest,
+                            ) {
+                                Ok(new_rep) => {
+                                    self.glm_report = new_rep;
+                                    self.shell
+                                        .toasts
+                                        .success("已成功自本機資料夾匯入並校驗 GLMs 模型包！");
+                                }
+                                Err(err) => {
+                                    self.shell
+                                        .toasts
+                                        .error(format!("匯入 GLMs 失敗：{err}"));
+                                }
+                            }
+                        }
+                    }
+                    if ui.button("重新偵測本機模型").clicked() {
+                        self.refresh_glm_report();
+                    }
+                });
+            }
+            ui.add_space(6.0);
 
             if two_tier_checkbox(
                 ui,
                 &mut self.settings.grammar.enable_neural_reranker,
-                "啟用神經語言模型重排序（Named Pipe 選配）",
-                "針對 4 字以上多候選同音句子以 RLNM0001 進行重排，逾時立即無縫回退原離線解碼結果。",
+                "啟用神經語言模型重排序（選配・獨立 GLMs 支援）",
+                "針對 4 字以上多候選同音句子以 RLNM0001 + BiSem 進行重排，缺模型或逾時皆安全回退離線解碼。",
                 &palette,
             ) {
+                if self.settings.grammar.enable_neural_reranker
+                    && self.glm_report.needs_install_or_upgrade
+                {
+                    self.show_glm_consent_modal = true;
+                }
                 self.auto_save_settings_quiet();
             }
 
@@ -6415,6 +6744,8 @@ impl eframe::App for RuhiStudioApp {
                 });
         });
 
+        self.poll_glm_download_completion();
+        self.render_glm_consent_modal(ctx);
         self.shell.end_frame(ctx);
     }
 
@@ -6698,6 +7029,9 @@ fn main() {
 
     let mut is_tailcat_sync = false;
     let mut is_upload_revisions = false;
+    let mut is_check_glms = false;
+    let mut is_install_glms = false;
+    let mut is_prompt_glms = false;
     let mut pull_community_url = String::new();
     let mut lang_arg = String::new();
     let mut tab_arg = String::new();
@@ -6708,6 +7042,9 @@ fn main() {
         match args[i].as_str() {
             "--tailcat-sync" => is_tailcat_sync = true,
             "--upload-revisions" => is_upload_revisions = true,
+            "--check-glms" => is_check_glms = true,
+            "--install-glms" => is_install_glms = true,
+            "--prompt-glms" => is_prompt_glms = true,
             "--pull-community" => {
                 if i + 1 < args.len() && !args[i + 1].starts_with('-') {
                     pull_community_url = args[i + 1].clone();
@@ -6734,6 +7071,43 @@ fn main() {
     }
 
     let root = resolve_ruhi_root();
+    if is_check_glms {
+        let glm_dir = ruhi_settings::glm_manager::resolve_glm_data_dir(&root);
+        let manifest = ruhi_settings::glm_manager::load_expected_manifest(&root, &glm_dir);
+        let rep = ruhi_settings::glm_manager::inspect_local_glm_status(&glm_dir, &manifest);
+        println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
+        std::process::exit(if rep.needs_install_or_upgrade { 2 } else { 0 });
+    }
+    if is_install_glms {
+        let glm_dir = ruhi_settings::glm_manager::resolve_glm_data_dir(&root);
+        let manifest = ruhi_settings::glm_manager::load_expected_manifest(&root, &glm_dir);
+        let mut last_pct: u64 = 101;
+        match ruhi_settings::glm_manager::install_glms_from_remote(&glm_dir, &manifest, |p| {
+            let pct = if p.overall_total > 0 {
+                (p.overall_downloaded.saturating_mul(100)) / p.overall_total
+            } else {
+                0
+            };
+            if pct != last_pct && (pct % 10 == 0 || pct == 100) {
+                last_pct = pct;
+                println!(
+                    "[GLM {pct}%] ({}/{}) {}",
+                    p.file_index.max(1),
+                    p.total_files.max(1),
+                    p.file_name
+                );
+            }
+        }) {
+            Ok(rep) => {
+                println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
+                std::process::exit(0);
+            }
+            Err(err) => {
+                eprintln!("[錯誤] 安裝 GLMs 失敗：{err}");
+                std::process::exit(1);
+            }
+        }
+    }
     let settings = load_settings(&root);
     let mut sync_client = TelemetrySyncClient::new(Some(&root));
     sync_client.set_signature_policy(
@@ -6950,8 +7324,14 @@ fn main() {
         }
     };
 
+    if is_prompt_glms && tab_arg.trim().is_empty() && focus_arg.trim().is_empty() {
+        initial_cat = StudioCategory::Grammar;
+    }
     let lang_opt = if lang_arg.is_empty() { None } else { Some(lang_arg) };
     let mut app = RuhiStudioApp::new_with_lang(initial_cat, lang_opt);
+    if is_prompt_glms && app.glm_report.needs_install_or_upgrade {
+        app.show_glm_consent_modal = true;
+    }
     if !focus_arg.trim().is_empty() {
         app.focus_user_dict_word(focus_arg.trim());
     }

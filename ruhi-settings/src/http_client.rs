@@ -65,6 +65,7 @@ mod winhttp_imp {
     const WINHTTP_FLAG_SECURE: u32 = 0x00800000;
     const WINHTTP_ADDREQ_FLAG_ADD: u32 = 0x20000000;
     const WINHTTP_ADDREQ_FLAG_REPLACE: u32 = 0x80000000;
+    const WINHTTP_QUERY_CONTENT_LENGTH: u32 = 5;
     const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
     const WINHTTP_QUERY_LOCATION: u32 = 33;
     const WINHTTP_QUERY_ETAG: u32 = 54;
@@ -419,6 +420,233 @@ mod winhttp_imp {
 
         Err("HTTP 重新導向次數超過上限 (Too many redirects)".to_string())
     }
+
+    pub fn download_to_file<F: FnMut(u64, Option<u64>)>(
+        initial_url: &str,
+        part_path: &std::path::Path,
+        timeout_secs: u64,
+        mut on_progress: F,
+    ) -> Result<u64, String> {
+        use std::io::Write;
+        let agent_w = to_wide_null("RuhI-Settings-Updater/1.0");
+        let session = unsafe {
+            WinHttpHandle::new(WinHttpOpen(
+                agent_w.as_ptr(),
+                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                ptr::null(),
+                ptr::null(),
+                0,
+            ))
+        }
+        .ok_or_else(|| "無法初始化 WinHTTP 連線會話".to_string())?;
+
+        let timeout_ms = timeout_secs.max(1).min(600_000) as i32 * 1000;
+        unsafe {
+            let _ = WinHttpSetTimeouts(
+                session.as_ptr(),
+                15_000,
+                15_000,
+                timeout_ms,
+                timeout_ms,
+            );
+        }
+
+        let mut current_url = initial_url.trim().to_string();
+        for _hop in 0..8 {
+            let (is_https, host, port, path_and_query) =
+                parse_url(&current_url).ok_or_else(|| format!("無效的 URL 格式: {current_url}"))?;
+
+            let host_w = to_wide_null(&host);
+            let connect = unsafe {
+                WinHttpHandle::new(WinHttpConnect(session.as_ptr(), host_w.as_ptr(), port, 0))
+            }
+            .ok_or_else(|| format!("無法連線至主機 {host}:{port}"))?;
+
+            let verb_w = to_wide_null("GET");
+            let path_w = to_wide_null(&path_and_query);
+            let flags = if is_https { WINHTTP_FLAG_SECURE } else { 0 };
+            let request = unsafe {
+                WinHttpHandle::new(WinHttpOpenRequest(
+                    connect.as_ptr(),
+                    verb_w.as_ptr(),
+                    path_w.as_ptr(),
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null(),
+                    flags,
+                ))
+            }
+            .ok_or_else(|| "無法建立 WinHTTP 下載請求".to_string())?;
+
+            unsafe {
+                let disable_flags: u32 = WINHTTP_DISABLE_REDIRECTS;
+                let _ = WinHttpSetOption(
+                    request.as_ptr(),
+                    WINHTTP_OPTION_DISABLE_FEATURE,
+                    &disable_flags as *const u32 as *const c_void,
+                    std::mem::size_of::<u32>() as u32,
+                );
+            }
+
+            let send_ok = unsafe {
+                WinHttpSendRequest(request.as_ptr(), ptr::null(), 0, ptr::null(), 0, 0, 0)
+            };
+            if send_ok == 0 {
+                return Err(format!("傳送下載請求至 {host}:{port} 失敗"));
+            }
+            let recv_ok = unsafe { WinHttpReceiveResponse(request.as_ptr(), ptr::null_mut()) };
+            if recv_ok == 0 {
+                return Err(format!("等待 {host}:{port} 下載回應逾時或中斷"));
+            }
+
+            let mut status_code: u32 = 0;
+            let mut status_size = std::mem::size_of::<u32>() as u32;
+            let status_ok = unsafe {
+                WinHttpQueryHeaders(
+                    request.as_ptr(),
+                    WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                    ptr::null(),
+                    &mut status_code as *mut u32 as *mut c_void,
+                    &mut status_size,
+                    ptr::null_mut(),
+                )
+            };
+            if status_ok == 0 {
+                return Err("無法讀取下載 HTTP 狀態碼".to_string());
+            }
+
+            if matches!(status_code, 301 | 302 | 303 | 307 | 308) {
+                if let Some(loc) =
+                    unsafe { query_header_string(request.as_ptr(), WINHTTP_QUERY_LOCATION) }
+                {
+                    if !loc.is_empty() {
+                        current_url = if loc.starts_with("https://") || loc.starts_with("http://") {
+                            loc
+                        } else {
+                            let scheme = if is_https { "https" } else { "http" };
+                            let prefix = if loc.starts_with('/') { "" } else { "/" };
+                            format!("{scheme}://{host}:{port}{prefix}{loc}")
+                        };
+                        continue;
+                    }
+                }
+            }
+
+            if !matches!(status_code, 200 | 206) {
+                return Err(format!("下載失敗，HTTP 狀態碼：{status_code}"));
+            }
+
+            let total_opt = unsafe { query_header_string(request.as_ptr(), WINHTTP_QUERY_CONTENT_LENGTH) }
+                .and_then(|s| s.trim().parse::<u64>().ok());
+
+            let mut out_file = std::fs::File::create(part_path)
+                .map_err(|e| format!("無法建立暫存下載檔 {}: {e}", part_path.display()))?;
+            let mut downloaded: u64 = 0;
+            let mut buf = vec![0u8; 65536];
+            loop {
+                let mut avail: u32 = 0;
+                let ok_avail = unsafe { WinHttpQueryDataAvailable(request.as_ptr(), &mut avail) };
+                if ok_avail == 0 || avail == 0 {
+                    break;
+                }
+                while avail > 0 {
+                    let want = (avail as usize).min(buf.len()) as u32;
+                    let mut read_bytes: u32 = 0;
+                    let ok_read = unsafe {
+                        WinHttpReadData(
+                            request.as_ptr(),
+                            buf.as_mut_ptr() as *mut c_void,
+                            want,
+                            &mut read_bytes,
+                        )
+                    };
+                    if ok_read == 0 || read_bytes == 0 {
+                        break;
+                    }
+                    out_file
+                        .write_all(&buf[..read_bytes as usize])
+                        .map_err(|e| format!("寫入暫存下載檔失敗：{e}"))?;
+                    downloaded += read_bytes as u64;
+                    avail = avail.saturating_sub(read_bytes);
+                    on_progress(downloaded, total_opt);
+                }
+            }
+            out_file
+                .flush()
+                .map_err(|e| format!("重新整理下載緩衝失敗：{e}"))?;
+            return Ok(downloaded);
+        }
+
+        Err("下載重新導向次數超過上限 (Too many redirects)".to_string())
+    }
+}
+
+/// 串流下載檔案至目標路徑（支援 HTTP 302 轉址與進度回呼，先寫入 `.part` 再原子替換）
+pub fn http_download_to_file<F: FnMut(u64, Option<u64>)>(
+    url: &str,
+    dest_path: &std::path::Path,
+    timeout_secs: u64,
+    mut on_progress: F,
+) -> Result<u64, String> {
+    if let Some(parent) = dest_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("無法建立目標資料夾 {}: {e}", parent.display()))?;
+        }
+    }
+    let part_name = format!(
+        "{}.part",
+        dest_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("download.bin")
+    );
+    let part_path = dest_path.with_file_name(part_name);
+
+    #[cfg(target_os = "windows")]
+    let downloaded = winhttp_imp::download_to_file(url, &part_path, timeout_secs, &mut on_progress)?;
+
+    #[cfg(not(target_os = "windows"))]
+    let downloaded = {
+        use std::process::Command;
+        let mut cmd = Command::new("curl");
+        cmd.arg("-fSL")
+            .arg("--connect-timeout")
+            .arg("20")
+            .arg("--max-time")
+            .arg(timeout_secs.max(1).to_string())
+            .arg("-C")
+            .arg("-")
+            .arg("-A")
+            .arg("RuhI-Settings-Updater/1.0")
+            .arg("-o")
+            .arg(&part_path)
+            .arg(url);
+        let output = cmd
+            .output()
+            .map_err(|e| format!("無法執行系統 curl 下載：{e}"))?;
+        if !output.status.success() {
+            let err_txt = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("下載失敗：{}", err_txt.trim()));
+        }
+        let len = std::fs::metadata(&part_path)
+            .map(|m| m.len())
+            .map_err(|e| format!("無法讀取下載檔資訊：{e}"))?;
+        on_progress(len, Some(len));
+        len
+    };
+
+    if dest_path.exists() {
+        let _ = std::fs::remove_file(dest_path);
+    }
+    std::fs::rename(&part_path, dest_path).map_err(|e| {
+        format!(
+            "無法套用已下載檔案 {} -> {}：{e}",
+            part_path.display(),
+            dest_path.display()
+        )
+    })?;
+    Ok(downloaded)
 }
 
 /// 執行 HTTP GET 請求（支援自訂 `User-Agent` 與 `If-None-Match` ETag 條件標頭）

@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "glm_version": "1.0.0",
+  "min_glm_version": "1.0.0",
+  "release_tag": "glm-v1.0.0",
+  "pack_zip_filename": "RuhI_GLMs_zh_tw_v1.0.0.zip",
+  "download_base_url": "https://github.com/Yuktesha/ruhi/releases/download/glm-v1.0.0",
+  "files": [
+    {
+      "name": "rlnm_zh_tw.bin",
+      "size": 105235048,
+      "sha256": "0a76c67103dea11544dfa2bb93fe11d21ae2fc8d7d0d8465dedbeeef3f6ebfc9"
+    },
+    {
+      "name": "rlnm_zh_tw_r2l.bin",
+      "size": 105235048,
+      "sha256": "b58f7fe9693fb576e56669e47d24c3f3ce3fdf963f88f4a481cb8588eef2ed93"
+    },
+    {
+      "name": "bisem_zh_tw.glmb",
+      "size": 73635648,
+      "sha256": "5f100718aa23c67783082b94ad509c745c1f479d192aec868bf061792c033005"
+    }
+  ]
+}

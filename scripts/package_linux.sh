@@ -9,6 +9,7 @@ ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 VERSION=""
 SKIP_BUILD=0
 IBUS_ONLY=0
+WITH_GLMS=0
 
 usage() {
     cat <<'EOF'
@@ -16,6 +17,7 @@ usage() {
   --version <ver>   指定發布版本號（預設自 PKGBUILD / ruhi-core/Cargo.toml 讀取）
   --skip-build      略過 Cargo / CMake 編譯步驟，直接封裝既有產物
   --ibus-only       僅封裝 IBus 前端，略過 Fcitx5 C++ 外掛編譯
+  --with-glms       一併封入 ~271 MB 雙專家 GLMs 權重檔（預設輕量分包，僅附 glm_manifest.json）
   -h, --help        顯示此說明
 EOF
 }
@@ -36,6 +38,10 @@ while [ "$#" -gt 0 ]; do
             ;;
         --ibus-only)
             IBUS_ONLY=1
+            shift
+            ;;
+        --with-glms)
+            WITH_GLMS=1
             shift
             ;;
         -h|--help)
@@ -249,7 +255,13 @@ else
         ! -name "morpheme_ontology.json" ! -name "tailcat_official_feed.json" -delete
 fi
 
-for bin_name in lexicon_core.bin ngram_zh_tw.bin rlnm_zh_tw.bin rlnm_zh_tw_r2l.bin bisem_zh_tw.glmb longkan.bin; do
+CORE_BINS="lexicon_core.bin ngram_zh_tw.bin longkan.bin"
+if [ "$WITH_GLMS" -eq 1 ]; then
+    CORE_BINS="$CORE_BINS rlnm_zh_tw.bin rlnm_zh_tw_r2l.bin bisem_zh_tw.glmb"
+else
+    echo "  [輕量分包模式] 略過 ~271 MB GLMs 權重檔（已隨附 glm_manifest.json 供安裝後按需下載）"
+fi
+for bin_name in $CORE_BINS; do
     src_bin="$ROOT/ruhi_lexicon/data/$bin_name"
     if [ -f "$src_bin" ]; then
         cp -p "$src_bin" "$STAGE_DIR/data/$bin_name"
@@ -285,15 +297,18 @@ set -euo pipefail
 PKG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODE="user"
 FRONTEND="auto"
+GLM_POLICY="prompt"
 
 usage() {
-    echo "用法: ./install.sh [--user | --system] [--frontend auto|ibus|fcitx5|all]"
+    echo "用法: ./install.sh [--user | --system] [--frontend auto|ibus|fcitx5|all] [--with-glms | --skip-glms]"
 }
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --system) MODE="system"; shift ;;
         --user) MODE="user"; shift ;;
+        --with-glms) GLM_POLICY="yes"; shift ;;
+        --skip-glms) GLM_POLICY="no"; shift ;;
         --frontend)
             if [ "$#" -lt 2 ]; then
                 echo "[錯誤] --frontend 缺少參數" >&2
@@ -461,6 +476,48 @@ else
 
     echo "[OK] 使用者層級安裝完成！"
     echo "     請確認 ~/.local/bin 已納入 PATH，並重啟 IBus (`ibus restart`) 或 Fcitx5 (`fcitx5 -r`)。"
+fi
+
+# 雙專家 GLMs 版本檢查與按需詢問下載（僅全新缺檔或版本過舊時提示）
+SETTINGS_CMD=""
+if command -v ruhi-settings >/dev/null 2>&1; then
+    SETTINGS_CMD="$(command -v ruhi-settings)"
+elif [ -x "$HOME/.local/bin/ruhi-settings" ]; then
+    SETTINGS_CMD="$HOME/.local/bin/ruhi-settings"
+elif [ -x "/usr/local/bin/ruhi-settings" ]; then
+    SETTINGS_CMD="/usr/local/bin/ruhi-settings"
+fi
+
+if [ -n "$SETTINGS_CMD" ]; then
+    if "$SETTINGS_CMD" --check-glms >/dev/null 2>&1; then
+        echo "[OK] 本機雙專家 GLMs 模型已是相容最新狀態，無需重新下載。"
+    else
+        case "$GLM_POLICY" in
+            yes)
+                echo "[*] 正在下載並校驗雙專家 GLMs 模型包 (~271 MB)..."
+                "$SETTINGS_CMD" --install-glms
+                ;;
+            no)
+                echo "[提示] 已略過 GLMs 下載（離線規則與 N-gram 引擎正常可用；日後可執行 ruhi-settings --install-glms 補載）。"
+                ;;
+            *)
+                if [ -t 0 ]; then
+                    printf "偵測到全新安裝或本機 GLMs 版本過舊（約 271 MB），是否同意立即下載雙專家語意模型包？ [y/N] "
+                    read -r ANS
+                    case "$ANS" in
+                        y|Y|yes|YES)
+                            "$SETTINGS_CMD" --install-glms
+                            ;;
+                        *)
+                            echo "[提示] 已略過 GLMs 下載（日後隨時可開啟「如喜偏好設定中心」→ 語法頁面補載）。"
+                            ;;
+                    esac
+                else
+                    echo "[提示] 非互動環境已自動略過下載 ~271 MB GLMs；需要時請執行: ruhi-settings --install-glms"
+                fi
+                ;;
+        esac
+    fi
 fi
 EOF
 chmod 0755 "$STAGE_DIR/install.sh"

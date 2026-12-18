@@ -1,4 +1,5 @@
 pub mod config_sync;
+pub mod glm_manager;
 pub mod http_client;
 pub mod personal_memory_distiller;
 pub mod telemetry_sync;
