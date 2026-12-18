@@ -265,4 +265,85 @@ class DeskPositionCalculatorTest {
     assertEquals(areaTop, noCursor.y)
     assertEquals(areaH, noCursor.maxCardHeight)
   }
+
+  @Test
+  fun autoDeskDisplayModeResolvesPhoneToDockAndTabletOrSecondaryToFloating() {
+    assertFalse(DeskDisplayModeResolver.isTabletOrLargeScreen(411, isSecondaryDisplay = false))
+    assertTrue(DeskDisplayModeResolver.isTabletOrLargeScreen(600, isSecondaryDisplay = false))
+    assertTrue(DeskDisplayModeResolver.isTabletOrLargeScreen(411, isSecondaryDisplay = true))
+
+    assertEquals("dock_bottom", DeskDisplayModeResolver.resolve("auto", isTabletOrLargeScreen = false))
+    assertFalse(DeskDisplayModeResolver.isFloatingEffective("auto", isTabletOrLargeScreen = false))
+
+    assertEquals("cursor_follow", DeskDisplayModeResolver.resolve("auto", isTabletOrLargeScreen = true))
+    assertTrue(DeskDisplayModeResolver.isFloatingEffective("auto", isTabletOrLargeScreen = true))
+
+    // Explicit manual overrides always win regardless of screen size
+    assertEquals(
+      "cursor_follow",
+      DeskDisplayModeResolver.resolve("cursor_follow", isTabletOrLargeScreen = false),
+    )
+    assertEquals(
+      "floating",
+      DeskDisplayModeResolver.resolve("floating", isTabletOrLargeScreen = false),
+    )
+    assertEquals(
+      "dock_bottom",
+      DeskDisplayModeResolver.resolve("dock_bottom", isTabletOrLargeScreen = true),
+    )
+  }
+
+  @Test
+  fun dockedHardwareDeskBudgetCapsAt35PercentAndBalancesCandidates() {
+    // 1. Portrait phone (height = 2400px -> 35% cap = 840px) with composition + large candidate flow
+    val budgetWithCand =
+      DockedHardwareDeskBudgetCalculator.compute(
+        screenHeightPx = 2400,
+        fixedChromePx = 140,
+        minTotalHeightPx = 300,
+        minDeskHeightPx = 100,
+        minCandidateHeightPx = 80,
+        showDesk = true,
+        showCandidates = true,
+        naturalCandidateHeightPx = 500,
+      )
+    assertEquals(840, budgetWithCand.maxTotalHeightPx)
+    assertTrue(
+      budgetWithCand.deskMaxHeightPx + budgetWithCand.candidateMaxHeightPx + 140 <=
+        budgetWithCand.maxTotalHeightPx
+    )
+    assertTrue(budgetWithCand.deskMaxHeightPx >= 100)
+    assertTrue(budgetWithCand.candidateMaxHeightPx >= 80)
+
+    // 2. Composing only (no candidates): composition gets full usable area inside 35% cap
+    val budgetDeskOnly =
+      DockedHardwareDeskBudgetCalculator.compute(
+        screenHeightPx = 2400,
+        fixedChromePx = 120,
+        minTotalHeightPx = 300,
+        minDeskHeightPx = 100,
+        minCandidateHeightPx = 80,
+        showDesk = true,
+        showCandidates = false,
+        naturalCandidateHeightPx = 0,
+      )
+    assertEquals(840, budgetDeskOnly.maxTotalHeightPx)
+    assertEquals(720, budgetDeskOnly.deskMaxHeightPx)
+
+    // 3. Landscape phone (height = 1080px -> 35% cap = 378px) with compact candidates
+    val landscapeBudget =
+      DockedHardwareDeskBudgetCalculator.compute(
+        screenHeightPx = 1080,
+        fixedChromePx = 110,
+        minTotalHeightPx = 300,
+        minDeskHeightPx = 90,
+        minCandidateHeightPx = 70,
+        showDesk = true,
+        showCandidates = true,
+        naturalCandidateHeightPx = 90,
+      )
+    assertEquals(378, landscapeBudget.maxTotalHeightPx)
+    assertEquals(90, landscapeBudget.candidateMaxHeightPx)
+    assertEquals(178, landscapeBudget.deskMaxHeightPx)
+  }
 }

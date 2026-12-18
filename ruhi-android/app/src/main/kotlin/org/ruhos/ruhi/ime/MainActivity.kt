@@ -49,6 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -63,6 +64,7 @@ import kotlin.math.roundToInt
 import org.ruhos.ruhi.ime.config.RuhiImeSettings
 import org.ruhos.ruhi.ime.config.RuhiPrefs
 import org.ruhos.ruhi.ime.data.RuhiAssetManager
+import org.ruhos.ruhi.ime.ui.DeskDisplayModeResolver
 import org.ruhos.ruhi.ime.ui.theme.Theme
 
 class MainActivity : ComponentActivity() {
@@ -489,15 +491,31 @@ private fun RuhiSettingsScreen() {
           fontWeight = FontWeight.SemiBold,
         )
 
-        Text("顯示模式", style = MaterialTheme.typography.labelLarge)
+        val isTabletDetected =
+          DeskDisplayModeResolver.isTabletOrLargeScreen(
+            smallestScreenWidthDp = LocalConfiguration.current.smallestScreenWidthDp,
+            isSecondaryDisplay = false,
+          )
+        Text("外接鍵盤輸入座顯示模式", style = MaterialTheme.typography.labelLarge)
+        Text(
+          text =
+            if (isTabletDetected) {
+              "目前偵測為平板／大螢幕：自動模式採用「浮動模式」"
+            } else {
+              "目前偵測為手機螢幕：自動模式採用「底部停駐固定區域輸入座」（最高佔螢幕 35%，不遮擋文字）"
+            },
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         FlowRow(
           horizontalArrangement = Arrangement.spacedBy(8.dp),
           verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
           listOf(
+              RuhiImeSettings.DESK_MODE_AUTO to "自動偵測（手機停駐／平板浮動）",
+              RuhiImeSettings.DESK_MODE_DOCK_BOTTOM to "底部停駐固定區域輸入座",
               RuhiImeSettings.DESK_MODE_CURSOR_FOLLOW to "游標跟隨（智慧浮動）",
               RuhiImeSettings.DESK_MODE_FLOATING to "可拖曳浮動座",
-              RuhiImeSettings.DESK_MODE_DOCK_BOTTOM to "底部大字停駐",
             )
             .forEach { (id, label) ->
               FilterChip(
@@ -546,6 +564,37 @@ private fun RuhiSettingsScreen() {
 
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
           Text(
+            text =
+              "組字區行距倍率：${"%.2f".format(settings.deskLineSpacingPercent / 100f)}×（${settings.deskLineSpacingPercent}%）",
+            style = MaterialTheme.typography.labelLarge,
+          )
+          Text(
+            text =
+              "預設 1.00×（已移除系統字型額外留白）；若因字型差異顯得過高、過擠或上下重疊，可於 0.80×～1.50× 自由微調",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Slider(
+            value = settings.deskLineSpacingPercent.toFloat(),
+            onValueChange = { raw ->
+              val next =
+                ((raw / 5f).roundToInt() * 5).coerceIn(
+                  RuhiImeSettings.DESK_LINE_SPACING_MIN_PERCENT,
+                  RuhiImeSettings.DESK_LINE_SPACING_MAX_PERCENT,
+                )
+              if (next != settings.deskLineSpacingPercent) {
+                updateSettings { it.copy(deskLineSpacingPercent = next) }
+              }
+            },
+            valueRange =
+              RuhiImeSettings.DESK_LINE_SPACING_MIN_PERCENT.toFloat()..
+                RuhiImeSettings.DESK_LINE_SPACING_MAX_PERCENT.toFloat(),
+            steps = 13,
+          )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+          Text(
             text = "輸入座／橫屏鍵盤背景不透明度：${settings.deskOpacityPercent}%",
             style = MaterialTheme.typography.labelLarge,
           )
@@ -564,6 +613,8 @@ private fun RuhiSettingsScreen() {
         Text("即時預覽", style = MaterialTheme.typography.labelLarge)
         val previewAlpha = (settings.deskOpacityPercent / 100f).coerceIn(0.6f, 1f)
         val previewBadgeSp = 11.5f
+        val previewLineHeightSp =
+          (settings.deskFontSizeSp * (settings.deskLineSpacingPercent / 100f))
         Surface(
           modifier = Modifier.fillMaxWidth(),
           shape = RoundedCornerShape(14.dp),
@@ -576,9 +627,9 @@ private fun RuhiSettingsScreen() {
             verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
             Text(
-              text = "正在使用如喜輸入座，多行組字清晰好讀。",
+              text = "正在使用如喜輸入座，多行組字清晰好讀。\n可依系統字型自由微調至最舒適行距。",
               fontSize = settings.deskFontSizeSp.sp,
-              lineHeight = (settings.deskFontSizeSp * 1.25f).roundToInt().sp,
+              lineHeight = previewLineHeightSp.sp,
               color = Color(0xFFF6F3EC),
             )
             HorizontalDivider(thickness = 1.dp, color = Color(0x8CD2AE6D))

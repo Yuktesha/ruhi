@@ -28,9 +28,10 @@ data class RuhiImeSettings(
   val softKeyboardAutoHeadcodeCandidates: Boolean = true,
   val hardwareSendShortcut: String = HARDWARE_SEND_CTRL_ENTER,
   val clipboardHistoryEnabled: Boolean = true,
-  val deskDisplayMode: String = DESK_MODE_CURSOR_FOLLOW,
+  val deskDisplayMode: String = DESK_MODE_AUTO,
   val deskFontSizeSp: Int = 22,
   val candidateFontSizeSp: Int = 20,
+  val deskLineSpacingPercent: Int = DESK_LINE_SPACING_DEFAULT_PERCENT,
   val deskOpacityPercent: Int = 95,
   val variantMemoryEnabled: Boolean = true,
   val variantPreset: String = "general",
@@ -41,6 +42,15 @@ data class RuhiImeSettings(
 ) {
   val isFloatingDesk: Boolean
     get() = deskDisplayMode == DESK_MODE_CURSOR_FOLLOW || deskDisplayMode == DESK_MODE_FLOATING
+
+  fun effectiveDeskDisplayMode(isTabletOrLargeScreen: Boolean): String =
+    org.ruhos.ruhi.ime.ui.DeskDisplayModeResolver.resolve(deskDisplayMode, isTabletOrLargeScreen)
+
+  fun isFloatingDeskFor(isTabletOrLargeScreen: Boolean): Boolean =
+    org.ruhos.ruhi.ime.ui.DeskDisplayModeResolver.isFloatingEffective(
+      deskDisplayMode,
+      isTabletOrLargeScreen,
+    )
 
   fun shouldShowSoftKeyboard(hasHardKeyboard: Boolean): Boolean =
     when (softKeyboardVisibilityMode) {
@@ -89,9 +99,14 @@ data class RuhiImeSettings(
     const val SHIFT_SPACE_TOGGLE_MODE = "toggle_mode"
     const val SHIFT_SPACE_TOGGLE_FULLWIDTH = "toggle_fullwidth"
 
+    const val DESK_MODE_AUTO = "auto"
     const val DESK_MODE_CURSOR_FOLLOW = "cursor_follow"
     const val DESK_MODE_FLOATING = "floating"
     const val DESK_MODE_DOCK_BOTTOM = "dock_bottom"
+
+    const val DESK_LINE_SPACING_MIN_PERCENT = 80
+    const val DESK_LINE_SPACING_MAX_PERCENT = 150
+    const val DESK_LINE_SPACING_DEFAULT_PERCENT = 100
 
     const val SOFT_KB_AUTO = "auto"
     const val SOFT_KB_ALWAYS_SHOW = "always_show"
@@ -141,8 +156,10 @@ object RuhiPrefs {
   private const val KEY_HARDWARE_SEND_SHORTCUT = "hardware_send_shortcut"
   private const val KEY_CLIPBOARD_HISTORY_ENABLED = "clipboard_history_enabled"
   private const val KEY_DESK_DISPLAY_MODE = "desk_display_mode"
+  private const val KEY_DESK_MODE_MIGRATED_AUTO_V1 = "desk_mode_migrated_auto_v1"
   private const val KEY_DESK_FONT_SIZE_SP = "desk_font_size_sp"
   private const val KEY_CANDIDATE_FONT_SIZE_SP = "candidate_font_size_sp"
+  private const val KEY_DESK_LINE_SPACING_PERCENT = "desk_line_spacing_percent"
   private const val KEY_DESK_OPACITY_PERCENT = "desk_opacity_percent"
   private const val KEY_VARIANT_MEMORY_ENABLED = "variant_memory_enabled"
   private const val KEY_VARIANT_PRESET = "variant_preset"
@@ -225,10 +242,11 @@ object RuhiPrefs {
 
   private fun normalizeDeskMode(raw: String?): String =
     when (raw) {
+      RuhiImeSettings.DESK_MODE_AUTO,
+      RuhiImeSettings.DESK_MODE_DOCK_BOTTOM,
       RuhiImeSettings.DESK_MODE_CURSOR_FOLLOW,
-      RuhiImeSettings.DESK_MODE_FLOATING,
-      RuhiImeSettings.DESK_MODE_DOCK_BOTTOM -> raw
-      else -> RuhiImeSettings.DESK_MODE_CURSOR_FOLLOW
+      RuhiImeSettings.DESK_MODE_FLOATING -> raw
+      else -> RuhiImeSettings.DESK_MODE_AUTO
     }
 
   private fun normalizeVariantPreset(raw: String?): String =
@@ -276,6 +294,11 @@ object RuhiPrefs {
       deskDisplayMode = normalizeDeskMode(s.deskDisplayMode),
       deskFontSizeSp = s.deskFontSizeSp.coerceIn(15, 34),
       candidateFontSizeSp = s.candidateFontSizeSp.coerceIn(13, 30),
+      deskLineSpacingPercent =
+        s.deskLineSpacingPercent.coerceIn(
+          RuhiImeSettings.DESK_LINE_SPACING_MIN_PERCENT,
+          RuhiImeSettings.DESK_LINE_SPACING_MAX_PERCENT,
+        ),
       deskOpacityPercent = s.deskOpacityPercent.coerceIn(60, 100),
       variantPreset = normalizeVariantPreset(s.variantPreset),
       classicalMode = normalizeClassicalMode(s.classicalMode),
@@ -285,6 +308,20 @@ object RuhiPrefs {
 
   fun load(context: Context): RuhiImeSettings {
     val sp = prefs(context)
+    if (!sp.getBoolean(KEY_DESK_MODE_MIGRATED_AUTO_V1, false)) {
+      val existingMode = sp.getString(KEY_DESK_DISPLAY_MODE, null)
+      val migratedMode =
+        if (existingMode == null || existingMode == RuhiImeSettings.DESK_MODE_CURSOR_FOLLOW) {
+          RuhiImeSettings.DESK_MODE_AUTO
+        } else {
+          normalizeDeskMode(existingMode)
+        }
+      sp
+        .edit()
+        .putString(KEY_DESK_DISPLAY_MODE, migratedMode)
+        .putBoolean(KEY_DESK_MODE_MIGRATED_AUTO_V1, true)
+        .apply()
+    }
     val langs = sp.getStringSet(KEY_WESTERN_LANGS, null)?.toSet() ?: setOf("en", "sa_am")
     return normalizeSettings(
       RuhiImeSettings(
@@ -343,10 +380,15 @@ object RuhiPrefs {
         clipboardHistoryEnabled = sp.getBoolean(KEY_CLIPBOARD_HISTORY_ENABLED, true),
         deskDisplayMode =
           normalizeDeskMode(
-            sp.getString(KEY_DESK_DISPLAY_MODE, RuhiImeSettings.DESK_MODE_CURSOR_FOLLOW)
+            sp.getString(KEY_DESK_DISPLAY_MODE, RuhiImeSettings.DESK_MODE_AUTO)
           ),
         deskFontSizeSp = sp.getInt(KEY_DESK_FONT_SIZE_SP, 22),
         candidateFontSizeSp = sp.getInt(KEY_CANDIDATE_FONT_SIZE_SP, 20),
+        deskLineSpacingPercent =
+          sp.getInt(
+            KEY_DESK_LINE_SPACING_PERCENT,
+            RuhiImeSettings.DESK_LINE_SPACING_DEFAULT_PERCENT,
+          ),
         deskOpacityPercent = sp.getInt(KEY_DESK_OPACITY_PERCENT, 95),
         variantMemoryEnabled = sp.getBoolean(KEY_VARIANT_MEMORY_ENABLED, true),
         variantPreset = normalizeVariantPreset(sp.getString(KEY_VARIANT_PRESET, "general")),
@@ -386,8 +428,10 @@ object RuhiPrefs {
       .putString(KEY_HARDWARE_SEND_SHORTCUT, next.hardwareSendShortcut)
       .putBoolean(KEY_CLIPBOARD_HISTORY_ENABLED, next.clipboardHistoryEnabled)
       .putString(KEY_DESK_DISPLAY_MODE, next.deskDisplayMode)
+      .putBoolean(KEY_DESK_MODE_MIGRATED_AUTO_V1, true)
       .putInt(KEY_DESK_FONT_SIZE_SP, next.deskFontSizeSp)
       .putInt(KEY_CANDIDATE_FONT_SIZE_SP, next.candidateFontSizeSp)
+      .putInt(KEY_DESK_LINE_SPACING_PERCENT, next.deskLineSpacingPercent)
       .putInt(KEY_DESK_OPACITY_PERCENT, next.deskOpacityPercent)
       .putBoolean(KEY_VARIANT_MEMORY_ENABLED, next.variantMemoryEnabled)
       .putString(KEY_VARIANT_PRESET, next.variantPreset)

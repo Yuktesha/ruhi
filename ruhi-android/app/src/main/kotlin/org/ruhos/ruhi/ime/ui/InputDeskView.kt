@@ -177,6 +177,7 @@ class InputDeskView(
 
   private var deskFontSizeSp: Int = 22
   private var candidateFontSizeSp: Int = 20
+  private var deskLineSpacingPercent: Int = RuhiImeSettings.DESK_LINE_SPACING_DEFAULT_PERCENT
   private val statusBadgeFontSp: Float = 11.5f
   private var deskOpacityPercent: Int = 95
   private var isFloatingCard: Boolean = true
@@ -299,8 +300,12 @@ class InputDeskView(
         setTextColor(palette.textMuted)
         setSingleLine(false)
         maxLines = Int.MAX_VALUE
-        setLineSpacing(dp(3).toFloat(), 1.15f)
-        setPadding(dp(2), dp(2), dp(2), dp(2))
+        includeFontPadding = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+          isFallbackLineSpacing = false
+        }
+        setLineSpacing(0f, deskLineSpacingPercent / 100f)
+        setPadding(dp(2), dp(1), dp(2), dp(1))
         text = "如喜詞庫載入中…"
       }
     attachDeskCursorTouchListener()
@@ -327,8 +332,8 @@ class InputDeskView(
     contentWrap.addView(
       candidateDivider,
       LayoutParams(LayoutParams.MATCH_PARENT, dp(1)).apply {
-        topMargin = dp(5)
-        bottomMargin = dp(5)
+        topMargin = dp(3)
+        bottomMargin = dp(3)
       },
     )
 
@@ -337,7 +342,7 @@ class InputDeskView(
         orientation = VERTICAL
         visibility = GONE
       }
-    candidateContainer = CandidateFlowLayout(context, hGapPx = dp(6), vGapPx = dp(5))
+    candidateContainer = CandidateFlowLayout(context, hGapPx = dp(6), vGapPx = dp(3))
     candidateScrollView =
       BoundedVerticalScrollView(context).apply {
         isVerticalScrollBarEnabled = true
@@ -395,8 +400,8 @@ class InputDeskView(
     contentWrap.addView(
       statusDivider,
       LayoutParams(LayoutParams.MATCH_PARENT, dp(1)).apply {
-        topMargin = dp(4)
-        bottomMargin = dp(4)
+        topMargin = dp(3)
+        bottomMargin = dp(3)
       },
     )
 
@@ -522,7 +527,10 @@ class InputDeskView(
     val onSecondaryDisplay =
       Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
         (display?.displayId ?: Display.DEFAULT_DISPLAY) != Display.DEFAULT_DISPLAY
-    return onSecondaryDisplay || cfg.smallestScreenWidthDp >= 600 || cfg.screenWidthDp >= 720
+    return DeskDisplayModeResolver.isTabletOrLargeScreen(
+      smallestScreenWidthDp = cfg.smallestScreenWidthDp,
+      isSecondaryDisplay = onSecondaryDisplay,
+    )
   }
 
   private fun isCompactLandscapeMode(): Boolean =
@@ -547,6 +555,11 @@ class InputDeskView(
   ) {
     deskFontSizeSp = settings.deskFontSizeSp.coerceIn(15, 34)
     candidateFontSizeSp = settings.candidateFontSizeSp.coerceIn(13, 30)
+    deskLineSpacingPercent =
+      settings.deskLineSpacingPercent.coerceIn(
+        RuhiImeSettings.DESK_LINE_SPACING_MIN_PERCENT,
+        RuhiImeSettings.DESK_LINE_SPACING_MAX_PERCENT,
+      )
     deskOpacityPercent = settings.deskOpacityPercent.coerceIn(60, 100)
     isFloatingCard = floatingCard
     this.compactDockedWithSoftKb = compactDockedWithSoftKb
@@ -568,7 +581,11 @@ class InputDeskView(
       }
 
     deskTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, effFontSp.toFloat())
-    deskTextView.setLineSpacing(dp(3).toFloat(), 1.15f)
+    deskTextView.includeFontPadding = false
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      deskTextView.isFallbackLineSpacing = false
+    }
+    deskTextView.setLineSpacing(0f, deskLineSpacingPercent / 100f)
     if (!splitSideFloating) {
       candidateScrollView.maxHeightPx =
         if (isCompactLandscape && compactDockedWithSoftKb) dp(56) else Int.MAX_VALUE
@@ -591,7 +608,10 @@ class InputDeskView(
           minOf((resources.displayMetrics.heightPixels * 0.42f).roundToInt(), dp(420))
             .coerceAtLeast(dp(180))
         else ->
-          (resources.displayMetrics.heightPixels * 0.52f).roundToInt().coerceIn(dp(160), dp(480))
+          (resources.displayMetrics.heightPixels *
+              DockedHardwareDeskBudgetCalculator.MAX_SCREEN_HEIGHT_FRACTION)
+            .roundToInt()
+            .coerceAtLeast(dp(120))
       }
 
     dragHandleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, statusBadgeFontSp)
@@ -608,7 +628,7 @@ class InputDeskView(
     pageLabelView.setTextSize(TypedValue.COMPLEX_UNIT_SP, statusBadgeFontSp)
 
     val candPadH = dp(10)
-    val candPadV = dp(5)
+    val candPadV = dp(3)
     val candMaxW = candidatePillMaxWidth()
     for (i in 0 until candidateContainer.childCount) {
       val child = candidateContainer.getChildAt(i)
@@ -649,6 +669,69 @@ class InputDeskView(
     requestLayout()
   }
 
+  private fun applyDockedHardwareHeightBudget() {
+    if (isFloatingCard || compactDockedWithSoftKb || splitSideFloating) return
+    val screenH = resources.displayMetrics.heightPixels.coerceAtLeast(1)
+    val innerW =
+      ((width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels) -
+          contentWrap.paddingLeft -
+          contentWrap.paddingRight)
+        .coerceAtLeast(dp(180))
+    val innerWSpec = MeasureSpec.makeMeasureSpec(innerW, MeasureSpec.EXACTLY)
+    val unspecH = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+
+    val statusRowH =
+      statusRow.measuredHeight.takeIf { it > 0 }
+        ?: run {
+          statusRow.measure(innerWSpec, unspecH)
+          statusRow.measuredHeight
+        }
+    val topDivH = if (topDivider.visibility == VISIBLE) dp(2) else 0
+    val statusDivH = if (statusDivider.visibility == VISIBLE) dp(7) else 0
+    val candDivH = if (candidateDivider.visibility == VISIBLE) dp(7) else 0
+    val pageRowH =
+      if (pageControlRow.visibility == VISIBLE) {
+        pageControlRow.measuredHeight.takeIf { it > 0 } ?: dp(28)
+      } else {
+        0
+      }
+
+    val showDesk = deskScrollView.visibility == VISIBLE
+    val showCand = candidateSection.visibility == VISIBLE
+    val naturalCandH =
+      if (showCand) {
+        candidateContainer.measure(innerWSpec, unspecH)
+        candidateContainer.measuredHeight
+      } else {
+        0
+      }
+
+    val fixedChromePx =
+      paddingTop +
+        paddingBottom +
+        topDivH +
+        contentWrap.paddingTop +
+        contentWrap.paddingBottom +
+        statusDivH +
+        statusRowH +
+        candDivH +
+        pageRowH
+
+    val budget =
+      DockedHardwareDeskBudgetCalculator.compute(
+        screenHeightPx = screenH,
+        fixedChromePx = fixedChromePx,
+        minTotalHeightPx = dp(120),
+        minDeskHeightPx = dp(40),
+        minCandidateHeightPx = dp(34),
+        showDesk = showDesk,
+        showCandidates = showCand,
+        naturalCandidateHeightPx = naturalCandH,
+      )
+    deskScrollView.maxHeightPx = budget.deskMaxHeightPx
+    candidateScrollView.maxHeightPx = budget.candidateMaxHeightPx
+  }
+
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
     syncWindowInsetsNow()
@@ -670,6 +753,7 @@ class InputDeskView(
     if (lastNavBottomInset != targetBottom) {
       lastNavBottomInset = targetBottom
       applyContentPadding()
+      applyDockedHardwareHeightBudget()
       requestLayout()
     }
   }
@@ -863,6 +947,7 @@ class InputDeskView(
     // Band 3 (BOTTOM): divider shown ONLY when Band 1 or Band 2 is visible above statusRow
     statusDivider.visibility = if (showDesk || showCand) VISIBLE else GONE
     applyContentPadding()
+    applyDockedHardwareHeightBudget()
   }
 
   fun renderLoading(loading: Boolean) {
@@ -1093,7 +1178,7 @@ class InputDeskView(
             bold = isActive,
             textSizeSp = candidateFontSizeSp.toFloat(),
             padHDp = 10,
-            padVDp = 5,
+            padVDp = 3,
             cornerRadiusDp = 8,
             strokeColor = stroke,
           )
@@ -1137,6 +1222,10 @@ class InputDeskView(
       setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
       setTextColor(fgColor)
       typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+      includeFontPadding = false
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        isFallbackLineSpacing = false
+      }
       maxLines = 1
       setSingleLine(true)
       gravity = Gravity.CENTER

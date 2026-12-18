@@ -183,3 +183,92 @@ object LandscapeSplitDeskPositioner {
     )
   }
 }
+
+object DeskDisplayModeResolver {
+  const val TABLET_SMALLEST_WIDTH_DP = 600
+
+  fun isTabletOrLargeScreen(smallestScreenWidthDp: Int, isSecondaryDisplay: Boolean): Boolean =
+    isSecondaryDisplay || smallestScreenWidthDp >= TABLET_SMALLEST_WIDTH_DP
+
+  fun resolve(configuredMode: String, isTabletOrLargeScreen: Boolean): String =
+    when (configuredMode) {
+      "dock_bottom",
+      "cursor_follow",
+      "floating" -> configuredMode
+      else -> if (isTabletOrLargeScreen) "cursor_follow" else "dock_bottom"
+    }
+
+  fun isFloatingEffective(configuredMode: String, isTabletOrLargeScreen: Boolean): Boolean =
+    when (resolve(configuredMode, isTabletOrLargeScreen)) {
+      "cursor_follow",
+      "floating" -> true
+      else -> false
+    }
+}
+
+data class DockedHardwareDeskBudget(
+  val maxTotalHeightPx: Int,
+  val deskMaxHeightPx: Int,
+  val candidateMaxHeightPx: Int,
+)
+
+object DockedHardwareDeskBudgetCalculator {
+  const val MAX_SCREEN_HEIGHT_FRACTION = 0.35f
+
+  fun compute(
+    screenHeightPx: Int,
+    fixedChromePx: Int,
+    minTotalHeightPx: Int,
+    minDeskHeightPx: Int,
+    minCandidateHeightPx: Int,
+    showDesk: Boolean,
+    showCandidates: Boolean,
+    naturalCandidateHeightPx: Int,
+  ): DockedHardwareDeskBudget {
+    val safeScreenH = screenHeightPx.coerceAtLeast(1)
+    val maxTotal = maxOf((safeScreenH * MAX_SCREEN_HEIGHT_FRACTION).roundToInt(), minTotalHeightPx)
+    val usable = (maxTotal - fixedChromePx.coerceAtLeast(0)).coerceAtLeast(minDeskHeightPx)
+
+    if (showDesk && showCandidates) {
+      val maxCandAllowance = (usable - minDeskHeightPx).coerceAtLeast(minCandidateHeightPx)
+      val maxCandShare =
+        (usable * 0.45f).roundToInt().coerceIn(minCandidateHeightPx, maxCandAllowance)
+      val candTarget =
+        if (naturalCandidateHeightPx > 0) {
+          naturalCandidateHeightPx.coerceAtMost(maxCandShare)
+        } else {
+          maxCandShare
+        }
+      val deskMax = (usable - candTarget).coerceAtLeast(minDeskHeightPx)
+      val candMax =
+        (usable - deskMax).coerceAtLeast(minCandidateHeightPx).coerceAtMost(maxCandShare)
+      return DockedHardwareDeskBudget(
+        maxTotalHeightPx = maxTotal,
+        deskMaxHeightPx = deskMax,
+        candidateMaxHeightPx = candMax,
+      )
+    }
+
+    if (showDesk) {
+      return DockedHardwareDeskBudget(
+        maxTotalHeightPx = maxTotal,
+        deskMaxHeightPx = usable,
+        candidateMaxHeightPx = minCandidateHeightPx,
+      )
+    }
+
+    if (showCandidates) {
+      return DockedHardwareDeskBudget(
+        maxTotalHeightPx = maxTotal,
+        deskMaxHeightPx = minDeskHeightPx,
+        candidateMaxHeightPx = usable,
+      )
+    }
+
+    return DockedHardwareDeskBudget(
+      maxTotalHeightPx = maxTotal,
+      deskMaxHeightPx = minDeskHeightPx,
+      candidateMaxHeightPx = minCandidateHeightPx,
+    )
+  }
+}

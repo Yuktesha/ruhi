@@ -19,6 +19,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.text.InputType
 import android.util.TypedValue
+import android.view.Display
 import android.view.Gravity
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
@@ -49,6 +50,7 @@ import org.ruhos.ruhi.ime.nativebridge.EngineSnapshot
 import org.ruhos.ruhi.ime.nativebridge.RuhiNativeBridge
 import org.ruhos.ruhi.ime.ui.ComputedDeskPos
 import org.ruhos.ruhi.ime.ui.CursorAnchor
+import org.ruhos.ruhi.ime.ui.DeskDisplayModeResolver
 import org.ruhos.ruhi.ime.ui.DeskLayoutSpec
 import org.ruhos.ruhi.ime.ui.DeskPositionCalculator
 import org.ruhos.ruhi.ime.ui.EditSelectionMath
@@ -1354,8 +1356,22 @@ class RuhiInputMethodService : InputMethodService() {
   private fun isSystemPortrait(): Boolean =
     resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
 
+  private fun isTabletOrLargeScreen(): Boolean {
+    val isSecondaryDisplay =
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+        (window?.window?.decorView?.display?.displayId ?: Display.DEFAULT_DISPLAY) !=
+          Display.DEFAULT_DISPLAY
+    return DeskDisplayModeResolver.isTabletOrLargeScreen(
+      smallestScreenWidthDp = resources.configuration.smallestScreenWidthDp,
+      isSecondaryDisplay = isSecondaryDisplay,
+    )
+  }
+
+  private fun effectiveDeskDisplayMode(settings: RuhiImeSettings = currentSettings): String =
+    settings.effectiveDeskDisplayMode(isTabletOrLargeScreen())
+
   private fun isFloatingMode(settings: RuhiImeSettings = currentSettings): Boolean =
-    settings.isFloatingDesk && !softKeyboardVisible
+    settings.isFloatingDeskFor(isTabletOrLargeScreen()) && !softKeyboardVisible
 
   private fun shouldTrackForcedOrientation(settings: RuhiImeSettings = currentSettings): Boolean =
     !isFloatingMode(settings) &&
@@ -1925,7 +1941,7 @@ class RuhiInputMethodService : InputMethodService() {
 
   private fun requestCursorTracking() {
     if (
-      currentSettings.deskDisplayMode == RuhiImeSettings.DESK_MODE_CURSOR_FOLLOW ||
+      effectiveDeskDisplayMode(currentSettings) == RuhiImeSettings.DESK_MODE_CURSOR_FOLLOW ||
         isLandscapeSplitMode()
     ) {
       currentInputConnection?.requestCursorUpdates(
@@ -1956,7 +1972,8 @@ class RuhiInputMethodService : InputMethodService() {
 
     val spec = buildDeskLayoutSpec(root)
     val effectiveMode =
-      if (manualDragInSession) RuhiImeSettings.DESK_MODE_FLOATING else currentSettings.deskDisplayMode
+      if (manualDragInSession) RuhiImeSettings.DESK_MODE_FLOATING
+      else effectiveDeskDisplayMode(currentSettings)
     val computed =
       DeskPositionCalculator.compute(
         mode = effectiveMode,
