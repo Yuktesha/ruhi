@@ -103,3 +103,12 @@ RuhI_Portable/
   - `ruhi-settings --portable-import <VaultDir>`
   - `ruhi-settings --portable-status <VaultDir>`
   進行具 SHA-256 完整性校驗的跨平台無損同步。
+
+---
+
+## 5. 延伸架構：無 USB 接口環境之雲端漫遊與 WASM 網頁版
+
+針對「禁止插 USB 隨身碟、僅開放 HTTPS 網路」或「禁止執行本機 `.exe`」的終端環境，本規格向上延伸為四層全場景拼圖（單檔端對端加密膠囊 `ruhi_profile.rpkg` ＋ Linux `/dev/shm` / Windows 覆寫歸零自毀沙盒 ＋ WebDAV 自動拉推 ＋ 瀏覽器 WASM 零安裝版）。
+
+完整設計與分期路線圖請參閱：[RUHI_CLOUD_ROAMING_AND_WASM_WEB_SPEC.md](./RUHI_CLOUD_ROAMING_AND_WASM_WEB_SPEC.md)。
+
