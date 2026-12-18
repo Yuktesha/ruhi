@@ -11540,7 +11540,31 @@ impl TransitionEngine {
             {
                 bonus -= 35.0;
             }
-        bonus
+        // (c2) 拓撲結構 III 雙線性鞍點分岔「沒人/不/別/懶得 + 理(動詞：理睬) + 我/你/他/她」vs 方位詞「裡」
+        if matches!(curr_word, "理" | "裡") && ctx.curr_bopomofo == "ㄌㄧˇ" {
+            let left_is_pay_attention_subj = matches!(
+                prev_word,
+                "沒人" | "無人" | "有人" | "不" | "別" | "沒" | "懶得" | "沒空" | "不會"
+                    | "不想" | "不要" | "才不" | "誰" | "誰會" | "誰要" | "根本" | "都不"
+                    | "也不" | "再也" | "愛" | "肯" | "願" | "願意" | "理不"
+            );
+            let right_is_pay_attention_obj = ctx.right_nodes_at_end.iter().any(|m| {
+                matches!(
+                    m.word.as_str(),
+                    "我" | "你" | "妳" | "他" | "她" | "它" | "牠"
+                        | "我們" | "你們" | "他們" | "她們" | "大家" | "別人" | "人家"
+                        | "過" | "了" | "睬" | "會"
+                )
+            });
+            if left_is_pay_attention_subj && right_is_pay_attention_obj {
+                if curr_word == "理" {
+                    bonus += 28.0;
+                } else {
+                    bonus -= 24.0;
+                }
+            }
+        }
+        bonus.clamp(-35.0, 35.0)
     }
 
     #[inline(never)]
@@ -18763,6 +18787,8 @@ impl TransitionEngine {
                     | "換" | "多" | "少" | "哪" | "這" | "那" | "每" | "最後" | "中間" | "氣得"
                     | "罵" | "喊" | "叫" | "送" | "贈" | "引" | "念" | "讀" | "背" | "唱"
                     | "記住" | "記得" | "只有" | "只剩" | "沒說" | "不說"
+                    | "貼" | "貼上" | "轉貼" | "附" | "附上" | "打" | "傳" | "發" | "抄"
+                    | "刪" | "改" | "提" | "聊" | "接" | "塞" | "丟"
             );
             let right_favors_yiju_sent = right_nodes.iter().any(|m| {
                 matches!(

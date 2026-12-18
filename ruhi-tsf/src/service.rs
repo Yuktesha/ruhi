@@ -626,6 +626,44 @@ pub(crate) fn take_armed_shift_key_up(inst_key: usize, vk: u32, lparam: LPARAM) 
     }
 }
 
+pub(crate) fn consume_shift_key_up_at(
+    inst_key: usize,
+    vk: u32,
+    lparam: LPARAM,
+    mode_switch_key: &str,
+    has_multiple_modes: bool,
+    now: std::time::Instant,
+) -> bool {
+    let Some(side) = shift_side_id(vk, lparam) else {
+        return false;
+    };
+    let Some(mtx) = SHIFT_HOLD_STATES.get() else {
+        return false;
+    };
+    let Ok(mut map) = mtx.lock() else {
+        return false;
+    };
+    let Some(st) = map.remove(&inst_key) else {
+        return false;
+    };
+    if st.down_vk != side {
+        return false;
+    }
+    if st.armed_for_key_up {
+        return true;
+    }
+    if st.tainted || !has_multiple_modes {
+        return false;
+    }
+    match normalize_mode_switch_key(mode_switch_key) {
+        "shift" => true,
+        "capslock_and_long_shift" => {
+            now.saturating_duration_since(st.down_at).as_millis() >= SHIFT_LONG_PRESS_MS as u128
+        }
+        _ => false,
+    }
+}
+
 pub(crate) fn dispatch_engine_backspace(engine: &mut RuhiEngine, is_ctrl: bool, is_shift: bool) {
     if is_ctrl {
         let _ = engine.pop_word();
@@ -3182,8 +3220,20 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
 
 
 
-    fn OnKeyDown(&self, pic: Option<&ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
+    fn OnKeyDown(&self, pic: Option<&ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let vk = wparam.0 as u32;
+            let is_ctrl = unsafe { ((GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0) || ((GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0) };
+            let is_alt = unsafe { ((GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0) || ((GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0) };
+            let is_win = is_win_modifier_down();
+            record_shift_key_down_at(
+                self.western_instance_key(),
+                vk,
+                lparam,
+                is_ctrl || is_alt || is_win,
+                std::time::Instant::now(),
+            );
+
             let ctx = match pic {
                 Some(c) => c,
                 None => {
@@ -3191,15 +3241,11 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                 }
             };
 
-            let vk = wparam.0 as u32;
             if is_passthrough_non_typing_vk(vk) {
                 return Ok(BOOL::from(false));
             }
 
-            let is_ctrl = unsafe { ((GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0) || ((GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0) };
-            let is_alt = unsafe { ((GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0) || ((GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0) };
             let is_shift = unsafe { ((GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0) || ((GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0) };
-            let is_win = is_win_modifier_down();
             let is_altgr = !is_win && is_ctrl && is_alt && is_rmenu_down();
             let is_caps_on = unsafe { (GetKeyState(VK_CAPITAL.0 as i32) as u16 & 0x0001) != 0 };
 
@@ -6103,7 +6149,25 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
     fn OnKeyUp(&self, pic: Option<&ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let vk = wparam.0 as u32;
-            if take_armed_shift_key_up(self.western_instance_key(), vk, lparam) {
+            if shift_side_id(vk, lparam).is_none() {
+                return Ok(BOOL::from(false));
+            }
+            self.ensure_instance_upgraded();
+            self.check_reload_config();
+            let has_multiple_modes = self
+                .engine
+                .lock()
+                .map(|e| e.get_full_cycle_modes().len() > 1)
+                .unwrap_or(false);
+            let mode_sw = self.effective_mode_switch_key();
+            if consume_shift_key_up_at(
+                self.western_instance_key(),
+                vk,
+                lparam,
+                mode_sw,
+                has_multiple_modes,
+                std::time::Instant::now(),
+            ) {
                 if let Some(ctx) = pic {
                     self.switch_keyboard_mode_action(ctx, "last_two")?;
                     return Ok(BOOL::from(true));
@@ -13376,6 +13440,73 @@ mod tests {
             t0 + std::time::Duration::from_millis(40),
         ));
         assert!(take_armed_shift_key_up(inst, 0xA0, lp_lshift));
+
+        // 5b. Win11 新版記事本等略過 OnTestKeyDown/OnTestKeyUp 直接進 OnKeyDown/OnKeyUp 之相容路徑
+        clear_shift_hold_state(inst);
+        record_shift_key_down_at(inst, 0x10, lp_lshift, false, t0);
+        assert!(
+            consume_shift_key_up_at(
+                inst,
+                0x10,
+                lp_lshift,
+                "shift",
+                true,
+                t0 + std::time::Duration::from_millis(45),
+            ),
+            "略過 OnTestKeyUp 直進 OnKeyUp 時單按 Shift 亦須正確觸發切換"
+        );
+        assert!(
+            !consume_shift_key_up_at(
+                inst,
+                0x10,
+                lp_lshift,
+                "shift",
+                true,
+                t0 + std::time::Duration::from_millis(60),
+            ),
+            "直進 OnKeyUp 消費狀態後不得重複觸發第二次"
+        );
+
+        clear_shift_hold_state(inst);
+        record_shift_key_down_at(inst, 0xA0, lp_lshift, false, t0);
+        record_shift_key_down_at(inst, 0x41, LPARAM(0), false, t0 + std::time::Duration::from_millis(20));
+        assert!(
+            !consume_shift_key_up_at(
+                inst,
+                0xA0,
+                lp_lshift,
+                "shift",
+                true,
+                t0 + std::time::Duration::from_millis(50),
+            ),
+            "直進 OnKeyUp 路徑期間若有其他輸入鍵仍須阻止切換"
+        );
+
+        clear_shift_hold_state(inst);
+        record_shift_key_down_at(inst, 0xA1, lp_rshift, false, t0);
+        assert!(
+            !consume_shift_key_up_at(
+                inst,
+                0xA1,
+                lp_rshift,
+                "capslock_and_long_shift",
+                true,
+                t0 + std::time::Duration::from_millis(120),
+            ),
+            "直進 OnKeyUp 在長按模式下短按 (120ms) 不得觸發"
+        );
+        record_shift_key_down_at(inst, 0xA1, lp_rshift, false, t0);
+        assert!(
+            consume_shift_key_up_at(
+                inst,
+                0xA1,
+                lp_rshift,
+                "capslock_and_long_shift",
+                true,
+                t0 + std::time::Duration::from_millis(SHIFT_LONG_PRESS_MS),
+            ),
+            "直進 OnKeyUp 在長按模式下滿門檻須觸發"
+        );
 
         {
             let mut cfg = svc.config.lock().unwrap();
