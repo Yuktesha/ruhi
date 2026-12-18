@@ -7712,6 +7712,13 @@ impl RuhiEngine {
                 && self.fsm.has_pending()
                 && !self.fsm.has_invalid_pending();
 
+        let two_letter_syllable_guard = raw_len == 2
+            && is_pending_single_syllable
+            && self.western.lexicon.get_weight(&raw_lower).unwrap_or(0.0) < 60.0;
+        let prior_en_allows_token = self.prior_was_english
+            && !two_letter_syllable_guard
+            && (raw_len == 1 || self.western.lexicon.contains(&raw_lower));
+
         if for_space {
             let is_standard_untoned_initials = (matches!(self.keyboard_mode.as_str(), "standard" | "daikien")
                 || (self.is_auto_universal_mode() && self.fsm.is_standard_layout))
@@ -7727,7 +7734,7 @@ impl RuhiEngine {
                     || (raw_len >= 3
                         && self.western.lexicon.contains(&raw_lower)
                         && (!is_pending_single_syllable || self.prior_was_english))
-                    || (self.prior_was_english && self.western.lexicon.contains(&raw_lower))
+                    || prior_en_allows_token
                     || (raw_lower == "hi" && !has_prior_confirmed_chinese)
             };
             let is_valid_en_token = if raw_len == 1 {
@@ -7735,6 +7742,7 @@ impl RuhiEngine {
             } else if raw_len >= 2 {
                 fsm_allows_english_space
                     && !is_protected_chinese_sound
+                    && !two_letter_syllable_guard
                     && (self.western.lexicon.contains(&raw_lower)
                         || crate::western::WesternConfidenceScorer::COMMON_ABBREVS
                             .contains(&raw_lower.as_str()))
@@ -7756,6 +7764,7 @@ impl RuhiEngine {
                         && self.raw_ascii_buffer.bytes().all(|b| b.is_ascii_alphabetic()))
             } else if raw_len >= 2 {
                 !is_protected_chinese_sound
+                    && !two_letter_syllable_guard
                     && (self.western.lexicon.contains(&raw_lower)
                         || crate::western::WesternConfidenceScorer::COMMON_ABBREVS
                             .contains(&raw_lower.as_str()))
@@ -7768,7 +7777,7 @@ impl RuhiEngine {
                 is_valid_en_token
                     && (raw_len >= 4
                         || (raw_len >= 3 && (!is_pending_single_syllable || self.prior_was_english))
-                        || self.prior_was_english)
+                        || prior_en_allows_token)
             }
         }
     }
@@ -10439,6 +10448,10 @@ impl RuhiEngine {
             let has_compound = self.has_any_compound_word();
             let raw_len = self.raw_ascii_buffer.len();
             let raw_lower = self.raw_ascii_buffer.to_ascii_lowercase();
+            let two_letter_syllable_conflict = raw_len == 2
+                && self.fsm.has_pending()
+                && !self.fsm.has_invalid_pending()
+                && self.western.lexicon.get_weight(&raw_lower).unwrap_or(0.0) < 60.0;
             let is_english_token = if self.is_latin_mode {
                 true
             } else if !self.is_mixed_english_active() {
@@ -10451,7 +10464,9 @@ impl RuhiEngine {
                 // "contextual_stream" (default)
                 !has_compound && (
                     (raw_len >= 3 && self.western.lexicon.contains(&raw_lower))
-                    || (self.prior_was_english && self.western.lexicon.contains(&raw_lower))
+                    || (self.prior_was_english
+                        && !two_letter_syllable_conflict
+                        && self.western.lexicon.contains(&raw_lower))
                 )
             };
 
@@ -10483,7 +10498,7 @@ impl RuhiEngine {
                         }
                     }
                 }
-                if !self.composed_sentence.is_empty() {
+                if !self.composed_sentence.is_empty() || !punct.is_ascii() {
                     self.prior_was_english = false;
                 }
                 self.capture_sentence_revision_before_commit(&punct);
@@ -10498,21 +10513,20 @@ impl RuhiEngine {
             }
         }
 
-        // 6. Enter 結算
+        // 6. Enter 結算（Enter 換行開啟新句首，一律清除 prior_was_english 避免跨行「up=ㄧㄣ」等雙字詞誤劫持中文）
         if key == '\n' || key == '\r' {
             if self.composed_sentence.is_empty() && self.fsm.get_display_preedit().is_empty() && self.raw_ascii_buffer.is_empty() {
                 return self.build_response("none", "");
             }
             self.capture_sentence_revision_before_commit("");
-            let is_en_end = self.finalize_auto_mode_before_commit();
+            let _is_en_end = self.finalize_auto_mode_before_commit();
 
             let committed = if !self.composed_sentence.is_empty() {
-                self.prior_was_english = is_en_end;
                 self.composed_sentence.clone()
             } else {
-                self.prior_was_english = false;
                 self.fsm.get_display_preedit()
             };
+            self.prior_was_english = false;
             self.record_committed(&format!("{}\n", committed));
             self.reset_buffer();
             return self.build_response("commit_enter", &committed);
@@ -31837,5 +31851,88 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_hsu_yinwei_not_hijacked_to_en_after_english_punct_or_newline() {
+        let send_keys_collect = |engine: &mut RuhiEngine, keys: &str| -> String {
+            let mut out = String::new();
+            for c in keys.chars() {
+                let resp = engine.process_key(c);
+                if !resp.committed_chunk.is_empty() {
+                    out.push_str(&resp.committed_chunk);
+                }
+            }
+            out
+        };
+
+        // Case 1: 許氏模式 (LINE -> （ -> en<Space>xaj = 「因為」，即使曾學過 en->EN 亦絕不劫持)
+        let mut hsu = RuhiEngine::new();
+        hsu.set_keyboard_mode("hsu");
+        let _ = hsu.lexicon.load_tsv("../ruhi_lexicon/data/lexicon_core.tsv", "core");
+        let _ = hsu.transitions.load_tsv("../ruhi_lexicon/data/transitions_user.tsv");
+        let _ = hsu.western.load_tsv("../ruhi_lexicon/data/lexicon_english.tsv");
+        let tmp_prefs = std::env::temp_dir().join(format!(
+            "ruhi_en_hijack_test_prefs_{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp_prefs);
+        hsu.western.bind_prefs_path(&tmp_prefs);
+        hsu.western.record_candidate_choice("en", "EN");
+        assert!(hsu.western.lexicon.contains("en"));
+
+        // 1a. 英文 + 全形中文左括號 + 「因為」(含無空白與空白間隔): LINE(en xaj 與 LINE (en xaj
+        hsu.reset_buffer();
+        let out_punct = send_keys_collect(&mut hsu, "LINE(en xaj\n");
+        assert!(
+            out_punct.contains("因為") && !out_punct.contains("EN"),
+            "標點後「因為」絕不可被劫持成 EN 為: `{out_punct}`"
+        );
+        hsu.reset_buffer();
+        let out_punct_sp = send_keys_collect(&mut hsu, "LINE (en xaj\n");
+        assert!(
+            out_punct_sp.contains("因為") && !out_punct_sp.contains("EN"),
+            "空白＋標點後「因為」絕不可被劫持成 EN 為: `{out_punct_sp}`"
+        );
+
+        // 1b. 英文 + Enter 換行句首 + 「因為」
+        hsu.reset_buffer();
+        let out_newline = send_keys_collect(&mut hsu, "Linux\nen xaj\n");
+        assert!(
+            out_newline.contains("因為") && !out_newline.contains("EN"),
+            "句首「因為」絕不可被劫持成 EN 為: `{out_newline}`"
+        );
+
+        // 1c. 英文 + 空白緊接中文「因為」(無標點直連)
+        hsu.reset_buffer();
+        let out_direct = send_keys_collect(&mut hsu, "LINE en xaj\n");
+        assert!(
+            out_direct.contains("因為") && !out_direct.contains("EN"),
+            "英文空白後緊接中文「因為」絕不可被劫持成 EN 為: `{out_direct}`"
+        );
+
+        // 1d. 顯式大寫 "EN " 仍可正常輸出，且同列連打英文 "this is a sample book" 零退化
+        hsu.reset_buffer();
+        assert_eq!(send_keys_collect(&mut hsu, "EN "), "EN ");
+        hsu.reset_buffer();
+        assert_eq!(
+            send_keys_collect(&mut hsu, "this is a sample book\n"),
+            "this is a sample book"
+        );
+
+        // Case 2: 標準大千模式同步守門 (Linux\n + ㄧㄣ ㄨㄟˋ)
+        let mut std_eng = RuhiEngine::new();
+        std_eng.set_keyboard_mode("standard");
+        let _ = std_eng.lexicon.load_tsv("../ruhi_lexicon/data/lexicon_core.tsv", "core");
+        let _ = std_eng.transitions.load_tsv("../ruhi_lexicon/data/transitions_user.tsv");
+        let _ = std_eng.western.load_tsv("../ruhi_lexicon/data/lexicon_english.tsv");
+        std_eng.reset_buffer();
+        let out_std = send_keys_collect(&mut std_eng, "Linux\nup jo4\n");
+        assert!(
+            out_std.contains("因為") && !out_std.contains("EN"),
+            "標準大千句首「因為」應正確輸出: `{out_std}`"
+        );
+
+        let _ = std::fs::remove_file(&tmp_prefs);
     }
 }
