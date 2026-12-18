@@ -31548,4 +31548,202 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn test_vo_infix_convergence_diagonal_shenme_and_paicheng_std_hsu() {
+        let mut engine = RuhiEngine::new();
+
+        let bopomofo_to_std_keys = |bpms: &[&str]| -> String {
+            let mut s = String::new();
+            for b in bpms {
+                let syl = crate::fsm::HsuSyllable::from_bopomofo_display(b).expect(b);
+                if !syl.initial.is_empty() {
+                    let ik = match syl.initial.as_str() {
+                        "ㄅ" => '1', "ㄆ" => 'q', "ㄇ" => 'a', "ㄈ" => 'z',
+                        "ㄉ" => '2', "ㄊ" => 'w', "ㄋ" => 's', "ㄌ" => 'x',
+                        "ㄍ" => 'e', "ㄎ" => 'd', "ㄏ" => 'c',
+                        "ㄐ" => 'r', "ㄑ" => 'f', "ㄒ" => 'v',
+                        "ㄓ" => '5', "ㄔ" => 't', "ㄕ" => 'g', "ㄖ" => 'b',
+                        "ㄗ" => 'y', "ㄘ" => 'h', "ㄙ" => 'n',
+                        _ => panic!("unknown std initial {}", syl.initial),
+                    };
+                    s.push(ik);
+                }
+                if !syl.medial.is_empty() {
+                    let mk = match syl.medial.as_str() {
+                        "ㄧ" => 'u', "ㄨ" => 'j', "ㄩ" => 'm',
+                        _ => panic!("unknown std medial {}", syl.medial),
+                    };
+                    s.push(mk);
+                }
+                if !syl.final_part.is_empty() {
+                    let fk = match syl.final_part.as_str() {
+                        "ㄚ" => '8', "ㄛ" => 'i', "ㄜ" => 'k', "ㄝ" => ',',
+                        "ㄞ" => '9', "ㄟ" => 'o', "ㄠ" => 'l', "ㄡ" => '.',
+                        "ㄢ" => '0', "ㄣ" => 'p', "ㄤ" => ';', "ㄥ" => '/',
+                        "ㄦ" => '-',
+                        _ => panic!("unknown std final {}", syl.final_part),
+                    };
+                    s.push(fk);
+                }
+                let tk = match syl.tone {
+                    '1' => ' ', '2' => '6', '3' => '3', '4' => '4', '5' => '7',
+                    _ => ' ',
+                };
+                s.push(tk);
+            }
+            s
+        };
+
+        let bopomofo_to_hsu_keys = |bpms: &[&str]| -> String {
+            let mut s = String::new();
+            for b in bpms {
+                let syl = crate::fsm::HsuSyllable::from_bopomofo_display(b).expect(b);
+                if !syl.initial.is_empty() {
+                    let ik = match syl.initial.as_str() {
+                        "ㄅ" => 'b', "ㄆ" => 'p', "ㄇ" => 'm', "ㄈ" => 'f',
+                        "ㄉ" => 'd', "ㄊ" => 't', "ㄋ" => 'n', "ㄌ" => 'l',
+                        "ㄍ" => 'g', "ㄎ" => 'k', "ㄏ" => 'h',
+                        "ㄓ" | "ㄐ" => 'j', "ㄔ" | "ㄑ" => 'v', "ㄕ" | "ㄒ" => 'c',
+                        "ㄖ" => 'r', "ㄗ" => 'z', "ㄘ" => 'a', "ㄙ" => 's',
+                        _ => panic!("unknown hsu initial {}", syl.initial),
+                    };
+                    s.push(ik);
+                }
+                if !syl.medial.is_empty() {
+                    let mk = match syl.medial.as_str() {
+                        "ㄧ" => 'e', "ㄨ" => 'x', "ㄩ" => 'u',
+                        _ => panic!("unknown hsu medial {}", syl.medial),
+                    };
+                    s.push(mk);
+                }
+                if !syl.final_part.is_empty() {
+                    let fk = match syl.final_part.as_str() {
+                        "ㄚ" => 'y', "ㄛ" => 'h', "ㄜ" => 'g', "ㄝ" => 'e',
+                        "ㄞ" => 'i', "ㄟ" => 'a', "ㄠ" => 'w', "ㄡ" => 'o',
+                        "ㄢ" => 'm', "ㄣ" => 'n', "ㄤ" => 'k', "ㄥ" | "ㄦ" => 'l',
+                        _ => panic!("unknown hsu final {}", syl.final_part),
+                    };
+                    s.push(fk);
+                }
+                let tk = match syl.tone {
+                    '1' => ' ', '2' => 'd', '3' => 'f', '4' => 'j', '5' => 's',
+                    _ => ' ',
+                };
+                s.push(tk);
+            }
+            s
+        };
+
+        let type_bpm = |eng: &mut RuhiEngine, use_hsu: bool, bpms: &[&str]| -> String {
+            eng.reset_buffer();
+            eng.last_committed_word.clear();
+            let keys = if use_hsu {
+                bopomofo_to_hsu_keys(bpms)
+            } else {
+                bopomofo_to_std_keys(bpms)
+            };
+            let mut out = String::new();
+            for ch in keys.chars() {
+                let r = eng.process_key(ch);
+                out.push_str(&r.committed_chunk);
+            }
+            let r_enter = eng.process_key('\n');
+            out.push_str(&r_enter.committed_chunk);
+            out
+        };
+
+        for &(mode, use_hsu) in &[("hsu", true), ("standard", false)] {
+            engine.set_keyboard_mode(mode);
+            engine.record_committed("\n\n");
+
+            // 1. 離合動賓全中插家族＆雙模態同態（含融合詞節點 `按一下`/`露一下`/`看一下`）
+            for &yi_bpm in &["ㄧ", "ㄧˊ"] {
+                let k_xiang = type_bpm(
+                    &mut engine,
+                    use_hsu,
+                    &["ㄎㄢˋ", yi_bpm, "ㄒㄧㄚˋ", "ㄒㄧㄤˋ", "ㄅㄨˊ", "ㄒㄧㄤˋ"],
+                );
+                assert_eq!(
+                    k_xiang, "看一下像不像",
+                    "mode={mode}, yi={yi_bpm}: 嚴禁被偶然雙字詞「看相」劫掠"
+                );
+            }
+            assert_eq!(
+                type_bpm(&mut engine, use_hsu, &["ㄎㄢˋ", "ㄧˊ", "ㄒㄧㄚˋ", "ㄅㄧㄥˋ", "ㄑㄩㄝˋ", "ㄖㄣˋ"]),
+                "看一下並確認",
+                "mode={mode}: 看一下並確認 嚴禁誤轉「病」"
+            );
+            assert_eq!(
+                type_bpm(&mut engine, use_hsu, &["ㄎㄢˋ", "˙ㄍㄜ", "ㄅㄧㄥˋ"]),
+                "看個病",
+                "mode={mode}: 看個病 醫療動賓應完整保留"
+            );
+
+            let vo_cases: &[(&[&str], &str)] = &[
+                (&["ㄢˋ", "ㄧˊ", "ㄒㄧㄚˋ", "ㄗㄢˋ"], "按一下讚"),
+                (&["ㄢˋ", "˙ㄍㄜ", "ㄗㄢˋ"], "按個讚"),
+                (&["ㄌㄡˋ", "ㄧˊ", "ㄒㄧㄚˋ", "ㄌㄧㄢˇ"], "露一下臉"),
+                (&["ㄕㄤˇ", "˙ㄍㄜ", "ㄌㄧㄢˇ"], "賞個臉"),
+                (&["ㄌㄧㄡˊ", "˙ㄍㄜ", "ㄧㄢˊ"], "留個言"),
+                (&["ㄔㄨㄥ", "ㄧˊ", "ㄒㄧㄚˋ", "ㄉㄧㄢˋ"], "充一下電"),
+                (&["ㄌㄧㄡˋ", "˙ㄍㄜ", "ㄍㄡˇ"], "遛個狗"),
+                (&["ㄉㄧㄥˋ", "˙ㄍㄜ", "ㄨㄟˋ"], "訂個位"),
+                (&["ㄊㄡˋ", "˙ㄍㄜ", "ㄑㄧˋ"], "透個氣"),
+                (&["ㄖㄜˋ", "ㄧˊ", "ㄒㄧㄚˋ", "ㄕㄣ"], "熱一下身"),
+                (&["ㄉㄧㄢˇ", "˙ㄍㄜ", "ㄇㄧㄥˊ"], "點個名"),
+                (&["ㄅㄤ", "ㄨㄛˇ", "˙ㄉㄜ", "ㄇㄤˊ"], "幫我的忙"),
+                (&["ㄎㄞ", "ㄋㄧˇ", "ㄨㄢˊ", "ㄒㄧㄠˋ"], "開你玩笑"),
+                (&["ㄉㄧㄥˋ", "˙ㄌㄜ", "ㄧˊ", "˙ㄍㄜ", "ㄨㄟˋ", "ㄌㄞˊ"], "定了一個未來"),
+                (&["ㄉㄤ", "ㄔㄨ", "ㄨㄛˇ", "˙ㄇㄣ", "ㄎㄞ", "ㄕˇ", "ㄕㄤˋ", "ㄌㄨˋ", "˙ㄉㄜ", "ㄕˊ", "ㄏㄡˋ"], "當初我們開始上路的時候"),
+                (&["ㄒㄧㄚˋ", "ㄘˋ", "ㄎㄞ", "ㄑㄧˇ", "ㄕˋ", "ㄔㄨㄤ", "ㄕˊ", "ㄨˊ", "ㄈㄥˋ", "ㄏㄨㄢˊ", "ㄩㄢˊ", "ㄍㄜˋ", "ㄖㄣˊ", "ㄏㄨㄚˋ", "ㄅㄢˇ", "ㄇㄧㄢˋ"], "下次開啟視窗時無縫還原個人化版面"),
+            ];
+            for &(bpms, expected) in vo_cases {
+                assert_eq!(
+                    type_bpm(&mut engine, use_hsu, bpms),
+                    expected,
+                    "mode={mode}: 離合詞中插測試 `{expected}`"
+                );
+            }
+
+            // 2. 拓撲結構 II 對角線恆等流形 `V + 什麼 + V`
+            let diag_cases: &[(&[&str], &str)] = &[
+                (&["ㄎㄢˋ", "ㄕㄣˊ", "˙ㄇㄜ", "ㄎㄢˋ"], "看什麼看"),
+                (&["ㄒㄧㄠˋ", "ㄕㄣˊ", "˙ㄇㄜ", "ㄒㄧㄠˋ"], "笑什麼笑"),
+                (&["ㄔㄠˇ", "ㄕㄣˊ", "˙ㄇㄜ", "ㄔㄠˇ"], "吵什麼吵"),
+                (&["ㄎㄨ", "ㄕㄣˊ", "˙ㄇㄜ", "ㄎㄨ"], "哭什麼哭"),
+                (&["ㄓㄨㄤ", "ㄕㄣˊ", "˙ㄇㄜ", "ㄓㄨㄤ"], "裝什麼裝"),
+                (&["ㄐㄧˊ", "ㄕㄣˊ", "˙ㄇㄜ", "ㄐㄧˊ"], "急什麼急"),
+                (&["ㄍㄨㄢˇ", "ㄕㄣˊ", "˙ㄇㄜ", "ㄍㄨㄢˇ"], "管什麼管"),
+            ];
+            for &(bpms, expected) in diag_cases {
+                assert_eq!(
+                    type_bpm(&mut engine, use_hsu, bpms),
+                    expected,
+                    "mode={mode}: 對角線流形 `{expected}`"
+                );
+            }
+
+            // 3. 拓撲結構 III 雙線性鞍點分岔「排程」vs「排成」
+            let sched_cases: &[(&[&str], &str)] = &[
+                (
+                    &["ㄑㄧㄥˇ", "ㄧ", "ㄐㄩˋ", "ㄋㄧㄣˊ", "˙ㄉㄜ", "ㄓㄨㄢ", "ㄧㄝˋ", "ㄆㄞˊ", "ㄔㄥˊ", "ㄒㄩㄣˊ", "ㄒㄩˋ", "ㄐㄧㄢˋ", "ㄐㄧㄣˋ"],
+                    "請依據您的專業排程循序漸進",
+                ),
+                (&["ㄒㄧˋ", "ㄊㄨㄥˇ", "ㄗˋ", "ㄉㄨㄥˋ", "ㄆㄞˊ", "ㄔㄥˊ"], "系統自動排程"),
+                (&["ㄍㄨㄥ", "ㄗㄨㄛˋ", "ㄆㄞˊ", "ㄔㄥˊ", "ㄅㄧㄠˇ"], "工作排程表"),
+                (&["ㄊㄧㄠˊ", "ㄓㄥˇ", "ㄆㄞˊ", "ㄔㄥˊ"], "調整排程"),
+                (&["ㄆㄞˊ", "ㄔㄥˊ", "ㄧˋ", "ㄆㄞˊ"], "排成一排"),
+                (&["ㄆㄞˊ", "ㄔㄥˊ", "ㄧˋ", "ㄓˊ", "ㄒㄧㄢˋ"], "排成一直線"),
+                (&["ㄆㄞˊ", "ㄔㄥˊ", "ㄔㄤˊ", "ㄌㄨㄥˊ"], "排成長龍"),
+            ];
+            for &(bpms, expected) in sched_cases {
+                assert_eq!(
+                    type_bpm(&mut engine, use_hsu, bpms),
+                    expected,
+                    "mode={mode}: 排程/排成雙線性分岔 `{expected}`"
+                );
+            }
+        }
+    }
 }

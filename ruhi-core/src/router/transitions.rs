@@ -284,6 +284,7 @@ pub struct TransitionEngine {
     pub(crate) user_nested: HashMap<String, HashMap<String, f64>>,
     /// Layer 3: 離合動賓搭配群
     pub vo_pairs: Vec<VOCollocation>,
+    pub(crate) vo_verbs: HashSet<String>,
     pub(crate) vo_object_ends: HashSet<char>,
     pub(crate) vo_by_end_char: HashMap<char, Vec<usize>>,
     /// 動態載入之三元階層槽位構式群 (來自 patterns_user.jsonl)
@@ -388,6 +389,7 @@ impl Default for TransitionEngine {
             transitions: HashMap::new(),
             user_nested: HashMap::new(),
             vo_pairs: Vec::new(),
+            vo_verbs: HashSet::new(),
             vo_object_ends: HashSet::new(),
             vo_by_end_char: HashMap::new(),
             user_trigram_patterns: Vec::new(),

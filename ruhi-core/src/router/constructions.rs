@@ -702,15 +702,13 @@ impl TransitionEngine {
 
     #[inline(never)]
     fn eval_user_trigram_slots(&mut self, ctx: &SubRuleCtx<'_>) -> f64 {
-        if self.trigram_slot0_words.is_empty() {
-            return 0.0;
-        }
         let curr_word = ctx.curr_word;
         let end_idx = ctx.end_idx;
         let dag = ctx.dag;
         let prev_word = ctx.prev_word;
         let prev2_word = ctx.prev2_word;
         let mut trigram_scored = 0.0f64;
+        let mut sep_vo_trigram_fired = false;
         // ── 動態外掛三元槽位構式 (`patterns_user.jsonl` 中 slots.len() >= 3) ──
         let curr_two: Option<(&str, &str)> = {
             let mut it = curr_word.char_indices();
@@ -822,10 +820,17 @@ impl TransitionEngine {
                                 | "動態" | "動機" | "動物" | "現象"
                         )
                     };
-                    let matches_slot2 = |v: &str, w: &str, bpm: &str| {
+                    let bing_blocks_disease = |w: &str, w_end: usize| {
+                        w == "病"
+                            && dag.get(&w_end).is_some_and(|ns| {
+                                ns.iter().any(|m| Self::is_bing_serial_verb_right(&m.word))
+                            })
+                    };
+                    let matches_slot2 = |v: &str, w: &str, bpm: &str, w_end: usize| {
                         (pat.slot2.contains(w) || (is_pot_3d && is_pot_disyllabic(w)))
                             && (!is_pot_3d || Self::is_valid_potential_comp_node(w, bpm))
-                            && (!is_sep_vo_3d || self.has_exact_vo_pair(v, w))
+                            && (!is_sep_vo_3d
+                                || (self.has_exact_vo_pair(v, w) && !bing_blocks_disease(w, w_end)))
                     };
                     let right_blocks_pot_slot1 = |pos: usize| {
                         is_pot_3d
@@ -852,7 +857,11 @@ impl TransitionEngine {
                         let next_matches = !next_subsumed
                             && dag
                                 .get(&end_idx)
-                                .map(|ns| ns.iter().any(|m| matches_slot2(prev_word, &m.word, &m.bopomofo)))
+                                .map(|ns| {
+                                    ns.iter().any(|m| {
+                                        matches_slot2(prev_word, &m.word, &m.bopomofo, m.end_idx)
+                                    })
+                                })
                                 .unwrap_or(false);
                         if next_matches {
                             pat_raw += pat.bonus;
@@ -870,7 +879,7 @@ impl TransitionEngine {
                             && Self::is_bao_subsumed_at(dag, end_idx - 1))
                             || is_pot_subsumed;
                         if !curr_subsumed {
-                            if matches_slot2(prev2_word, curr_word, ctx.curr_bopomofo) {
+                            if matches_slot2(prev2_word, curr_word, ctx.curr_bopomofo, end_idx) {
                                 pat_raw += pat.bonus;
                             } else if pat.name == "v_dao_bao_satiation_3d_array"
                                 && matches!(curr_word, "保" | "寶" | "堡" | "葆")
@@ -887,7 +896,11 @@ impl TransitionEngine {
                             let next_matches = !next_subsumed
                                 && dag
                                     .get(&end_idx)
-                                    .map(|ns| ns.iter().any(|m| matches_slot2(c0, &m.word, &m.bopomofo)))
+                                    .map(|ns| {
+                                        ns.iter().any(|m| {
+                                            matches_slot2(c0, &m.word, &m.bopomofo, m.end_idx)
+                                        })
+                                    })
                                     .unwrap_or(false);
                             if next_matches {
                                 pat_raw += pat.bonus;
@@ -895,7 +908,7 @@ impl TransitionEngine {
                         }
                     }
                     if let Some((p0, p1)) = prev_two {
-                        if matches_slot2(p0, curr_word, ctx.curr_bopomofo) {
+                        if matches_slot2(p0, curr_word, ctx.curr_bopomofo, end_idx) {
                             let curr_subsumed = (pat.name == "v_dao_bao_satiation_3d_array"
                                 && curr_word == "飽"
                                 && end_idx >= 1
@@ -907,12 +920,83 @@ impl TransitionEngine {
                         }
                     }
                     if pat_raw != 0.0 {
+                        if is_sep_vo_3d && pat_raw > 0.0 {
+                            sep_vo_trigram_fired = true;
+                        }
                         trigram_scored += Self::apply_rule_score_fields(
                             &self.disabled_rules,
                             &self.feature_weights,
                             &mut self.active_trace,
                             &pat.trigram_rule_name,
                             pat_raw,
+                        );
+                    }
+                }
+            }
+        }
+        // 拓撲結構 IV 雙向離合動賓中插橋接 (`V -> [Infix] -> O`)：於中綴節點即以 O(1) 前瞻確認動賓合法性，
+        // 同時對同音非離合偽動詞（如 流>留、定>訂、溜>遛、案>按、路>露、上>賞）施加對稱抑制，
+        // 並以多字詞吞併護欄排除非離合多字詞（如「定了一個未來」中的「未來」）。
+        if !sep_vo_trigram_fired && !prev_word.is_empty() && Self::is_vo_infix_word(curr_word) {
+            let curr_shatters_compound = ctx.curr_char_len == 1
+                && dag.get(&ctx.start_idx).is_some_and(|ns| {
+                    ns.iter().any(|k| k.length() >= 2 && k.weight >= 350)
+                });
+            let prev_shatters_compound = ctx.prev_char_len == 1
+                && ctx.start_idx >= 2
+                && dag.get(&(ctx.start_idx - 2)).is_some_and(|ns| {
+                    ns.iter()
+                        .any(|k| k.end_idx == ctx.start_idx && k.length() >= 2 && k.weight >= 350)
+                });
+            if !curr_shatters_compound && !prev_shatters_compound {
+                let matches_vo_obj_at_end = |v: &str| -> bool {
+                    if !self.vo_verbs.contains(v) {
+                        return false;
+                    }
+                    dag.get(&end_idx).is_some_and(|ns| {
+                        ns.iter().any(|m| {
+                            let bing_blocked = m.word == "病"
+                                && dag.get(&m.end_idx).is_some_and(|ns2| {
+                                    ns2.iter().any(|k| Self::is_bing_serial_verb_right(&k.word))
+                                });
+                            if bing_blocked || !self.has_exact_vo_pair(v, &m.word) {
+                                return false;
+                            }
+                            let m_subsumed = m.length() == 1
+                                && ns.iter().any(|k| {
+                                    k.length() >= 2
+                                        && k.weight >= 350
+                                        && !k.word.starts_with(&m.word)
+                                        && !self.has_exact_vo_pair(v, &k.word)
+                                });
+                            !m_subsumed
+                        })
+                    })
+                };
+
+                if matches_vo_obj_at_end(prev_word) {
+                    trigram_scored += Self::apply_rule_score_fields(
+                        &self.disabled_rules,
+                        &self.feature_weights,
+                        &mut self.active_trace,
+                        "vo_infix_bidirectional_bridge",
+                        32.0,
+                    );
+                } else if ctx.prev_char_len == 1 && ctx.start_idx >= 1 {
+                    let sibling_has_vo = dag.get(&(ctx.start_idx - 1)).is_some_and(|prev_ns| {
+                        prev_ns.iter().any(|alt| {
+                            alt.end_idx == ctx.start_idx
+                                && alt.word != prev_word
+                                && matches_vo_obj_at_end(&alt.word)
+                        })
+                    });
+                    if sibling_has_vo {
+                        trigram_scored += Self::apply_rule_score_fields(
+                            &self.disabled_rules,
+                            &self.feature_weights,
+                            &mut self.active_trace,
+                            "vo_infix_bidirectional_bridge",
+                            -28.0,
                         );
                     }
                 }
@@ -19701,6 +19785,145 @@ impl TransitionEngine {
 
         bonus.clamp(-35.0, 35.0)
     }
+
+    #[inline(never)]
+    fn slot_d292(&self, ctx: &SubRuleCtx<'_>) -> f64 {
+        let mut bonus = 0.0f64;
+        let curr_word = ctx.curr_word;
+        let prev_word = ctx.prev_word;
+        let prev2_word = ctx.prev2_word;
+        let end_idx = ctx.end_idx;
+        let dag = ctx.dag;
+        let right_nodes = ctx.right_nodes_at_end;
+
+        // A. 拓撲結構 II 對角線恆等流形 `V + 什麼/甚麼 + V`（如：看什麼看、笑什麼笑、吵什麼吵）
+        let is_valid_v_shenme_v = |w: &str| {
+            matches!(
+                w,
+                "看" | "說" | "講" | "笑" | "吵" | "哭" | "跑" | "走" | "裝" | "急"
+                    | "怕" | "等" | "問" | "想" | "吃" | "喝" | "睡" | "玩" | "打"
+                    | "管" | "躲" | "搶" | "鬧" | "罵" | "喊" | "叫" | "發" | "動"
+                    | "扯" | "編" | "寫" | "買" | "賣" | "找"
+            )
+        };
+        if matches!(curr_word, "什麼" | "甚麼") && is_valid_v_shenme_v(prev_word) {
+            let next_repeats_prev = dag
+                .get(&end_idx)
+                .is_some_and(|ns| ns.iter().any(|m| m.word == prev_word));
+            if next_repeats_prev {
+                bonus += 18.0;
+            }
+        }
+        if matches!(prev_word, "什麼" | "甚麼")
+            && prev2_word == curr_word
+            && is_valid_v_shenme_v(curr_word)
+        {
+            bonus += 24.0;
+        }
+
+        // B. 拓撲結構 III 雙線性鞍點分岔「排程」vs「排成」
+        if matches!(curr_word, "排程" | "排成") {
+            let is_paicheng_shape_right = |w: &str| {
+                matches!(
+                    w,
+                    "一排" | "一列" | "一行" | "一條" | "一個" | "一路" | "兩排" | "三排"
+                        | "長龍" | "隊" | "隊伍" | "圓" | "圓形" | "方陣" | "形狀"
+                        | "順序" | "大小" | "高低" | "長短" | "直線" | "曲線" | "一直線"
+                        | "文字" | "圖案" | "表格" | "版面" | "這樣" | "那樣" | "什麼"
+                        | "各種" | "一" | "兩" | "三" | "橫" | "直" | "整齊"
+                )
+            };
+            let is_paicheng_sched_left = |w: &str| {
+                matches!(
+                    w,
+                    "專業" | "工作" | "專案" | "開發" | "任務" | "系統" | "自動"
+                        | "定期" | "定時" | "背景" | "每日" | "每週" | "每月" | "年度"
+                        | "季度" | "生產" | "出貨" | "測試" | "備份" | "同步" | "更新"
+                        | "發佈" | "發布" | "會議" | "活動" | "行程" | "進度" | "優先"
+                        | "彈性" | "合理" | "最佳" | "依" | "按" | "按照" | "依據"
+                        | "設定" | "建立" | "新增" | "修改" | "調整" | "管理" | "取消"
+                        | "規劃" | "安排" | "執行" | "進行" | "完成" | "時間" | "課程"
+                        | "手術" | "施工" | "檢查"
+                )
+            };
+            let is_paicheng_sched_right = |w: &str| {
+                matches!(
+                    w,
+                    "表" | "器" | "系統" | "引擎" | "任務" | "工作" | "機制" | "策略"
+                        | "管理" | "設定" | "調整" | "規劃" | "安排" | "執行" | "進行"
+                        | "推進" | "完成" | "更新" | "處理" | "作業" | "時間" | "優先"
+                        | "來" | "去" | "吧" | "喔" | "哦" | "了" | "的" | "與" | "和"
+                        | "及" | "循序" | "循序漸進" | "演算法" | "自動化"
+                )
+            };
+
+            let has_shape_right = right_nodes
+                .iter()
+                .any(|m| is_paicheng_shape_right(&m.word));
+            let has_sched_right = right_nodes
+                .iter()
+                .any(|m| is_paicheng_sched_right(&m.word));
+            let has_sched_left = is_paicheng_sched_left(prev_word)
+                || (prev_word == "的" && is_paicheng_sched_left(prev2_word));
+
+            if has_shape_right {
+                if curr_word == "排成" {
+                    bonus += 24.0;
+                } else {
+                    bonus -= 20.0;
+                }
+            } else if has_sched_left || has_sched_right {
+                if curr_word == "排程" {
+                    bonus += 30.0;
+                } else {
+                    bonus -= 26.0;
+                }
+            }
+        }
+
+        // C. 拓撲結構 III/IX 連謂副詞「並」+ 及物動詞 vs 疾病名詞「病」（防「看一下並確認」誤觸看病）
+        if matches!(curr_word, "並" | "病") && ctx.curr_bopomofo == "ㄅㄧㄥˋ" {
+            if right_nodes
+                .iter()
+                .any(|m| Self::is_bing_serial_verb_right(&m.word))
+            {
+                if curr_word == "並" {
+                    bonus += 28.0;
+                } else {
+                    bonus -= 28.0;
+                }
+            }
+        }
+
+        bonus.clamp(-35.0, 35.0)
+    }
+
+    #[inline]
+    fn is_bing_serial_verb_right(w: &str) -> bool {
+        matches!(
+            w,
+            "確認" | "確定" | "檢查" | "修改" | "修正" | "調整" | "整理" | "更新"
+                | "執行" | "進行" | "完成" | "處理" | "測試" | "驗證" | "記錄" | "紀錄"
+                | "通知" | "回報" | "同步" | "送出" | "提交" | "保存" | "儲存" | "保留"
+                | "刪除" | "移除" | "新增" | "建立" | "加上" | "補上" | "提供" | "提出"
+                | "決定" | "安排" | "規劃" | "套用" | "啟用" | "關閉" | "重啟" | "部署"
+                | "發布" | "發佈" | "改善" | "優化" | "修復" | "解決" | "說明" | "解釋"
+                | "討論" | "分析" | "評估" | "比較" | "選擇" | "採用" | "協助" | "配合"
+                | "遵循" | "遵守" | "維持" | "保持" | "確保" | "嘗試" | "參考" | "依照"
+                | "依據" | "根據" | "使用" | "利用" | "且" | "將" | "把"
+        )
+    }
+
+    #[inline]
+    fn is_vo_infix_word(w: &str) -> bool {
+        matches!(
+            w,
+            "一下" | "個" | "一個" | "了" | "過" | "著" | "完" | "好"
+                | "一頓" | "一趟" | "一場" | "一番" | "一次" | "一遍"
+                | "半天" | "一會兒" | "什麼" | "甚麼"
+                | "我" | "你" | "他" | "她" | "我的" | "你的" | "他的" | "她的"
+        )
+    }
 }
 
 static DISPATCH_SPECS: &[DispatchSlotSpec] = &[
@@ -19996,4 +20219,15 @@ static DISPATCH_SPECS: &[DispatchSlotSpec] = &[
     DispatchSlotSpec { rule_id: "cjk_sub_guard_rbm_round9_six_live_constructions", words: &["一家親", "侵蝕", "常在", "長在"], eval: TransitionEngine::slot_d289 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_v098_er_yiji", words: &["而", "兒", "已極", "以及", "先驗", "鮮豔"], eval: TransitionEngine::slot_d290 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_v099_live_six_constructions", words: &["病患", "並", "換", "新", "心", "對齊", "對", "其", "以", "已"], eval: TransitionEngine::slot_d291 },
+    DispatchSlotSpec {
+        rule_id: "cjk_sub_guard_v099_vo_infix_diag_paicheng",
+        words: &[
+            "什麼", "甚麼", "排程", "排成", "並", "病",
+            "看", "說", "講", "笑", "吵", "哭", "跑", "走", "裝", "急",
+            "怕", "等", "問", "想", "吃", "喝", "睡", "玩", "打",
+            "管", "躲", "搶", "鬧", "罵", "喊", "叫", "發", "動",
+            "扯", "編", "寫", "買", "賣", "找",
+        ],
+        eval: TransitionEngine::slot_d292,
+    },
 ];
