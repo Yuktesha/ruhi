@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -65,6 +67,7 @@ import org.ruhos.ruhi.ime.config.RuhiImeSettings
 import org.ruhos.ruhi.ime.config.RuhiPrefs
 import org.ruhos.ruhi.ime.data.RuhiAssetManager
 import org.ruhos.ruhi.ime.ui.DeskDisplayModeResolver
+import org.ruhos.ruhi.ime.ui.InputDeskView
 import org.ruhos.ruhi.ime.ui.theme.Theme
 
 class MainActivity : ComponentActivity() {
@@ -570,7 +573,7 @@ private fun RuhiSettingsScreen() {
           )
           Text(
             text =
-              "預設 1.00×（已移除系統字型額外留白）；若因字型差異顯得過高、過擠或上下重疊，可於 0.80×～1.50× 自由微調",
+              "預設 1.15×（與實際輸入座共用同一組行高引擎，所見即所得）；可於 0.90×～1.60× 自由微調",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -613,8 +616,6 @@ private fun RuhiSettingsScreen() {
         Text("即時預覽", style = MaterialTheme.typography.labelLarge)
         val previewAlpha = (settings.deskOpacityPercent / 100f).coerceIn(0.6f, 1f)
         val previewBadgeSp = 11.5f
-        val previewLineHeightSp =
-          (settings.deskFontSizeSp * (settings.deskLineSpacingPercent / 100f))
         Surface(
           modifier = Modifier.fillMaxWidth(),
           shape = RoundedCornerShape(14.dp),
@@ -626,11 +627,23 @@ private fun RuhiSettingsScreen() {
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
-            Text(
-              text = "正在使用如喜輸入座，多行組字清晰好讀。\n可依系統字型自由微調至最舒適行距。",
-              fontSize = settings.deskFontSizeSp.sp,
-              lineHeight = previewLineHeightSp.sp,
-              color = Color(0xFFF6F3EC),
+            AndroidView(
+              modifier = Modifier.fillMaxWidth(),
+              factory = { ctx ->
+                TextView(ctx).apply {
+                  setTextColor(android.graphics.Color.parseColor("#F6F3EC"))
+                  setSingleLine(false)
+                  maxLines = Int.MAX_VALUE
+                  text = "正在使用如喜輸入座，多行組字清晰好讀。\n所見即所得，行距與實際輸入完全一致。"
+                }
+              },
+              update = { tv ->
+                InputDeskView.applyDeskTextTypography(
+                  textView = tv,
+                  fontSizeSp = settings.deskFontSizeSp,
+                  lineSpacingPercent = settings.deskLineSpacingPercent,
+                )
+              },
             )
             HorizontalDivider(thickness = 1.dp, color = Color(0x8CD2AE6D))
             FlowRow(

@@ -104,9 +104,9 @@ data class RuhiImeSettings(
     const val DESK_MODE_FLOATING = "floating"
     const val DESK_MODE_DOCK_BOTTOM = "dock_bottom"
 
-    const val DESK_LINE_SPACING_MIN_PERCENT = 80
-    const val DESK_LINE_SPACING_MAX_PERCENT = 150
-    const val DESK_LINE_SPACING_DEFAULT_PERCENT = 100
+    const val DESK_LINE_SPACING_MIN_PERCENT = 90
+    const val DESK_LINE_SPACING_MAX_PERCENT = 160
+    const val DESK_LINE_SPACING_DEFAULT_PERCENT = 115
 
     const val SOFT_KB_AUTO = "auto"
     const val SOFT_KB_ALWAYS_SHOW = "always_show"

@@ -296,16 +296,11 @@ class InputDeskView(
     // Band 1 (TOP): 多行可垂直捲動組字區
     deskTextView =
       TextView(context).apply {
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, deskFontSizeSp.toFloat())
         setTextColor(palette.textMuted)
         setSingleLine(false)
         maxLines = Int.MAX_VALUE
-        includeFontPadding = false
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-          isFallbackLineSpacing = false
-        }
-        setLineSpacing(0f, deskLineSpacingPercent / 100f)
         setPadding(dp(2), dp(1), dp(2), dp(1))
+        applyDeskTextTypography(this, deskFontSizeSp, deskLineSpacingPercent)
         text = "如喜詞庫載入中…"
       }
     attachDeskCursorTouchListener()
@@ -580,12 +575,7 @@ class InputDeskView(
         else -> deskFontSizeSp
       }
 
-    deskTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, effFontSp.toFloat())
-    deskTextView.includeFontPadding = false
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-      deskTextView.isFallbackLineSpacing = false
-    }
-    deskTextView.setLineSpacing(0f, deskLineSpacingPercent / 100f)
+    applyDeskTextTypography(deskTextView, effFontSp, deskLineSpacingPercent)
     if (!splitSideFloating) {
       candidateScrollView.maxHeightPx =
         if (isCompactLandscape && compactDockedWithSoftKb) dp(56) else Int.MAX_VALUE
@@ -1292,5 +1282,39 @@ class InputDeskView(
       } else {
         rawCharOffset
       }
+
+    @JvmStatic
+    fun computeLineHeightPx(fontSizePx: Float, lineSpacingPercent: Int): Int {
+      val clampedPct =
+        lineSpacingPercent.coerceIn(
+          RuhiImeSettings.DESK_LINE_SPACING_MIN_PERCENT,
+          RuhiImeSettings.DESK_LINE_SPACING_MAX_PERCENT,
+        )
+      return (fontSizePx * (clampedPct / 100f)).roundToInt().coerceAtLeast(1)
+    }
+
+    @JvmStatic
+    fun applyDeskTextTypography(textView: TextView, fontSizeSp: Int, lineSpacingPercent: Int) {
+      val safeSp = fontSizeSp.coerceIn(15, 34)
+      textView.setTextSize(TypedValue.COMPLEX_UNIT_SP, safeSp.toFloat())
+      textView.includeFontPadding = false
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        textView.isFallbackLineSpacing = false
+      }
+      val fontPx =
+        TypedValue.applyDimension(
+          TypedValue.COMPLEX_UNIT_SP,
+          safeSp.toFloat(),
+          textView.resources.displayMetrics,
+        )
+      val targetLineH = computeLineHeightPx(fontPx, lineSpacingPercent)
+      textView.setLineSpacing(0f, 1.0f)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        textView.lineHeight = targetLineH
+      } else {
+        val fontH = textView.paint.getFontMetricsInt(null)
+        textView.setLineSpacing((targetLineH - fontH).toFloat(), 1.0f)
+      }
+    }
   }
 }

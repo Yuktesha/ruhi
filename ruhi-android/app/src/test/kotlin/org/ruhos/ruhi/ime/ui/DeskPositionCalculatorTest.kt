@@ -346,4 +346,13 @@ class DeskPositionCalculatorTest {
     assertEquals(90, landscapeBudget.candidateMaxHeightPx)
     assertEquals(178, landscapeBudget.deskMaxHeightPx)
   }
+
+  @Test
+  fun lineHeightComputationClampsAndScalesProportionally() {
+    assertEquals(54, InputDeskView.computeLineHeightPx(60f, 90))
+    assertEquals(54, InputDeskView.computeLineHeightPx(60f, 50))
+    assertEquals(69, InputDeskView.computeLineHeightPx(60f, 115))
+    assertEquals(96, InputDeskView.computeLineHeightPx(60f, 160))
+    assertEquals(96, InputDeskView.computeLineHeightPx(60f, 220))
+  }
 }
