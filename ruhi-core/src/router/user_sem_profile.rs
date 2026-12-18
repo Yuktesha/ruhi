@@ -1591,11 +1591,19 @@ pub fn score_user_sem_sentence_with_year(
     };
 
     // ── (2) 第三人稱代詞共指（他／她／它／牠）─────────────────────────────────────
-    if let Some(ent) = active_entity {
-        if let Some(target_p) = ent.preferred_pronoun_kind() {
-            let suppressed_by_newer_ling_antecedent =
-                if sentence_entities.is_empty() && !ctx_prefix.is_empty() {
-                    super::discourse_reranker::detect_latest_prefix_antecedent_with_pos(ctx_prefix)
+    let pron3_count = nodes
+        .iter()
+        .filter(|n| is_third_person_pronoun(&n.word).is_some())
+        .count();
+    let skip_scalar_multi_pronoun = sentence_entities.is_empty() && pron3_count >= 2;
+    if !skip_scalar_multi_pronoun {
+        if let Some(ent) = active_entity {
+            if let Some(target_p) = ent.preferred_pronoun_kind() {
+                let suppressed_by_newer_ling_antecedent =
+                    if sentence_entities.is_empty() && !ctx_prefix.is_empty() {
+                        super::discourse_reranker::detect_latest_prefix_antecedent_with_pos(
+                            ctx_prefix,
+                        )
                         .is_some_and(|(ling_end, ling_kind)| {
                             use super::discourse_reranker::PrefixAntecedent;
                             let ling_target = match ling_kind {
@@ -1607,16 +1615,17 @@ pub fn score_user_sem_sentence_with_year(
                             ling_target != target_p
                                 && active_ent_end_in_prefix.map_or(true, |e_end| ling_end > e_end)
                         })
-                } else {
-                    false
-                };
-            if !suppressed_by_newer_ling_antecedent {
-                for n in nodes {
-                    if let Some(p_kind) = is_third_person_pronoun(&n.word) {
-                        if p_kind == target_p {
-                            delta += 4.0;
-                        } else {
-                            delta -= 1.8;
+                    } else {
+                        false
+                    };
+                if !suppressed_by_newer_ling_antecedent {
+                    for n in nodes {
+                        if let Some(p_kind) = is_third_person_pronoun(&n.word) {
+                            if p_kind == target_p {
+                                delta += 4.0;
+                            } else {
+                                delta -= 1.8;
+                            }
                         }
                     }
                 }

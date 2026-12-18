@@ -8211,8 +8211,13 @@ impl RuhiTextService_Impl {
                     }
                 }
             }
-            let _neural_ctx_guard =
-                ruhi::router::neural_reranker::ScopedContextPrefix::for_engine(engine_id);
+            let _neural_ctx_guard = if !left_pending_slice.is_empty() {
+                let clean_left =
+                    prefix_opt.map(|p| p.rsplit_once('\t').map(|(_, w)| w).unwrap_or(p));
+                ruhi::router::neural_reranker::ScopedContextPrefix::with_prefix(clean_left)
+            } else {
+                ruhi::router::neural_reranker::ScopedContextPrefix::for_engine(engine_id)
+            };
             let (solved_nodes, _) =
                 router.solve_best_path_with_prefix(total_len, &dag, Some(transitions), prefix_opt);
             solved_nodes

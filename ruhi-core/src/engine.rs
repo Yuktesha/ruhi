@@ -31052,4 +31052,206 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn test_boss_level_reciprocal_coreference_std_hsu_and_rlnm_261218() {
+        let mut engine = RuhiEngine::new();
+
+        let bopomofo_to_std_keys = |bpms: &[&str]| -> String {
+            let mut s = String::new();
+            for b in bpms {
+                let syl = crate::fsm::HsuSyllable::from_bopomofo_display(b).expect(b);
+                if !syl.initial.is_empty() {
+                    let ik = match syl.initial.as_str() {
+                        "ㄅ" => '1', "ㄆ" => 'q', "ㄇ" => 'a', "ㄈ" => 'z',
+                        "ㄉ" => '2', "ㄊ" => 'w', "ㄋ" => 's', "ㄌ" => 'x',
+                        "ㄍ" => 'e', "ㄎ" => 'd', "ㄏ" => 'c',
+                        "ㄐ" => 'r', "ㄑ" => 'f', "ㄒ" => 'v',
+                        "ㄓ" => '5', "ㄔ" => 't', "ㄕ" => 'g', "ㄖ" => 'b',
+                        "ㄗ" => 'y', "ㄘ" => 'h', "ㄙ" => 'n',
+                        _ => panic!("unknown std initial {}", syl.initial),
+                    };
+                    s.push(ik);
+                }
+                if !syl.medial.is_empty() {
+                    let mk = match syl.medial.as_str() {
+                        "ㄧ" => 'u', "ㄨ" => 'j', "ㄩ" => 'm',
+                        _ => panic!("unknown std medial {}", syl.medial),
+                    };
+                    s.push(mk);
+                }
+                if !syl.final_part.is_empty() {
+                    let fk = match syl.final_part.as_str() {
+                        "ㄚ" => '8', "ㄛ" => 'i', "ㄜ" => 'k', "ㄝ" => ',',
+                        "ㄞ" => '9', "ㄟ" => 'o', "ㄠ" => 'l', "ㄡ" => '.',
+                        "ㄢ" => '0', "ㄣ" => 'p', "ㄤ" => ';', "ㄥ" => '/',
+                        "ㄦ" => '-',
+                        _ => panic!("unknown std final {}", syl.final_part),
+                    };
+                    s.push(fk);
+                }
+                let tk = match syl.tone {
+                    '1' => ' ', '2' => '6', '3' => '3', '4' => '4', '5' => '7',
+                    _ => ' ',
+                };
+                s.push(tk);
+            }
+            s
+        };
+
+        let bopomofo_to_hsu_keys = |bpms: &[&str]| -> String {
+            let mut s = String::new();
+            for b in bpms {
+                let syl = crate::fsm::HsuSyllable::from_bopomofo_display(b).expect(b);
+                if !syl.initial.is_empty() {
+                    let ik = match syl.initial.as_str() {
+                        "ㄅ" => 'b', "ㄆ" => 'p', "ㄇ" => 'm', "ㄈ" => 'f',
+                        "ㄉ" => 'd', "ㄊ" => 't', "ㄋ" => 'n', "ㄌ" => 'l',
+                        "ㄍ" => 'g', "ㄎ" => 'k', "ㄏ" => 'h',
+                        "ㄓ" | "ㄐ" => 'j', "ㄔ" | "ㄑ" => 'v', "ㄕ" | "ㄒ" => 'c',
+                        "ㄖ" => 'r', "ㄗ" => 'z', "ㄘ" => 'a', "ㄙ" => 's',
+                        _ => panic!("unknown hsu initial {}", syl.initial),
+                    };
+                    s.push(ik);
+                }
+                if !syl.medial.is_empty() {
+                    let mk = match syl.medial.as_str() {
+                        "ㄧ" => 'e', "ㄨ" => 'x', "ㄩ" => 'u',
+                        _ => panic!("unknown hsu medial {}", syl.medial),
+                    };
+                    s.push(mk);
+                }
+                if !syl.final_part.is_empty() {
+                    let fk = match syl.final_part.as_str() {
+                        "ㄚ" => 'y', "ㄛ" => 'h', "ㄜ" => 'g', "ㄝ" => 'e',
+                        "ㄞ" => 'i', "ㄟ" => 'a', "ㄠ" => 'w', "ㄡ" => 'o',
+                        "ㄢ" => 'm', "ㄣ" => 'n', "ㄤ" => 'k', "ㄥ" | "ㄦ" => 'l',
+                        _ => panic!("unknown hsu final {}", syl.final_part),
+                    };
+                    s.push(fk);
+                }
+                let tk = match syl.tone {
+                    '1' => ' ', '2' => 'd', '3' => 'f', '4' => 'j', '5' => 's',
+                    _ => ' ',
+                };
+                s.push(tk);
+            }
+            s
+        };
+
+        let type_bpm = |eng: &mut RuhiEngine, use_hsu: bool, bpms: &[&str]| -> String {
+            eng.reset_buffer();
+            eng.last_committed_word.clear();
+            let keys = if use_hsu {
+                bopomofo_to_hsu_keys(bpms)
+            } else {
+                bopomofo_to_std_keys(bpms)
+            };
+            let mut out = String::new();
+            for ch in keys.chars() {
+                let r = eng.process_key(ch);
+                out.push_str(&r.committed_chunk);
+            }
+            let r_enter = eng.process_key('\n');
+            out.push_str(&r_enter.committed_chunk);
+            out
+        };
+
+        for &(mode, use_hsu) in &[("hsu", true), ("standard", false)] {
+            engine.set_keyboard_mode(mode);
+            engine.record_committed("\n\n");
+            engine.record_committed("我的朋友沈伯洋立委的太太養了一條狗，");
+
+            let c2 = type_bpm(&mut engine, use_hsu, &["ㄊㄚ", "ㄏㄣˇ", "ㄞˋ", "ㄊㄚ"]);
+            assert_eq!(c2, "她很愛牠", "mode={mode}: clause 2 must decode 她很愛牠");
+            engine.record_committed("，");
+
+            let c3 = type_bpm(&mut engine, use_hsu, &["ㄊㄚ", "ㄧㄝˇ", "ㄏㄣˇ", "ㄞˋ", "ㄊㄚ"]);
+            assert_eq!(c3, "牠也很愛她", "mode={mode}: clause 3 must decode 牠也很愛她");
+            engine.record_committed("，");
+
+            let c4 = type_bpm(&mut engine, use_hsu, &["ㄊㄚ", "ㄇㄣˊ", "ㄉㄡ", "ㄞˋ", "ㄊㄚ"]);
+            assert_eq!(c4, "他們都愛牠", "mode={mode}: clause 4 must decode 他們都愛牠");
+        }
+
+        let model_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("ruhi_lexicon")
+            .join("data")
+            .join("rlnm_zh_tw.bin");
+        if model_path.is_file() {
+            let model = crate::router::rlnm::RlnmModel::open(&model_path).unwrap();
+            let mut cache = model.alloc_kv_cache();
+            let lambda = 4.5f64;
+
+            let mk_nodes = |parts: &[(&str, &str, u32)]| -> Vec<crate::router::LatticeNode> {
+                let mut idx = 0usize;
+                parts
+                    .iter()
+                    .map(|&(w, bpm, wt)| {
+                        let len = w.chars().count();
+                        let node = crate::router::LatticeNode::new(idx, idx + len, w, wt, bpm);
+                        idx += len;
+                        node
+                    })
+                    .collect()
+            };
+
+            let cases: &[(&str, Vec<crate::router::LatticeNode>, Vec<Vec<crate::router::LatticeNode>>, &str)] = &[
+                (
+                    "我的朋友沈伯洋立委的太太養了一條狗，",
+                    mk_nodes(&[("她", "ㄊㄚ", 757), ("很", "ㄏㄣˇ", 900), ("愛", "ㄞˋ", 750), ("牠", "ㄊㄚ", 650)]),
+                    vec![
+                        mk_nodes(&[("她", "ㄊㄚ", 757), ("很", "ㄏㄣˇ", 900), ("愛", "ㄞˋ", 750), ("她", "ㄊㄚ", 757)]),
+                        mk_nodes(&[("他", "ㄊㄚ", 859), ("很", "ㄏㄣˇ", 900), ("愛", "ㄞˋ", 750), ("她", "ㄊㄚ", 757)]),
+                    ],
+                    "她很愛牠",
+                ),
+                (
+                    "我的朋友沈伯洋立委的太太養了一條狗，她很愛牠，",
+                    mk_nodes(&[("牠", "ㄊㄚ", 650), ("也", "ㄧㄝˇ", 900), ("很", "ㄏㄣˇ", 900), ("愛", "ㄞˋ", 750), ("她", "ㄊㄚ", 757)]),
+                    vec![
+                        mk_nodes(&[("她", "ㄊㄚ", 757), ("也", "ㄧㄝˇ", 900), ("很", "ㄏㄣˇ", 900), ("愛", "ㄞˋ", 750), ("她", "ㄊㄚ", 757)]),
+                        mk_nodes(&[("她", "ㄊㄚ", 757), ("也", "ㄧㄝˇ", 900), ("很", "ㄏㄣˇ", 900), ("愛", "ㄞˋ", 750), ("牠", "ㄊㄚ", 650)]),
+                    ],
+                    "牠也很愛她",
+                ),
+                (
+                    "我的朋友沈伯洋立委的太太養了一條狗，她很愛牠，牠也很愛她，",
+                    mk_nodes(&[("他們", "ㄊㄚ ㄇㄣˊ", 767), ("都", "ㄉㄡ", 800), ("愛", "ㄞˋ", 750), ("牠", "ㄊㄚ", 650)]),
+                    vec![
+                        mk_nodes(&[("她們", "ㄊㄚ ㄇㄣˊ", 575), ("都", "ㄉㄡ", 800), ("愛", "ㄞˋ", 750), ("她", "ㄊㄚ", 757)]),
+                        mk_nodes(&[("她們", "ㄊㄚ ㄇㄣˊ", 575), ("都", "ㄉㄡ", 800), ("愛", "ㄞˋ", 750), ("牠", "ㄊㄚ", 650)]),
+                        mk_nodes(&[("他們", "ㄊㄚ ㄇㄣˊ", 767), ("都", "ㄉㄡ", 800), ("愛", "ㄞˋ", 750), ("她", "ㄊㄚ", 757)]),
+                    ],
+                    "他們都愛牠",
+                ),
+            ];
+
+            for (pref, good_nodes, bad_list, label) in cases {
+                let good_txt: String = good_nodes.iter().map(|n| n.word.as_str()).collect();
+                let mut cand_strings = vec![good_txt.clone()];
+                for b in bad_list {
+                    cand_strings.push(b.iter().map(|n| n.word.as_str()).collect());
+                }
+                let cand_refs: Vec<&str> = cand_strings.iter().map(|s| s.as_str()).collect();
+                let rlnm_scores = model.score_candidates_trie(pref, &cand_refs, &mut cache, None);
+                let dd_good = crate::router::discourse_reranker::score_discourse_sentence_with_prefix(good_nodes, pref);
+                let fused_good = crate::router::neural_reranker::compute_fused_candidate_score(
+                    dd_good, rlnm_scores[0] as f64, good_nodes, dd_good, 0.0, 0.0, lambda,
+                );
+                for (i, bad_nodes) in bad_list.iter().enumerate() {
+                    let dd_bad = crate::router::discourse_reranker::score_discourse_sentence_with_prefix(bad_nodes, pref);
+                    let fused_bad = crate::router::neural_reranker::compute_fused_candidate_score(
+                        dd_bad, rlnm_scores[i + 1] as f64, bad_nodes, dd_bad, 0.0, 0.0, lambda,
+                    );
+                    assert!(
+                        fused_good > fused_bad,
+                        "{label}: fused rlnm score must favor `{good_txt}` ({fused_good:.3}) over `{}` ({fused_bad:.3})",
+                        cand_strings[i + 1]
+                    );
+                }
+            }
+        }
+    }
 }

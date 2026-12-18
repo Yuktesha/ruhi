@@ -21,6 +21,7 @@ enum PronounKind {
     She,
     It,
     Animal,
+    Deity,
 }
 
 #[inline]
@@ -30,15 +31,29 @@ fn classify_pronoun(word: &str) -> Option<PronounKind> {
         "她" | "她們" => Some(PronounKind::She),
         "它" | "它們" => Some(PronounKind::It),
         "牠" | "牠們" => Some(PronounKind::Animal),
+        "祂" | "祂們" => Some(PronounKind::Deity),
         _ => None,
     }
 }
+
+const DEITY_CONTEXT_CUES: &[&str] = &[
+    "神", "上帝", "天主", "天父", "耶穌", "基督", "佛", "菩薩", "觀音", "媽祖", "神明", "神祇",
+    "造物主", "真主", "聖靈",
+];
 
 /// 快速檢查詞網格是否包含第三人稱代詞（「他／她／它／牠」或其複數）
 #[inline]
 pub fn dag_has_third_person_pronoun(dag: &HashMap<usize, Vec<LatticeNode>>) -> bool {
     dag.values()
         .any(|nodes| nodes.iter().any(|n| classify_pronoun(&n.word).is_some()))
+}
+
+/// 統計詞網格中含有第三人稱代詞之不同起始音節槽位數量（供雙代詞並列網格擴增 N-Best 之用）
+#[inline]
+pub fn dag_third_person_pronoun_slot_count(dag: &HashMap<usize, Vec<LatticeNode>>) -> usize {
+    dag.values()
+        .filter(|nodes| nodes.iter().any(|n| classify_pronoun(&n.word).is_some()))
+        .count()
 }
 
 const MIXED_PERSON_CUES: &[&str] = &[
@@ -151,6 +166,12 @@ const HUMAN_EXCLUSIVE_PREDICATE_CUES: &[&str] = &[
 /// 嚴格屬於人類身分／社會關係／智慧財產之領屬名詞（不適用於動物領屬「牠的名字／眼睛」）
 const HUMAN_EXCLUSIVE_ATTR_AFTER_DE: &[&str] = &[
     "工作", "妻", "妻子", "老婆", "丈夫", "老公", "老師", "學生", "意見", "想法", "作品",
+];
+
+/// B 原則直接及物／人際有生動詞（同句 `主詞 == 賓語` 須用反身代詞「自己」而非重複 `ㄊㄚ`）
+const TRANSITIVE_BINDING_B_VERBS: &[&str] = &[
+    "愛", "疼", "喜歡", "討厭", "恨", "照顧", "陪伴", "陪", "保護", "抱", "摸", "餵", "牽", "追",
+    "找", "幫", "幫助", "信任", "想念", "黏", "依賴", "守著", "看著", "盯著", "帶著",
 ];
 
 /// 有生主體專屬生理／狀態謂語（人類與動物皆可，但無生事物「它」不適用；僅用於阻擋跨句無生先行詞誤導）
@@ -303,6 +324,252 @@ pub(crate) fn detect_latest_prefix_antecedent_with_pos(
     best.map(|(pos, _, k)| (pos, k))
 }
 
+#[derive(Debug, Clone, Default)]
+struct PrefixDiscourseFrame {
+    latest: Option<PrefixAntecedent>,
+    clause_pair: Option<(PrefixAntecedent, PrefixAntecedent)>,
+    prev_pron_pair: Option<(PrefixAntecedent, PrefixAntecedent)>,
+    has_animal_in_prefix: bool,
+    has_explicit_female_plural: bool,
+    plural_human_is_mixed: bool,
+}
+
+#[inline]
+fn to_pronoun_kind(ant: PrefixAntecedent) -> PronounKind {
+    match ant {
+        PrefixAntecedent::Male => PronounKind::He,
+        PrefixAntecedent::Female => PronounKind::She,
+        PrefixAntecedent::Inanimate => PronounKind::It,
+        PrefixAntecedent::Animal => PronounKind::Animal,
+    }
+}
+
+#[inline]
+fn extract_surface_pronouns(surface: &str) -> Vec<(usize, usize, PronounKind, bool)> {
+    let mut raw: Vec<(usize, usize, PronounKind, bool)> = Vec::new();
+    for (pat, kind, plural) in [
+        ("她們", PronounKind::She, true),
+        ("她", PronounKind::She, false),
+        ("牠們", PronounKind::Animal, true),
+        ("牠", PronounKind::Animal, false),
+        ("它們", PronounKind::It, true),
+        ("它", PronounKind::It, false),
+        ("祂們", PronounKind::Deity, true),
+        ("祂", PronounKind::Deity, false),
+    ] {
+        for (pos, _) in surface.match_indices(pat) {
+            raw.push((pos, pos + pat.len(), kind, plural));
+        }
+    }
+    let chars: Vec<(usize, char)> = surface.char_indices().collect();
+    for i in 0..chars.len() {
+        let (byte_idx, ch) = chars[i];
+        if ch == '他' {
+            let prev_c = i.checked_sub(1).map(|j| chars[j].1);
+            let next_c = chars.get(i + 1).map(|&(_, c)| c);
+            if !matches!(prev_c, Some('其' | '吉' | '利' | '排' | '無'))
+                && !matches!(next_c, Some('山' | '鄉' | '日' | '處' | '國' | '人' | '者'))
+            {
+                let plural = next_c == Some('們');
+                let end = if plural {
+                    byte_idx + '他'.len_utf8() + '們'.len_utf8()
+                } else {
+                    byte_idx + ch.len_utf8()
+                };
+                raw.push((byte_idx, end, PronounKind::He, plural));
+            }
+        }
+    }
+    raw.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+    let mut kept: Vec<(usize, usize, PronounKind, bool)> = Vec::new();
+    for item in raw {
+        if kept.last().is_some_and(|prev| item.0 < prev.1) {
+            continue;
+        }
+        kept.push(item);
+    }
+    kept
+}
+
+fn push_clause_spans(
+    clause: &str,
+    patterns: &[&str],
+    kind: PrefixAntecedent,
+    is_noun: bool,
+    out: &mut Vec<(usize, usize, PrefixAntecedent, bool)>,
+) {
+    for &pat in patterns {
+        for (pos, _) in clause.match_indices(pat) {
+            out.push((pos, pos + pat.len(), kind, is_noun));
+        }
+    }
+}
+
+fn extract_clause_mentions(
+    clause: &str,
+    include_non_pronouns: bool,
+) -> Vec<(usize, PrefixAntecedent, bool)> {
+    let mut raw: Vec<(usize, usize, PrefixAntecedent, bool)> = Vec::new();
+    push_clause_spans(clause, &["她們", "她"], PrefixAntecedent::Female, false, &mut raw);
+    push_clause_spans(clause, &["牠們", "牠"], PrefixAntecedent::Animal, false, &mut raw);
+    push_clause_spans(clause, &["它們", "它"], PrefixAntecedent::Inanimate, false, &mut raw);
+
+    let chars: Vec<(usize, char)> = clause.char_indices().collect();
+    for i in 0..chars.len() {
+        let (byte_idx, ch) = chars[i];
+        if ch == '他' {
+            let prev_c = i.checked_sub(1).map(|j| chars[j].1);
+            let next_c = chars.get(i + 1).map(|&(_, c)| c);
+            if !matches!(prev_c, Some('其' | '吉' | '利' | '排' | '無'))
+                && !matches!(next_c, Some('山' | '鄉' | '日' | '處' | '國' | '人' | '者'))
+            {
+                let end = if next_c == Some('們') {
+                    byte_idx + '他'.len_utf8() + '們'.len_utf8()
+                } else {
+                    byte_idx + ch.len_utf8()
+                };
+                raw.push((byte_idx, end, PrefixAntecedent::Male, false));
+            }
+        }
+        if include_non_pronouns
+            && matches!(
+                ch,
+                '一' | '二' | '兩' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十' | '這' | '那' | '每'
+            )
+        {
+            if let Some(&(_, cls)) = chars.get(i + 1) {
+                if matches!(cls, '隻' | '匹' | '頭' | '條') {
+                    for k in (i + 2)..chars.len().min(i + 6) {
+                        let (k_byte, k_ch) = chars[k];
+                        if !('\u{4E00}'..='\u{9FFF}').contains(&k_ch) {
+                            break;
+                        }
+                        let mut tok_buf = [0u8; 4];
+                        let tok_str: &str = k_ch.encode_utf8(&mut tok_buf);
+                        if ANIMAL_EXACT_TOKENS.contains(&tok_str) {
+                            raw.push((byte_idx, k_byte + k_ch.len_utf8(), PrefixAntecedent::Animal, true));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if include_non_pronouns {
+        push_clause_spans(clause, ANIMAL_SUBSTR_CUES, PrefixAntecedent::Animal, true, &mut raw);
+        push_clause_spans(clause, FEMALE_GENERAL_CUES, PrefixAntecedent::Female, true, &mut raw);
+        push_clause_spans(clause, FEMALE_SPOUSE_CUES, PrefixAntecedent::Female, true, &mut raw);
+        push_clause_spans(clause, MALE_CUES, PrefixAntecedent::Male, true, &mut raw);
+        push_clause_spans(
+            clause,
+            CROSS_SENTENCE_INANIMATE_CUES,
+            PrefixAntecedent::Inanimate,
+            true,
+            &mut raw,
+        );
+    }
+
+    raw.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+    let mut kept: Vec<(usize, usize, PrefixAntecedent, bool)> = Vec::new();
+    for item in raw {
+        if kept.last().is_some_and(|prev| item.0 < prev.1) {
+            continue;
+        }
+        kept.push(item);
+    }
+    kept.into_iter().map(|(s, _, k, n)| (s, k, n)).collect()
+}
+
+fn has_third_person_spouse_holder(prefix_text: &str) -> bool {
+    for &cue in FEMALE_SPOUSE_CUES {
+        for (pos, _) in prefix_text.match_indices(cue) {
+            let left = &prefix_text[..pos];
+            let mut rev = left.chars().rev();
+            if rev.next() == Some('的') {
+                if let Some(holder_ch) = rev.next() {
+                    if !matches!(holder_ch, '我' | '你' | '妳' | '咱' | '己') {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// 分析跨句前文之二元主賓結構、緊鄰雙代詞配對與複數主語性別組成
+fn analyze_prefix_discourse_frame(prefix_text: &str) -> PrefixDiscourseFrame {
+    let mut frame = PrefixDiscourseFrame::default();
+    if prefix_text.trim().is_empty() {
+        return frame;
+    }
+    frame.latest = detect_latest_prefix_antecedent(prefix_text);
+
+    // 複數／配偶主語結構優先鎖定當前未結束之句段（最近句末標點之後，若為空則回退至整段前文），
+    // 防止上一句已結束之「她們」跨越句號污染下一句新主體（「沈伯洋立委的太太」）。
+    let sent_scope = prefix_text
+        .rsplit_once(['。', '！', '？', '；', '\n', '\r'])
+        .map(|(_, tail)| tail.trim())
+        .filter(|tail| !tail.is_empty())
+        .unwrap_or(prefix_text);
+
+    let all_mentions = extract_clause_mentions(sent_scope, true);
+    frame.has_animal_in_prefix = all_mentions
+        .iter()
+        .any(|&(_, k, _)| k == PrefixAntecedent::Animal);
+    let female_noun_count = all_mentions
+        .iter()
+        .filter(|&&(_, k, is_noun)| k == PrefixAntecedent::Female && is_noun)
+        .count();
+    frame.has_explicit_female_plural =
+        sent_scope.contains("她們") || female_noun_count >= 2;
+    let has_male_in_prefix = all_mentions
+        .iter()
+        .any(|&(_, k, _)| k == PrefixAntecedent::Male);
+    frame.plural_human_is_mixed = !frame.has_explicit_female_plural
+        && (has_male_in_prefix || has_third_person_spouse_holder(sent_scope));
+
+    let clauses: Vec<&str> = prefix_text
+        .split(['，', ',', '。', '！', '？', '；', ';', '\n', '\r'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    if let Some(&last_clause) = clauses.last() {
+        let prons = extract_clause_mentions(last_clause, false);
+        if prons.len() >= 2 {
+            let p1 = prons[prons.len() - 2].1;
+            let p2 = prons[prons.len() - 1].1;
+            if p1 != p2 {
+                frame.prev_pron_pair = Some((p1, p2));
+            }
+        }
+    }
+
+    for &clause in clauses.iter().rev().take(3) {
+        let prons = extract_clause_mentions(clause, false);
+        if prons.len() >= 2 {
+            let p1 = prons[prons.len() - 2].1;
+            let p2 = prons[prons.len() - 1].1;
+            if p1 != p2 {
+                frame.clause_pair = Some((p1, p2));
+                break;
+            }
+        }
+        let ents = extract_clause_mentions(clause, true);
+        if ents.len() >= 2 {
+            let last_k = ents[ents.len() - 1].1;
+            if let Some(&(_, subj_k, _)) = ents.iter().rev().skip(1).find(|&&(_, k, _)| k != last_k) {
+                frame.clause_pair = Some((subj_k, last_k));
+                break;
+            }
+        }
+    }
+
+    frame
+}
+
 fn contains_any_substr(text: &str, patterns: &[&str]) -> bool {
     patterns.iter().any(|&p| text.contains(p))
 }
@@ -321,11 +588,12 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
     if nodes.is_empty() {
         return 0.0;
     }
-    let prefix_ant = if prefix_text.is_empty() {
-        None
+    let frame = if prefix_text.is_empty() {
+        PrefixDiscourseFrame::default()
     } else {
-        detect_latest_prefix_antecedent(prefix_text)
+        analyze_prefix_discourse_frame(prefix_text)
     };
+    let prefix_ant = frame.latest;
 
     let mut pron_indices: Vec<(usize, PronounKind)> = Vec::new();
     let mut surface = String::new();
@@ -335,9 +603,12 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
             pron_indices.push((idx, pk));
         }
     }
-    if pron_indices.is_empty() {
+    let surface_prons = extract_surface_pronouns(&surface);
+    if pron_indices.is_empty() && surface_prons.is_empty() {
         return 0.0;
     }
+    let has_deity_ctx = contains_any_substr(&surface, DEITY_CONTEXT_CUES)
+        || contains_any_substr(prefix_text, DEITY_CONTEXT_CUES);
 
     // 標記受 `[代詞 + 的]` 領屬修飾的緊鄰右側詞位置，避免「他的妻子」誤判代詞本身為陰性
     let mut possessed_slots = vec![false; nodes.len()];
@@ -444,6 +715,60 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
         }
     }
 
+    // 1.5. 雙代詞及物 B 原則（Topology I 表層雙模態同態 Δ^C ＋ Centering 角色延續／對偶互換）
+    // 即使詞庫將「愛她」預先組合成單一雙字節點，仍於表層切出完整雙代詞配對，防止單代詞分支漏判！
+    if surface_prons.len() == 2 {
+        let (_s1, e1, k1, is_p1_plural) = surface_prons[0];
+        let (s2, e2, k2, is_p2_plural) = surface_prons[1];
+        let mid = &surface[e1..s2];
+        let mid_chars = mid.chars().count();
+        let has_clause_or_subord = mid.chars().any(|c| {
+            matches!(
+                c,
+                '，' | ',' | '。' | '！' | '？' | '；' | ';' | '\n' | '說' | '認' | '以' | '覺' | '知' | '希'
+            )
+        });
+        if !mid.is_empty()
+            && mid_chars <= 6
+            && !mid.starts_with('的')
+            && !surface[e2..].starts_with('的')
+            && !has_clause_or_subord
+            && contains_any_substr(mid, TRANSITIVE_BINDING_B_VERBS)
+        {
+            let expected_pair = if is_p1_plural && !is_p2_plural && frame.has_animal_in_prefix {
+                let subj = if frame.plural_human_is_mixed || !frame.has_explicit_female_plural {
+                    PronounKind::He
+                } else {
+                    PronounKind::She
+                };
+                Some((subj, PronounKind::Animal))
+            } else if mid.contains('也') {
+                frame
+                    .prev_pron_pair
+                    .map(|(ps, po)| (to_pronoun_kind(po), to_pronoun_kind(ps)))
+            } else {
+                frame
+                    .clause_pair
+                    .map(|(cs, co)| (to_pronoun_kind(cs), to_pronoun_kind(co)))
+            };
+
+            if let Some((exp1, exp2)) = expected_pair {
+                let pair_score: f64 = match (k1 == exp1, k2 == exp2) {
+                    (true, true) => 6.0,
+                    (false, false) => -6.0,
+                    _ => {
+                        if k1 == k2 {
+                            -4.5
+                        } else {
+                            -2.5
+                        }
+                    }
+                };
+                return pair_score.clamp(-DISCOURSE_DELTA_CAP, DISCOURSE_DELTA_CAP);
+            }
+        }
+    }
+
     // 2. 逐一代詞評估雙向局部與句法環境
     for &(p_idx, p_kind) in &pron_indices {
         let mut right_ctx = String::new();
@@ -536,6 +861,8 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
             match p_kind {
                 PronounKind::Animal => total_score += 2.2,
                 PronounKind::It | PronounKind::He | PronounKind::She => total_score -= 0.7,
+                PronounKind::Deity if !has_deity_ctx => total_score -= 0.7,
+                PronounKind::Deity => {}
             }
             continue;
         }
@@ -549,12 +876,16 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
                 PronounKind::She => total_score += 2.0,
                 PronounKind::He => total_score -= 0.8,
                 PronounKind::It | PronounKind::Animal => total_score -= 1.0,
+                PronounKind::Deity if !has_deity_ctx => total_score -= 1.0,
+                PronounKind::Deity => {}
             }
         } else if has_male && !has_female {
             match p_kind {
                 PronounKind::He => total_score += 1.4,
                 PronounKind::She => total_score -= 1.0,
                 PronounKind::It | PronounKind::Animal => total_score -= 0.8,
+                PronounKind::Deity if !has_deity_ctx => total_score -= 0.8,
+                PronounKind::Deity => {}
             }
         } else if has_right_spouse_only {
             match p_kind {
@@ -637,6 +968,8 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
                                 PronounKind::It | PronounKind::He | PronounKind::She => {
                                     total_score -= 2.5;
                                 }
+                                PronounKind::Deity if !has_deity_ctx => total_score -= 2.5,
+                                PronounKind::Deity => {}
                             }
                             continue;
                         }
@@ -647,6 +980,8 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
                                 PronounKind::She => total_score += 3.5,
                                 PronounKind::He => total_score -= 1.5,
                                 PronounKind::It | PronounKind::Animal => total_score -= 1.0,
+                                PronounKind::Deity if !has_deity_ctx => total_score -= 1.0,
+                                PronounKind::Deity => {}
                             }
                         }
                     }
@@ -656,6 +991,8 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
                                 PronounKind::He => total_score += 1.4,
                                 PronounKind::She => total_score -= 1.0,
                                 PronounKind::It | PronounKind::Animal => total_score -= 0.8,
+                                PronounKind::Deity if !has_deity_ctx => total_score -= 0.8,
+                                PronounKind::Deity => {}
                             }
                         }
                     }
@@ -677,7 +1014,9 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
             let delta = (it_evidence - human_evidence).min(2.6);
             match p_kind {
                 PronounKind::It => total_score += delta,
-                PronounKind::He | PronounKind::She | PronounKind::Animal => total_score -= delta * 0.4,
+                PronounKind::He | PronounKind::She | PronounKind::Animal | PronounKind::Deity => {
+                    total_score -= delta * 0.4
+                }
             }
         } else if human_evidence > it_evidence + 0.5 {
             let delta = (human_evidence - it_evidence).min(2.6);
@@ -687,7 +1026,10 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
                 PronounKind::He => total_score += delta,
                 PronounKind::She if explicit_female_ctx => total_score += delta,
                 PronounKind::She if !has_male && !coref_has_he => total_score += delta * 0.5,
-                PronounKind::It | PronounKind::Animal => total_score -= delta * 0.45,
+                PronounKind::Deity if has_deity_ctx => total_score += delta,
+                PronounKind::It | PronounKind::Animal | PronounKind::Deity => {
+                    total_score -= delta * 0.45
+                }
                 _ => {}
             }
         }
@@ -1032,6 +1374,86 @@ mod tests {
             score_discourse_sentence_with_prefix(&he_love, p_male)
                 > score_discourse_sentence_with_prefix(&she_love, p_male),
             "male prefix must still favor 他們都很愛我 over 她們都很愛我"
+        );
+    }
+
+    #[test]
+    fn test_reciprocal_dual_pronoun_binding_b_boss_level_261218() {
+        // 魔王題：「我的朋友沈伯洋立委的太太養了一條狗，她很愛牠，牠也很愛她，他們都愛牠。」
+        let p1 = "我的朋友沈伯洋立委的太太養了一條狗，";
+        let she_loves_anim = mk(&["她", "很", "愛", "牠"]);
+        let she_loves_she = mk(&["她", "很", "愛", "她"]);
+        let he_loves_she = mk(&["他", "很", "愛", "她"]);
+        let s_sa = score_discourse_sentence_with_prefix(&she_loves_anim, p1);
+        let s_ss = score_discourse_sentence_with_prefix(&she_loves_she, p1);
+        let s_hs = score_discourse_sentence_with_prefix(&he_loves_she, p1);
+        assert!(
+            s_sa - s_ss >= 6.0 && s_sa > s_hs,
+            "Clause 2 must strongly prefer 她很愛牠 (sa={s_sa}, ss={s_ss}, hs={s_hs})"
+        );
+
+        let p2 = "我的朋友沈伯洋立委的太太養了一條狗，她很愛牠，";
+        let anim_loves_she = mk(&["牠", "也", "很", "愛", "她"]);
+        let she_also_she = mk(&["她", "也", "很", "愛", "她"]);
+        let she_also_anim = mk(&["她", "也", "很", "愛", "牠"]);
+        let s_as = score_discourse_sentence_with_prefix(&anim_loves_she, p2);
+        let s_sas = score_discourse_sentence_with_prefix(&she_also_she, p2);
+        let s_saa = score_discourse_sentence_with_prefix(&she_also_anim, p2);
+        assert!(
+            s_as - s_sas >= 6.0 && s_as > s_saa,
+            "Clause 3 reciprocal swap must prefer 牠也很愛她 (as={s_as}, sas={s_sas}, saa={s_saa})"
+        );
+
+        let p3 = "我的朋友沈伯洋立委的太太養了一條狗，她很愛牠，牠也很愛她，";
+        let they_m_anim = mk(&["他們", "都", "愛", "牠"]);
+        let they_f_she = mk(&["她們", "都", "愛", "她"]);
+        let they_f_anim = mk(&["她們", "都", "愛", "牠"]);
+        let they_m_she = mk(&["他們", "都", "愛", "她"]);
+        let s_ma = score_discourse_sentence_with_prefix(&they_m_anim, p3);
+        let s_fs = score_discourse_sentence_with_prefix(&they_f_she, p3);
+        let s_fa = score_discourse_sentence_with_prefix(&they_f_anim, p3);
+        let s_ms = score_discourse_sentence_with_prefix(&they_m_she, p3);
+        assert!(
+            s_ma > s_fs && s_ma > s_fa && s_ma > s_ms,
+            "Clause 4 mixed couple + animal must prefer 他們都愛牠 (ma={s_ma}, fs={s_fs}, fa={s_fa}, ms={s_ms})"
+        );
+
+        // 對比：全女性家庭複數 + 寵物（「我的太太吳玟蓉，我的女兒曹非羽，她們養了一條狗，」） -> 「她們都愛牠」
+        let p_fem_house = "我的太太吳玟蓉，我的女兒曹非羽，她們養了一條狗，";
+        assert!(
+            score_discourse_sentence_with_prefix(&they_f_anim, p_fem_house)
+                > score_discourse_sentence_with_prefix(&they_m_anim, p_fem_house),
+            "all-female household + animal must prefer 她們都愛牠"
+        );
+
+        // 對比：人類對等互換（「先生很喜歡太太，」 + 「她也很愛他」）
+        let she_loves_he = mk(&["她", "也", "很", "愛", "他"]);
+        let he_also_she = mk(&["他", "也", "很", "愛", "她"]);
+        assert!(
+            score_discourse_sentence_with_prefix(&she_loves_he, "他很喜歡她，")
+                > score_discourse_sentence_with_prefix(&he_also_she, "他很喜歡她，"),
+            "human reciprocal swap after 他很喜歡她 must prefer 她也很愛他"
+        );
+
+        // 雙模態同態驗證：詞庫融合節點「愛她」與拆分節點「愛」「她」須獲完全一致之 Binding-B 評分
+        let fused_anim_she = mk(&["牠", "很", "愛她"]);
+        let split_anim_she = mk(&["牠", "很", "愛", "她"]);
+        assert!(
+            (score_discourse_sentence_with_prefix(&fused_anim_she, p1)
+                - score_discourse_sentence_with_prefix(&split_anim_she, p1))
+            .abs()
+                < 1e-6,
+            "dual-mode homomorphism failed for 愛她 node vs 愛+她 split"
+        );
+        assert_eq!(score_discourse_sentence_with_prefix(&fused_anim_she, p1), -6.0);
+        let fused_deity_she = mk(&["祂", "很", "愛她"]);
+        assert_eq!(score_discourse_sentence_with_prefix(&fused_deity_she, p1), -6.0);
+        let fused_they_she = mk(&["他們", "都", "愛她"]);
+        assert_eq!(score_discourse_sentence_with_prefix(&fused_they_she, p3), -2.5);
+        assert!(
+            score_discourse_sentence_with_prefix(&they_m_anim, p3)
+                - score_discourse_sentence_with_prefix(&fused_they_she, p3)
+                >= 8.5
         );
     }
 }

@@ -2739,8 +2739,12 @@ impl RuhiSession {
                 }
             }
         }
-        let _neural_ctx_guard =
-            ruhi::router::neural_reranker::ScopedContextPrefix::for_engine(engine_id);
+        let _neural_ctx_guard = if !left_pending_slice.is_empty() {
+            let clean_left = prefix_opt.map(|p| p.rsplit_once('\t').map(|(_, w)| w).unwrap_or(p));
+            ruhi::router::neural_reranker::ScopedContextPrefix::with_prefix(clean_left)
+        } else {
+            ruhi::router::neural_reranker::ScopedContextPrefix::for_engine(engine_id)
+        };
         let (nodes, _) =
             router.solve_best_path_with_prefix(total_len, &dag, Some(transitions), prefix_opt);
         if nodes.is_empty() {
@@ -7152,6 +7156,34 @@ pub(crate) mod tests {
             "我的朋友養了一條狗，名字叫小黃，牠很愛吃綠豆",
             "輸入座跨逗號動物「一條狗」應解為「牠很愛吃綠豆」，實際：{:?}",
             typed_dog.composed
+        );
+
+        // 3. 魔王題：雙指代對偶互換「我的朋友沈伯洋立委的太太養了一條狗，她很愛牠，牠也很愛她，他們都愛牠」（許氏鍵位）
+        let _ = sess.reset();
+        let p_boss = sess.paste_text("我的朋友沈伯洋立委的太太養了一條狗，");
+        assert!(p_boss.composed.ends_with("養了一條狗，"));
+        let _ = type_chars(&mut sess, "ty hnfijty ");
+        let c2 = sess.insert_direct_text("，");
+        assert_eq!(
+            c2.composed,
+            "我的朋友沈伯洋立委的太太養了一條狗，她很愛牠，",
+            "魔王題子句2失敗：{:?}",
+            c2.composed
+        );
+        let _ = type_chars(&mut sess, "ty eefhnfijty ");
+        let c3 = sess.insert_direct_text("，");
+        assert_eq!(
+            c3.composed,
+            "我的朋友沈伯洋立委的太太養了一條狗，她很愛牠，牠也很愛她，",
+            "魔王題子句3失敗：{:?}",
+            c3.composed
+        );
+        let c4 = type_chars(&mut sess, "ty mnddo ijty ");
+        assert_eq!(
+            c4.composed,
+            "我的朋友沈伯洋立委的太太養了一條狗，她很愛牠，牠也很愛她，他們都愛牠",
+            "魔王題子句4失敗：{:?}",
+            c4.composed
         );
     }
 }

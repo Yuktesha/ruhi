@@ -469,6 +469,22 @@ impl LatticeBackwardProfile {
     }
 }
 
+/// 判斷雙字詞是否為高透明度之 `[及物動詞 + 第三人稱代詞]` 拼接片語（如詞庫單側收錄的「愛她」「勸他」），
+/// 令其與拆分為 `[及物動詞] + [代詞]` 路徑滿足 Topology I 雙模態同態對齊，避免單字組詞不對稱壟斷。
+#[inline]
+pub fn is_transparent_vo_third_pronoun(word: &str) -> bool {
+    let mut it = word.chars();
+    let Some(c0) = it.next() else { return false };
+    let Some(c1) = it.next() else { return false };
+    it.next().is_none()
+        && matches!(c1, '他' | '她' | '它' | '牠' | '祂')
+        && matches!(
+            c0,
+            '愛' | '勸' | '騙' | '幫' | '陪' | '找' | '看' | '給' | '讓' | '叫' | '聽' | '等'
+                | '問' | '想' | '恨' | '疼' | '抱' | '摸' | '餵'
+        )
+}
+
 /// 判斷多字詞是否屬於高透明度之純句法拼接衍生詞（排除語意已詞彙化之原子名詞與複數人稱代詞），
 /// 供 S5 結構化階梯加成使用（保留 100% 選單可達性，適度壓制其跨界搶佔權重）。
 #[inline]
@@ -479,6 +495,9 @@ pub fn is_narrow_transparent_derived(word: &str) -> bool {
     match it.next() {
         None => {
             if matches!(c0, '我' | '你' | '妳' | '他' | '她' | '它' | '牠' | '祂') && c1 != '們' {
+                return true;
+            }
+            if is_transparent_vo_third_pronoun(word) {
                 return true;
             }
             if c1 == '的' && !matches!(word, "目的" | "標的" | "別的" | "有的" | "是的" | "新的") {
@@ -623,6 +642,9 @@ impl ViterbiRouter {
                 b = capped_b;
             }
         }
+        if word_len == 2 && pol.use_narrow_derived_tier && is_transparent_vo_third_pronoun(word) {
+            b = b.min(6.0);
+        }
         b
     }
 
@@ -644,6 +666,8 @@ impl ViterbiRouter {
                 .as_deref()
                 .is_some_and(|eng| eng.is_rule_disabled("discourse_reranker"))
             && super::discourse_reranker::dag_has_third_person_pronoun(dag);
+        let dag_has_multi_pronoun = want_discourse
+            && super::discourse_reranker::dag_third_person_pronoun_slot_count(dag) >= 2;
         let want_neural = n_syllables >= 4
             && !dag_has_bilingual
             && !transitions
@@ -686,8 +710,20 @@ impl ViterbiRouter {
             let ctx_prefix = super::neural_reranker::effective_context_prefix(clean_prefix);
 
             if want_neural {
-                let astar_k = if n_syllables >= 15 { 16 } else { 12 };
-                let total_k = if n_syllables >= 15 { 40 } else { 28 };
+                let astar_k = if dag_has_multi_pronoun {
+                    32
+                } else if n_syllables >= 15 {
+                    16
+                } else {
+                    12
+                };
+                let total_k = if dag_has_multi_pronoun {
+                    48
+                } else if n_syllables >= 15 {
+                    40
+                } else {
+                    28
+                };
                 let mut nbest = Self::extract_diverse_nbest_from_trellis(
                     &trellis,
                     n_syllables,
@@ -847,7 +883,13 @@ impl ViterbiRouter {
                     }
                 }
             } else if want_discourse || want_user_sem {
-                let mut nbest = if dag_has_bilingual {
+                let mut nbest = if dag_has_multi_pronoun {
+                    if want_user_sem || dag_has_bilingual {
+                        Self::extract_diverse_nbest_from_trellis(&trellis, n_syllables, 32, 48)
+                    } else {
+                        Self::extract_nbest_from_trellis(&trellis, n_syllables, 32)
+                    }
+                } else if dag_has_bilingual {
                     Self::extract_diverse_nbest_from_trellis(&trellis, n_syllables, 16, 32)
                 } else if want_user_sem {
                     Self::extract_diverse_nbest_from_trellis(&trellis, n_syllables, 12, 24)
