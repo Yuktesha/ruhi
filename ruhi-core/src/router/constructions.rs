@@ -5137,8 +5137,34 @@ impl TransitionEngine {
                     bonus -= 28.0;
                 }
             }
+            // 23b. 拓撲結構 IX 目的連謂「做 + 來 + [受惠／目的語]」（如「做來自己開心的」、「做來給大家用」）vs 誤字「坐來」：
+            let next_is_purposive_lai = dag.get(&end_idx).is_some_and(|ns| {
+                ns.iter().any(|lai| {
+                    lai.word == "來"
+                        && dag.get(&lai.end_idx).is_some_and(|after_ns| {
+                            after_ns.iter().any(|m| {
+                                matches!(
+                                    m.word.as_str(),
+                                    "自己" | "給" | "用" | "吃" | "喝" | "穿" | "玩" | "看"
+                                        | "賣" | "送" | "開心" | "爽" | "好玩" | "參考" | "練習"
+                                        | "測試" | "分享" | "紀念" | "收藏" | "當" | "讓" | "幫"
+                                        | "大家" | "別人" | "朋友" | "家人"
+                                )
+                            })
+                        })
+                })
+            });
+            if next_is_purposive_lai {
+                if curr_word == "做" {
+                    bonus += 28.0;
+                } else if curr_word == "作" {
+                    bonus += 8.0;
+                } else {
+                    bonus -= 26.0;
+                }
+            }
         }
-        bonus
+        bonus.clamp(-35.0, 35.0)
     }
 
     #[inline(never)]
