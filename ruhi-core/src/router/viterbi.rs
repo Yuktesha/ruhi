@@ -803,6 +803,8 @@ impl ViterbiRouter {
                             &ctx_prefix,
                             dag,
                             n_syllables,
+                            want_discourse,
+                            want_user_sem,
                             &mut nbest,
                             Some(&mut discourse_deltas),
                         );
@@ -903,6 +905,8 @@ impl ViterbiRouter {
                             &ctx_prefix,
                             dag,
                             n_syllables,
+                            false,
+                            false,
                             &mut nbest,
                             None,
                         );
@@ -977,6 +981,8 @@ impl ViterbiRouter {
                     &ctx_prefix,
                     dag,
                     n_syllables,
+                    want_discourse,
+                    want_user_sem,
                     &mut nbest,
                     None,
                 );
@@ -1027,6 +1033,8 @@ impl ViterbiRouter {
         ctx_prefix: &str,
         dag: &HashMap<usize, Vec<LatticeNode>>,
         n_syllables: usize,
+        want_discourse: bool,
+        want_user_sem: bool,
         nbest: &mut Vec<(Vec<LatticeNode>, f64)>,
         mut discourse_deltas: Option<&mut Vec<f64>>,
     ) {
@@ -1041,10 +1049,23 @@ impl ViterbiRouter {
             nbest,
         );
         for (offset, (nodes, base_v)) in injected.into_iter().enumerate() {
+            let dd = if want_discourse {
+                super::discourse_reranker::score_discourse_sentence_with_prefix(&nodes, ctx_prefix)
+            } else {
+                0.0
+            };
+            let usd = if want_user_sem {
+                super::user_sem_profile::score_user_sem_sentence_with_prefix(
+                    gold_key, &nodes, ctx_prefix,
+                )
+            } else {
+                0.0
+            };
+            let combined_delta = dd + usd;
             let pos = (1 + offset).min(nbest.len());
-            nbest.insert(pos, (nodes, base_v));
+            nbest.insert(pos, (nodes, base_v + combined_delta));
             if let Some(ref mut dds) = discourse_deltas {
-                dds.insert(pos, 0.0);
+                dds.insert(pos, combined_delta);
             }
         }
     }

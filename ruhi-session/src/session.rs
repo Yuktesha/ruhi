@@ -2487,11 +2487,13 @@ impl RuhiSession {
             || (is_explicit_enter && resp.action == "commit" && !resp.committed_chunk.is_empty())
         {
             let full = self.take_all_combined(&resp.committed_chunk);
+            self.record_committed_if_tail_missing(&full);
             self.flush_user_prefs();
             resp.committed_chunk = full;
         } else if resp.action == "commit_ctrl_enter" {
             let tail = resp.committed_chunk.trim_end_matches('\n').to_string();
             let mut full = self.take_all_combined(&tail);
+            self.record_committed_if_tail_missing(&full);
             full.push('\n');
             self.flush_user_prefs();
             resp.committed_chunk = full;
@@ -2739,12 +2741,16 @@ impl RuhiSession {
                 }
             }
         }
-        let _neural_ctx_guard = if !left_pending_slice.is_empty() {
-            let clean_left = prefix_opt.map(|p| p.rsplit_once('\t').map(|(_, w)| w).unwrap_or(p));
-            ruhi::router::neural_reranker::ScopedContextPrefix::with_prefix(clean_left)
+        let clean_left = if !left_pending_slice.is_empty() {
+            prefix_opt.map(|p| p.rsplit_once('\t').map(|(_, w)| w).unwrap_or(p))
         } else {
-            ruhi::router::neural_reranker::ScopedContextPrefix::for_engine(engine_id)
+            None
         };
+        let _neural_ctx_guard =
+            ruhi::router::neural_reranker::ScopedContextPrefix::for_engine_with_pending(
+                engine_id,
+                clean_left,
+            );
         let (nodes, _) =
             router.solve_best_path_with_prefix(total_len, &dag, Some(transitions), prefix_opt);
         if nodes.is_empty() {
@@ -4799,9 +4805,31 @@ impl RuhiSession {
         self.snapshot_from_response(&resp)
     }
 
+    fn record_committed_if_tail_missing(&mut self, committed_text: &str) {
+        let clean: String = committed_text
+            .chars()
+            .filter(|&c| !c.is_control() && c != '\t')
+            .collect();
+        if clean.is_empty() {
+            return;
+        }
+        let tail_cnt = clean.chars().count().min(48);
+        let tail: String = clean
+            .chars()
+            .skip(clean.chars().count() - tail_cnt)
+            .collect();
+        let eng_id = self.current_engine_addr();
+        let already_recorded = ruhi::router::neural_reranker::get_committed_context(eng_id)
+            .is_some_and(|ex| ex.ends_with(&tail));
+        if !already_recorded {
+            self.engine.record_committed(committed_text);
+        }
+    }
+
     pub fn flush_pending_text(&mut self) -> String {
         self.consolidate_engine_to_pending();
         let combined = self.take_all_combined("");
+        self.record_committed_if_tail_missing(&combined);
         self.engine.flush_user_cache_lm();
         self.engine.flush_user_variant_prefs();
         self.engine.flush_user_western_prefs();
@@ -4997,6 +5025,10 @@ impl RuhiSession {
         self.engine.flush_user_variant_prefs();
         self.engine.flush_user_western_prefs();
         self.engine.reset_buffer();
+        self.engine.record_committed("\n\n");
+        self.engine.last_committed_word.clear();
+        self.engine.active_geo_context.clear();
+        ruhi::router::neural_reranker::clear_committed_context(self.current_engine_addr());
         let resp = self.engine.build_response("reset", "");
         self.snapshot_from_response(&resp)
     }
@@ -7185,5 +7217,133 @@ pub(crate) mod tests {
             "魔王題子句4失敗：{:?}",
             c4.composed
         );
+    }
+
+    #[test]
+    fn test_session_dual_pronoun_cross_commit_and_mode_c_order_ab_261218() {
+        let _guard = lock_test_runtime();
+        let data_dir = repo_data_dir().expect("repo ruhi_lexicon/data directory must exist");
+        let tmp_dir = new_temp_user_dir("dual_pron_cross_commit");
+        let mut cfg = RuhiSessionConfig::default();
+        cfg.chinese_keyboard_mode = "auto".to_string();
+        cfg.initial_keyboard_mode = "auto".to_string();
+        cfg.enabled_keyboard_modes = vec![
+            "auto".to_string(),
+            "english".to_string(),
+            "hsu".to_string(),
+        ];
+        cfg.punctuation_commit_mode = "C".to_string();
+        cfg.enable_mixed_english = true;
+        cfg.mount_extensions = true;
+        cfg.user_data_dir = tmp_dir.to_string_lossy().to_string();
+
+        let mut sess = RuhiSession::new(&data_dir, cfg);
+        isolate_session_user_dir(&mut sess, &tmp_dir);
+        sess.ensure_runtime_bindings();
+
+        // 若 repo 內含 L2R + R2L 神經模型，連同雙向神經融合 (lambda=4.5) 一併回歸驗證
+        let l2r_path = Path::new(&data_dir).join("rlnm_zh_tw.bin");
+        let r2l_path = Path::new(&data_dir).join("rlnm_zh_tw_r2l.bin");
+        let loaded_neural = l2r_path.is_file() && r2l_path.is_file();
+        if loaded_neural {
+            let l2r = ruhi::router::rlnm::RlnmModel::open(&l2r_path).expect("open l2r");
+            let r2l = ruhi::router::rlnm::RlnmModel::open(&r2l_path).expect("open r2l");
+            ruhi::router::neural_reranker::set_in_process_model(
+                Some(std::sync::Arc::new(l2r)),
+                4.5,
+            );
+            ruhi::router::neural_reranker::set_in_process_r2l_model(Some(std::sync::Arc::new(r2l)));
+        }
+
+        // 1. 句中按 Enter 送出前半句後，於新空白輸入座續打後續子句（Order A）：須保留前文共指！
+        let _ = sess.paste_text("我的朋友曾新會（心慧）是立委沈伯洋的太太，她養了一條狗，");
+        let ent_a = sess.process_key_str("Enter");
+        assert_eq!(
+            ent_a.committed_chunk,
+            "我的朋友曾新會（心慧）是立委沈伯洋的太太，她養了一條狗，"
+        );
+        assert!(!ent_a.has_buffer);
+
+        let a_c3 = type_chars(&mut sess, "ty hnfijty ");
+        assert_eq!(
+            a_c3.composed, "她很愛牠",
+            "Order A mid-sentence Enter commit C3 failed: {:?}",
+            a_c3.composed
+        );
+        let _ = sess.process_key_str("Ctrl+,");
+        let a_c4 = type_chars(&mut sess, "ty eefhnfijty ");
+        assert_eq!(
+            a_c4.composed, "她很愛牠，牠也很愛她",
+            "Order A mid-sentence Enter commit C4 failed: {:?}",
+            a_c4.composed
+        );
+        let _ = sess.process_key_str("Ctrl+,");
+        let a_c5 = type_chars(&mut sess, "ty mnddo ijty ");
+        assert_eq!(
+            a_c5.composed, "她很愛牠，牠也很愛她，他們都愛牠",
+            "Order A mid-sentence Enter commit C5 failed: {:?}",
+            a_c5.composed
+        );
+
+        // 2. 句中按 Enter 送出後（Order B：先寫「牠很愛她，」），後續子句須自適應為「她也很愛牠，他們都愛牠」
+        let _ = sess.reset();
+        let _ = sess.paste_text("我的朋友曾心慧是立委沈伯洋的太太，她養了一條狗，牠很愛她，");
+        let _ = sess.process_key_str("Enter");
+        let b_c4 = type_chars(&mut sess, "ty eefhnfijty ");
+        assert_eq!(
+            b_c4.composed, "她也很愛牠",
+            "Order B mid-sentence Enter commit C4 failed: {:?}",
+            b_c4.composed
+        );
+        let _ = sess.process_key_str("Ctrl+,");
+        let b_c5 = type_chars(&mut sess, "ty mnddo ijty ");
+        assert_eq!(
+            b_c5.composed, "她也很愛牠，他們都愛牠",
+            "Order B mid-sentence Enter commit C5 failed: {:?}",
+            b_c5.composed
+        );
+
+        // 3. C 模式不斷線整段輸入＋括號註記（Order B 含 `（牠）` 與 `Ctrl+,`）
+        let _ = sess.reset();
+        let _ = sess.paste_text("我的朋友曾新會（心慧）是立委沈伯洋的太太，她養了一條狗，牠很愛她，");
+        let c4_cont = type_chars(&mut sess, "ty eefhnfijty ");
+        assert_eq!(
+            c4_cont.composed,
+            "我的朋友曾新會（心慧）是立委沈伯洋的太太，她養了一條狗，牠很愛她，她也很愛牠"
+        );
+        let _ = sess.process_key_str("Ctrl+,");
+        let c5_cont = type_chars(&mut sess, "ty mnddo ijty ");
+        assert_eq!(
+            c5_cont.composed,
+            "我的朋友曾新會（心慧）是立委沈伯洋的太太，她養了一條狗，牠很愛她，她也很愛牠，他們都愛牠"
+        );
+
+        // 含行內括號 `（牠）` 於前文末尾
+        let _ = sess.reset();
+        let _ = sess.paste_text(
+            "我的朋友曾新會（心慧）是立委沈伯洋的太太，她養了一條狗，牠很愛她，她也很愛她（牠），",
+        );
+        let c5_paren = type_chars(&mut sess, "ty mnddo ijty ");
+        assert_eq!(
+            c5_paren.composed,
+            "我的朋友曾新會（心慧）是立委沈伯洋的太太，她養了一條狗，牠很愛她，她也很愛她（牠），他們都愛牠"
+        );
+
+        // 4. reset() 須清除已提交前文，絕不洩漏前一句女性複數「她們都是女人」至新句
+        let _ = sess.reset();
+        let _ = sess.paste_text("我的太太吳玟蓉，我的女兒曹非羽，她們都是女人，");
+        let _ = sess.process_key_str("Enter");
+        let _ = sess.reset();
+        let fresh = type_chars(&mut sess, "ty mnddo hnfijxhf");
+        assert_eq!(
+            fresh.composed, "他們都很愛我",
+            "reset() must clear committed context so prior 她們 does not leak: {:?}",
+            fresh.composed
+        );
+
+        if loaded_neural {
+            ruhi::router::neural_reranker::set_in_process_model(None, 4.5);
+            ruhi::router::neural_reranker::set_in_process_r2l_model(None);
+        }
     }
 }

@@ -345,6 +345,11 @@ fn to_pronoun_kind(ant: PrefixAntecedent) -> PronounKind {
 }
 
 #[inline]
+pub(crate) fn count_surface_third_person_pronouns(surface: &str) -> usize {
+    extract_surface_pronouns(surface).len()
+}
+
+#[inline]
 fn extract_surface_pronouns(surface: &str) -> Vec<(usize, usize, PronounKind, bool)> {
     let mut raw: Vec<(usize, usize, PronounKind, bool)> = Vec::new();
     for (pat, kind, plural) in [
@@ -596,11 +601,14 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
     let prefix_ant = frame.latest;
 
     let mut pron_indices: Vec<(usize, PronounKind)> = Vec::new();
+    let mut pron_byte_starts: Vec<usize> = Vec::new();
     let mut surface = String::new();
     for (idx, n) in nodes.iter().enumerate() {
+        let b_start = surface.len();
         surface.push_str(&n.word);
         if let Some(pk) = classify_pronoun(&n.word) {
             pron_indices.push((idx, pk));
+            pron_byte_starts.push(b_start);
         }
     }
     let surface_prons = extract_surface_pronouns(&surface);
@@ -683,28 +691,43 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
 
     let mut total_score = 0.0;
 
-    // 1. 同句可共指代詞指代一致性（排除明顯獨立的「把／將 + 它 + 打開」無生受事）
+    // 1. 同句可共指代詞指代一致性（排除明顯獨立的「把／將 + 它 + 打開」無生受事，並對齊「愛她」等雙字融合路徑）
     let coref_prons: Vec<(usize, PronounKind)> = pron_indices
         .iter()
         .enumerate()
         .filter(|&(k, _)| !is_distinct_ba_jiang_inanimate[k])
         .map(|(_, &p)| p)
         .collect();
-    let coref_has_he = coref_prons.iter().any(|&(_, k)| k == PronounKind::He);
-    if coref_prons.len() >= 2 && !contains_any_substr(&surface, MIXED_PERSON_CUES) {
-        let first_kind = coref_prons[0].1;
-        let all_same = coref_prons.iter().all(|&(_, k)| k == first_kind);
+    let skipped_ba_jiang_spans: Vec<usize> = pron_indices
+        .iter()
+        .enumerate()
+        .filter(|&(k, _)| is_distinct_ba_jiang_inanimate[k])
+        .map(|(k, _)| pron_byte_starts[k])
+        .collect();
+    let effective_coref_kinds: Vec<PronounKind> = if surface_prons.len() > pron_indices.len() {
+        surface_prons
+            .iter()
+            .filter(|&&(s, _, _, _)| !skipped_ba_jiang_spans.contains(&s))
+            .map(|&(_, _, pk, _)| pk)
+            .collect()
+    } else {
+        coref_prons.iter().map(|&(_, k)| k).collect()
+    };
+    let coref_has_he = effective_coref_kinds.iter().any(|&k| k == PronounKind::He);
+    if effective_coref_kinds.len() >= 2 && !contains_any_substr(&surface, MIXED_PERSON_CUES) {
+        let first_kind = effective_coref_kinds[0];
+        let all_same = effective_coref_kinds.iter().all(|&k| k == first_kind);
         if all_same {
-            let bonus = 1.6 * ((coref_prons.len() - 1).min(2) as f64);
+            let bonus = 1.6 * ((effective_coref_kinds.len() - 1).min(2) as f64);
             total_score += bonus;
         } else {
             let any_female_cue = has_general_female || !spouse_female_indices.is_empty();
-            let has_human = coref_prons
+            let has_human = effective_coref_kinds
                 .iter()
-                .any(|&(_, k)| matches!(k, PronounKind::He | PronounKind::She));
-            let has_non_human = coref_prons
+                .any(|&k| matches!(k, PronounKind::He | PronounKind::She));
+            let has_non_human = effective_coref_kinds
                 .iter()
-                .any(|&(_, k)| matches!(k, PronounKind::It | PronounKind::Animal));
+                .any(|&k| matches!(k, PronounKind::It | PronounKind::Animal));
             if has_human && has_non_human {
                 total_score -= 2.2;
             } else if !any_female_cue {
@@ -1031,6 +1054,54 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
                     total_score -= delta * 0.45
                 }
                 _ => {}
+            }
+        }
+    }
+
+    // 2.5. Topology I 雙模態同態補償：若節點內融合了第三人稱代詞（如「愛她」未經 Section 1.5 早退），
+    // 比照獨立代詞節點套用跨句先行詞兼容分數，防止預拼雙字詞獲得不對稱豁免
+    if surface_prons.len() > pron_indices.len() {
+        for (f_idx, n) in nodes.iter().enumerate() {
+            if classify_pronoun(&n.word).is_some() {
+                continue;
+            }
+            let inner = extract_surface_pronouns(&n.word);
+            if inner.is_empty() {
+                continue;
+            }
+            let has_animal_for_f = animal_cue_indices.iter().any(|&a_idx| a_idx < f_idx);
+            let has_female_for_f = has_general_female
+                || spouse_female_indices.iter().any(|&s_idx| s_idx < f_idx);
+            if let Some(p_ant) = prefix_ant {
+                if !has_animal_for_f && !has_female_for_f && !has_male {
+                    for &(_, _, fk, _) in &inner {
+                        match p_ant {
+                            PrefixAntecedent::Animal => match fk {
+                                PronounKind::Animal => total_score += 5.0,
+                                PronounKind::It | PronounKind::He | PronounKind::She => {
+                                    total_score -= 2.5;
+                                }
+                                PronounKind::Deity if !has_deity_ctx => total_score -= 2.5,
+                                PronounKind::Deity => {}
+                            },
+                            PrefixAntecedent::Female => match fk {
+                                PronounKind::She => total_score += 3.5,
+                                PronounKind::He => total_score -= 1.5,
+                                PronounKind::It | PronounKind::Animal => total_score -= 1.0,
+                                PronounKind::Deity if !has_deity_ctx => total_score -= 1.0,
+                                PronounKind::Deity => {}
+                            },
+                            PrefixAntecedent::Male => match fk {
+                                PronounKind::He => total_score += 1.4,
+                                PronounKind::She => total_score -= 1.0,
+                                PronounKind::It | PronounKind::Animal => total_score -= 0.8,
+                                PronounKind::Deity if !has_deity_ctx => total_score -= 0.8,
+                                PronounKind::Deity => {}
+                            },
+                            PrefixAntecedent::Inanimate => {}
+                        }
+                    }
+                }
             }
         }
     }
@@ -1454,6 +1525,43 @@ mod tests {
             score_discourse_sentence_with_prefix(&they_m_anim, p3)
                 - score_discourse_sentence_with_prefix(&fused_they_she, p3)
                 >= 8.5
+        );
+    }
+
+    #[test]
+    fn test_topology1_fused_node_parity_under_short_prefix_and_parentheticals_261218() {
+        // 1. 短前文（「一條狗，」只有 1 個先前提及實體，Section 1.5 expected_pair 為 None）下，
+        //    詞庫融合節點「牠+很+愛她」不可比「牠+很+愛+她」獲得不對稱豁免！
+        let p_short = "一條狗，";
+        let fused_anim_she = mk(&["牠", "很", "愛她"]);
+        let split_anim_she = mk(&["牠", "很", "愛", "她"]);
+        let s_fused = score_discourse_sentence_with_prefix(&fused_anim_she, p_short);
+        let s_split = score_discourse_sentence_with_prefix(&split_anim_she, p_short);
+        assert!(
+            (s_fused - s_split).abs() < 1e-6,
+            "Topology I parity violated under short prefix: fused={s_fused}, split={s_split}"
+        );
+        assert_eq!(count_surface_third_person_pronouns("牠很愛她"), 2);
+
+        // 2. 括號行內註記（「曾新會（心慧）」與「她也很愛她（牠），」）於 Order A / Order B 均須正確析辨
+        let p_paren_order_b =
+            "我的朋友曾新會（心慧）是立委沈伯洋的太太，她養了一條狗，牠很愛她，";
+        let she_also_anim = mk(&["她", "也", "很", "愛", "牠"]);
+        let she_also_she = mk(&["她", "也", "很", "愛", "她"]);
+        assert!(
+            score_discourse_sentence_with_prefix(&she_also_anim, p_paren_order_b)
+                > score_discourse_sentence_with_prefix(&she_also_she, p_paren_order_b),
+            "Order B Clause 4 with parentheticals must prefer 她也很愛牠 over 她也很愛她"
+        );
+
+        let p_paren_c5 =
+            "我的朋友曾新會（心慧）是立委沈伯洋的太太，她養了一條狗，牠很愛她，她也很愛她（牠），";
+        let they_m_anim = mk(&["他們", "都", "愛", "牠"]);
+        let they_f_she = mk(&["她們", "都", "愛", "她"]);
+        assert!(
+            score_discourse_sentence_with_prefix(&they_m_anim, p_paren_c5)
+                > score_discourse_sentence_with_prefix(&they_f_she, p_paren_c5),
+            "Order B Clause 5 with inline (牠) must prefer 他們都愛牠 over 她們都愛她"
         );
     }
 }

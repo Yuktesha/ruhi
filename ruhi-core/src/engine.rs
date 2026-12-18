@@ -31172,6 +31172,49 @@ mod tests {
 
             let c4 = type_bpm(&mut engine, use_hsu, &["ㄊㄚ", "ㄇㄣˊ", "ㄉㄡ", "ㄞˋ", "ㄊㄚ"]);
             assert_eq!(c4, "他們都愛牠", "mode={mode}: clause 4 must decode 他們都愛牠");
+
+            // Order B（子句 2 先寫「牠很愛她，」）雙鍵盤模式亦須自適應對偶互換為「她也很愛牠，他們都愛牠」
+            engine.record_committed("\n\n");
+            engine.record_committed("我的朋友曾心慧是立委沈伯洋的太太，她養了一條狗，牠很愛她，");
+            let b3 = type_bpm(&mut engine, use_hsu, &["ㄊㄚ", "ㄧㄝˇ", "ㄏㄣˇ", "ㄞˋ", "ㄊㄚ"]);
+            assert_eq!(b3, "她也很愛牠", "mode={mode} Order B: clause 3 must decode 她也很愛牠");
+            engine.record_committed("，");
+            let b4 = type_bpm(&mut engine, use_hsu, &["ㄊㄚ", "ㄇㄣˊ", "ㄉㄡ", "ㄞˋ", "ㄊㄚ"]);
+            assert_eq!(b4, "他們都愛牠", "mode={mode} Order B: clause 4 must decode 他們都愛牠");
+        }
+
+        // Verify user_sem_profile multi-pronoun guard holds even when `愛她` is pre-fused
+        {
+            use crate::router::user_sem_profile::{
+                clear_for_key, score_user_sem_sentence_with_year, upsert_entry_for_key,
+                EntityCategory, EntityGender, SocialRelation, UserSemEntry,
+            };
+            let sem_key = engine.transitions.cache_lm_key();
+            let mut pub_m = UserSemEntry::new("伯洋", "ㄅㄛˊ ㄧㄤˊ");
+            pub_m.apply_plain_prior(
+                EntityCategory::Person,
+                EntityGender::Male,
+                SocialRelation::PublicFigure,
+                0,
+                "立法委員",
+            );
+            upsert_entry_for_key(sem_key, pub_m);
+            let fused = vec![
+                crate::router::LatticeNode::new(0, 1, "牠", 609, "ㄊㄚ"),
+                crate::router::LatticeNode::new(1, 2, "很", 810, "ㄏㄣˇ"),
+                crate::router::LatticeNode::new(2, 4, "愛她", 282, "ㄞˋ ㄊㄚ"),
+            ];
+            let usd = score_user_sem_sentence_with_year(
+                sem_key,
+                &fused,
+                "沈伯洋立委的太太養了一條狗，",
+                2026,
+            );
+            assert!(
+                usd.abs() < 1e-6,
+                "user_sem scalar pronoun prior must be skipped on fused dual-pronoun clause 愛她 (usd={usd})"
+            );
+            clear_for_key(sem_key);
         }
 
         let model_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

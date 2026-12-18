@@ -1595,7 +1595,10 @@ pub fn score_user_sem_sentence_with_year(
         .iter()
         .filter(|n| is_third_person_pronoun(&n.word).is_some())
         .count();
-    let skip_scalar_multi_pronoun = sentence_entities.is_empty() && pron3_count >= 2;
+    let surface_pron3_count =
+        super::discourse_reranker::count_surface_third_person_pronouns(&sentence);
+    let skip_scalar_multi_pronoun =
+        sentence_entities.is_empty() && (pron3_count >= 2 || surface_pron3_count >= 2);
     if !skip_scalar_multi_pronoun {
         if let Some(ent) = active_entity {
             if let Some(target_p) = ent.preferred_pronoun_kind() {

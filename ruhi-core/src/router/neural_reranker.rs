@@ -462,10 +462,7 @@ pub fn push_committed_context(engine_id: usize, text: &str) {
     let merged = if entry.ends_with(&clean) {
         trim_last_chars(entry, MAX_CROSS_SENTENCE_PREFIX_CHARS)
     } else {
-        let mut s = String::with_capacity(entry.len() + clean.len());
-        s.push_str(entry);
-        s.push_str(&clean);
-        trim_last_chars(&s, MAX_CROSS_SENTENCE_PREFIX_CHARS)
+        merge_prefix_with_overlap(entry, &clean, MAX_CROSS_SENTENCE_PREFIX_CHARS)
     };
     *entry = merged;
 }
@@ -492,6 +489,24 @@ pub struct ScopedContextPrefix {
 impl ScopedContextPrefix {
     pub fn for_engine(engine_id: usize) -> Self {
         Self::with_prefix(get_committed_context(engine_id).as_deref())
+    }
+
+    pub fn for_engine_with_pending(engine_id: usize, pending_left: Option<&str>) -> Self {
+        let engine_ctx = get_committed_context(engine_id);
+        let merged = match (
+            engine_ctx.as_deref().filter(|s| !s.is_empty()),
+            pending_left.filter(|s| !s.is_empty()),
+        ) {
+            (Some(ec), Some(pl)) => Some(merge_prefix_with_overlap(
+                ec,
+                pl,
+                MAX_CROSS_SENTENCE_PREFIX_CHARS,
+            )),
+            (Some(ec), None) => Some(trim_last_chars(ec, MAX_CROSS_SENTENCE_PREFIX_CHARS)),
+            (None, Some(pl)) => Some(trim_last_chars(pl, MAX_CROSS_SENTENCE_PREFIX_CHARS)),
+            (None, None) => None,
+        };
+        Self::with_prefix(merged.as_deref())
     }
 
     pub fn with_prefix(prefix: Option<&str>) -> Self {
@@ -2035,6 +2050,17 @@ pub fn rerank_nbest_if_enabled_with_context(
                         .map_or(0.0, |clm| clm.score_sentence(&recomb_nodes, prefix_word));
                     let recomb_topic = topic_cache_snap
                         .map_or(0.0, |tc| tc.score_sentence(&recomb_nodes));
+                    let recomb_disc = if discourse_deltas.is_some()
+                        && super::discourse_reranker::count_surface_third_person_pronouns(&recomb_text)
+                            > 0
+                    {
+                        super::discourse_reranker::score_discourse_sentence_with_prefix(
+                            &recomb_nodes,
+                            prefix_clean,
+                        )
+                    } else {
+                        recomb_disc
+                    };
                     if let Some(adjusted_total) = d2b_recombination_beats_best(
                         candidates[best_idx].1,
                         &candidates[best_idx].0,
