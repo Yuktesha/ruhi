@@ -26,10 +26,31 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import org.ruhos.ruhi.ime.config.RuhiImeSettings
 import org.ruhos.ruhi.ime.nativebridge.EngineSnapshot
+
+enum class SwipePagingDirection {
+  NONE,
+  NEXT_PAGE,
+  PREV_PAGE,
+}
+
+object CandidateSwipeGestureEvaluator {
+  fun shouldInterceptHorizontalDrag(dx: Float, dy: Float, touchSlopPx: Float): Boolean =
+    abs(dx) > touchSlopPx && abs(dx) > abs(dy) * 1.35f
+
+  fun evaluateSwipeRelease(dx: Float, dy: Float, thresholdPx: Float): SwipePagingDirection {
+    val safeThreshold = thresholdPx.coerceAtLeast(1f)
+    return when {
+      dx <= -safeThreshold && abs(dx) > abs(dy) * 1.15f -> SwipePagingDirection.NEXT_PAGE
+      dx >= safeThreshold && abs(dx) > abs(dy) * 1.15f -> SwipePagingDirection.PREV_PAGE
+      else -> SwipePagingDirection.NONE
+    }
+  }
+}
 
 class InputDeskView(
   context: Context,
@@ -47,6 +68,78 @@ class InputDeskView(
 
   private class BoundedVerticalScrollView(context: Context) : ScrollView(context) {
     var maxHeightPx: Int = Int.MAX_VALUE
+    var horizontalSwipeEnabled: Boolean = false
+    var swipeThresholdPx: Float = 96f
+    var onHorizontalDragOffset: ((Float) -> Unit)? = null
+    var onHorizontalSwipe: ((SwipePagingDirection) -> Unit)? = null
+
+    private val touchSlopPx = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private var downX = 0f
+    private var downY = 0f
+    private var draggingHorizontal = false
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+      if (horizontalSwipeEnabled) {
+        when (ev.actionMasked) {
+          MotionEvent.ACTION_DOWN -> {
+            downX = ev.x
+            downY = ev.y
+            draggingHorizontal = false
+          }
+          MotionEvent.ACTION_MOVE -> {
+            if (!draggingHorizontal &&
+              CandidateSwipeGestureEvaluator.shouldInterceptHorizontalDrag(
+                ev.x - downX,
+                ev.y - downY,
+                touchSlopPx,
+              )
+            ) {
+              draggingHorizontal = true
+              parent?.requestDisallowInterceptTouchEvent(true)
+              return true
+            }
+          }
+          MotionEvent.ACTION_UP,
+          MotionEvent.ACTION_CANCEL -> {
+            draggingHorizontal = false
+          }
+        }
+      }
+      return super.onInterceptTouchEvent(ev)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(ev: MotionEvent): Boolean {
+      if (horizontalSwipeEnabled && draggingHorizontal) {
+        when (ev.actionMasked) {
+          MotionEvent.ACTION_MOVE -> {
+            onHorizontalDragOffset?.invoke((ev.x - downX) * 0.25f)
+            return true
+          }
+          MotionEvent.ACTION_UP -> {
+            val dir =
+              CandidateSwipeGestureEvaluator.evaluateSwipeRelease(
+                ev.x - downX,
+                ev.y - downY,
+                swipeThresholdPx,
+              )
+            draggingHorizontal = false
+            onHorizontalDragOffset?.invoke(0f)
+            if (dir != SwipePagingDirection.NONE) {
+              performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+              onHorizontalSwipe?.invoke(dir)
+            }
+            return true
+          }
+          MotionEvent.ACTION_CANCEL -> {
+            draggingHorizontal = false
+            onHorizontalDragOffset?.invoke(0f)
+            return true
+          }
+        }
+      }
+      return super.onTouchEvent(ev)
+    }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
       val cappedSpec =
@@ -59,6 +152,99 @@ class InputDeskView(
           heightMeasureSpec
         }
       super.onMeasure(widthMeasureSpec, cappedSpec)
+    }
+  }
+
+  private class HorizontalSwipeLinearLayout(context: Context) : LinearLayout(context) {
+    var horizontalSwipeEnabled: Boolean = false
+    var swipeThresholdPx: Float = 96f
+    var onHorizontalDragOffset: ((Float) -> Unit)? = null
+    var onHorizontalSwipe: ((SwipePagingDirection) -> Unit)? = null
+
+    private val touchSlopPx = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private var downX = 0f
+    private var downY = 0f
+    private var draggingHorizontal = false
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+      if (horizontalSwipeEnabled) {
+        when (ev.actionMasked) {
+          MotionEvent.ACTION_DOWN -> {
+            downX = ev.x
+            downY = ev.y
+            draggingHorizontal = false
+          }
+          MotionEvent.ACTION_MOVE -> {
+            if (!draggingHorizontal &&
+              CandidateSwipeGestureEvaluator.shouldInterceptHorizontalDrag(
+                ev.x - downX,
+                ev.y - downY,
+                touchSlopPx,
+              )
+            ) {
+              draggingHorizontal = true
+              parent?.requestDisallowInterceptTouchEvent(true)
+              return true
+            }
+          }
+          MotionEvent.ACTION_UP,
+          MotionEvent.ACTION_CANCEL -> {
+            draggingHorizontal = false
+          }
+        }
+      }
+      return super.onInterceptTouchEvent(ev)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(ev: MotionEvent): Boolean {
+      if (horizontalSwipeEnabled) {
+        when (ev.actionMasked) {
+          MotionEvent.ACTION_DOWN -> {
+            downX = ev.x
+            downY = ev.y
+            draggingHorizontal = false
+            return true
+          }
+          MotionEvent.ACTION_MOVE -> {
+            if (!draggingHorizontal &&
+              CandidateSwipeGestureEvaluator.shouldInterceptHorizontalDrag(
+                ev.x - downX,
+                ev.y - downY,
+                touchSlopPx,
+              )
+            ) {
+              draggingHorizontal = true
+              parent?.requestDisallowInterceptTouchEvent(true)
+            }
+            if (draggingHorizontal) {
+              onHorizontalDragOffset?.invoke((ev.x - downX) * 0.25f)
+            }
+            return true
+          }
+          MotionEvent.ACTION_UP -> {
+            val dir =
+              CandidateSwipeGestureEvaluator.evaluateSwipeRelease(
+                ev.x - downX,
+                ev.y - downY,
+                swipeThresholdPx,
+              )
+            draggingHorizontal = false
+            onHorizontalDragOffset?.invoke(0f)
+            if (dir != SwipePagingDirection.NONE) {
+              performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+              onHorizontalSwipe?.invoke(dir)
+            }
+            return true
+          }
+          MotionEvent.ACTION_CANCEL -> {
+            draggingHorizontal = false
+            onHorizontalDragOffset?.invoke(0f)
+            return true
+          }
+        }
+      }
+      return super.onTouchEvent(ev)
     }
   }
 
@@ -158,7 +344,7 @@ class InputDeskView(
   private val candidateSection: LinearLayout
   private val candidateScrollView: BoundedVerticalScrollView
   private val candidateContainer: CandidateFlowLayout
-  private val pageControlRow: LinearLayout
+  private val pageControlRow: HorizontalSwipeLinearLayout
   private val pagePrevBtn: TextView
   private val pageLabelView: TextView
   private val pageNextBtn: TextView
@@ -346,6 +532,17 @@ class InputDeskView(
       BoundedVerticalScrollView(context).apply {
         isVerticalScrollBarEnabled = true
         isFillViewport = false
+        swipeThresholdPx = dp(42).toFloat()
+        onHorizontalDragOffset = { offset ->
+          candidateContainer.translationX = offset.coerceIn(-dp(36).toFloat(), dp(36).toFloat())
+        }
+        onHorizontalSwipe = { dir ->
+          when (dir) {
+            SwipePagingDirection.NEXT_PAGE -> onPageNext()
+            SwipePagingDirection.PREV_PAGE -> onPagePrev()
+            SwipePagingDirection.NONE -> Unit
+          }
+        }
         addView(
           candidateContainer,
           LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
@@ -357,25 +554,72 @@ class InputDeskView(
     )
 
     pageControlRow =
-      LinearLayout(context).apply {
+      HorizontalSwipeLinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.END or Gravity.CENTER_VERTICAL
         visibility = GONE
+        swipeThresholdPx = dp(36).toFloat()
+        onHorizontalDragOffset = { offset ->
+          candidateContainer.translationX = offset.coerceIn(-dp(36).toFloat(), dp(36).toFloat())
+        }
+        onHorizontalSwipe = { dir ->
+          when (dir) {
+            SwipePagingDirection.NEXT_PAGE -> onPageNext()
+            SwipePagingDirection.PREV_PAGE -> onPagePrev()
+            SwipePagingDirection.NONE -> Unit
+          }
+        }
       }
     pagePrevBtn =
-      makePill("◀", palette.pillBg, palette.pillFg, bold = false, strokeColor = palette.pillBorder)
-        .apply { setOnClickListener { onPagePrev() } }
+      makePill(
+          "◀",
+          palette.pillBg,
+          palette.pillFg,
+          bold = false,
+          padHDp = 12,
+          padVDp = 4,
+          strokeColor = palette.pillBorder,
+        )
+        .apply {
+          minWidth = dp(40)
+          minimumWidth = dp(40)
+          minHeight = dp(28)
+          minimumHeight = dp(28)
+          contentDescription = "上一頁候選詞"
+          setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            onPagePrev()
+          }
+        }
     pageLabelView =
       TextView(context).apply {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, statusBadgeFontSp)
         setTextColor(palette.textMuted)
         maxLines = 1
         setSingleLine(true)
-        setPadding(dp(4), 0, dp(4), 0)
+        setPadding(dp(6), dp(2), dp(6), dp(2))
       }
     pageNextBtn =
-      makePill("▶", palette.pillBg, palette.pillFg, bold = false, strokeColor = palette.pillBorder)
-        .apply { setOnClickListener { onPageNext() } }
+      makePill(
+          "▶",
+          palette.pillBg,
+          palette.pillFg,
+          bold = false,
+          padHDp = 12,
+          padVDp = 4,
+          strokeColor = palette.pillBorder,
+        )
+        .apply {
+          minWidth = dp(40)
+          minimumWidth = dp(40)
+          minHeight = dp(28)
+          minimumHeight = dp(28)
+          contentDescription = "下一頁候選詞"
+          setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            onPageNext()
+          }
+        }
     pageControlRow.addView(pagePrevBtn, rowMarginRight(4))
     pageControlRow.addView(pageLabelView, rowMarginRight(4))
     pageControlRow.addView(pageNextBtn)
@@ -638,13 +882,19 @@ class InputDeskView(
         commitBtn,
         resetBtn,
         settingsBtn,
-        pagePrevBtn,
-        pageNextBtn,
       )
       .forEach { pill ->
         pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, statusBadgeFontSp)
         pill.setPadding(statusPadH, statusPadV, statusPadH, statusPadV)
       }
+    listOf(pagePrevBtn, pageNextBtn).forEach { btn ->
+      btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, statusBadgeFontSp)
+      btn.setPadding(dp(12), dp(4), dp(12), dp(4))
+      btn.minWidth = dp(40)
+      btn.minimumWidth = dp(40)
+      btn.minHeight = dp(28)
+      btn.minimumHeight = dp(28)
+    }
     pageLabelView.setTextSize(TypedValue.COMPLEX_UNIT_SP, statusBadgeFontSp)
 
     val candPadH = dp(10)
@@ -993,6 +1243,9 @@ class InputDeskView(
       deskTextView.setTextColor(palette.textMuted)
       deskTextView.text = "如喜詞庫載入中…"
       candidateContainer.removeAllViews()
+      candidateContainer.translationX = 0f
+      candidateScrollView.horizontalSwipeEnabled = false
+      pageControlRow.horizontalSwipeEnabled = false
       pageControlRow.visibility = GONE
       updateBandVisibility()
       requestLayout()
@@ -1085,6 +1338,9 @@ class InputDeskView(
       renderCandidates(snap)
     } else {
       candidateContainer.removeAllViews()
+      candidateContainer.translationX = 0f
+      candidateScrollView.horizontalSwipeEnabled = false
+      pageControlRow.horizontalSwipeEnabled = false
       pageControlRow.visibility = GONE
     }
 
@@ -1232,7 +1488,11 @@ class InputDeskView(
       )
     }
 
-    if (totalPages > 1) {
+    val hasMultiplePages = totalPages > 1
+    candidateContainer.translationX = 0f
+    candidateScrollView.horizontalSwipeEnabled = hasMultiplePages
+    pageControlRow.horizontalSwipeEnabled = hasMultiplePages
+    if (hasMultiplePages) {
       pageControlRow.visibility = VISIBLE
       pageLabelView.text = "${curPage + 1}/$totalPages"
     } else {

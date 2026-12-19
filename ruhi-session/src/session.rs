@@ -346,6 +346,7 @@ pub struct RuhiSession {
     auto_live_headcode_candidates: bool,
     live_hc_active: bool,
     live_hc_candidates: Vec<String>,
+    live_hc_idx: usize,
 }
 
 pub type AndroidEngineSession = RuhiSession;
@@ -572,6 +573,7 @@ impl RuhiSession {
             auto_live_headcode_candidates: config.auto_live_headcode_candidates,
             live_hc_active: false,
             live_hc_candidates: Vec::new(),
+            live_hc_idx: 0,
         };
         session.apply_config_internal(config, false);
 
@@ -757,6 +759,7 @@ impl RuhiSession {
     fn clear_live_hc(&mut self) {
         self.live_hc_active = false;
         self.live_hc_candidates.clear();
+        self.live_hc_idx = 0;
     }
 
     fn refresh_live_hc(&mut self) {
@@ -770,6 +773,11 @@ impl RuhiSession {
         }
         if let Some((_, cands)) = self.engine.peek_live_headcode_candidates() {
             if !cands.is_empty() {
+                if cands != self.live_hc_candidates {
+                    self.live_hc_idx = 0;
+                } else {
+                    self.live_hc_idx = self.live_hc_idx.min(cands.len().saturating_sub(1));
+                }
                 self.live_hc_active = true;
                 self.live_hc_candidates = cands;
                 return;
@@ -3845,7 +3853,13 @@ impl RuhiSession {
     pub fn process_key_str(&mut self, key_str: &str) -> RuhiSessionSnapshot {
         self.ensure_runtime_bindings();
         self.last_status_message.clear();
-        self.clear_live_hc();
+        let is_page_key = matches!(
+            key_str,
+            "PageDown" | "pagedown" | "Next" | "next" | "PageUp" | "pageup" | "Prior" | "prior"
+        );
+        if !is_page_key {
+            self.clear_live_hc();
+        }
         if key_str != "q" && key_str != "Q" {
             self.q_press_count = 0;
             self.q_last_char_idx = None;
@@ -4008,6 +4022,36 @@ impl RuhiSession {
                     // Including Home/End/Shift+Nav/Ctrl+Nav or any typing key: close popup and fall through
                     self.clear_pending_candidates();
                 }
+            }
+        }
+
+        // 1.5. Live headcode inline candidate paging (e.g. Android `ㄏㄅ` 1/2 ◀/▶ buttons & swipe gestures)
+        if !self.pending_cand_active
+            && self.engine.mode == EngineMode::Normal
+            && !self.engine.inline_longkan_active
+            && self.live_hc_active
+            && !self.live_hc_candidates.is_empty()
+        {
+            let total = self.live_hc_candidates.len();
+            let page_sz = self.engine.candidate_page_size().max(1);
+            match key_str {
+                "PageDown" | "pagedown" | "Next" | "next" => {
+                    let next_page = ((self.live_hc_idx / page_sz) + 1) * page_sz;
+                    self.live_hc_idx = if next_page < total { next_page } else { 0 };
+                    let resp = self.engine.build_response("update_preedit", "");
+                    return self.snapshot_from_response(&resp);
+                }
+                "PageUp" | "pageup" | "Prior" | "prior" => {
+                    let cur_page = self.live_hc_idx / page_sz;
+                    self.live_hc_idx = if cur_page > 0 {
+                        (cur_page - 1) * page_sz
+                    } else {
+                        ((total - 1) / page_sz) * page_sz
+                    };
+                    let resp = self.engine.build_response("update_preedit", "");
+                    return self.snapshot_from_response(&resp);
+                }
+                _ => {}
             }
         }
 
@@ -5151,7 +5195,8 @@ impl RuhiSession {
         let candidate_idx = if pending_cand_on {
             self.pending_cand_idx
         } else if live_hc_on {
-            0
+            self.live_hc_idx
+                .min(self.live_hc_candidates.len().saturating_sub(1))
         } else {
             resp.candidate_idx
         };
@@ -7443,5 +7488,66 @@ pub(crate) mod tests {
         let _ = sess.process_key_str("d");
         let p_ret = sess.process_key_str("Return");
         assert!(!p_ret.committed_chunk.is_empty());
+    }
+
+    #[test]
+    fn test_live_headcode_page_down_up_and_select_page2() {
+        let Some(data_dir) = repo_data_dir() else {
+            return;
+        };
+        let tmp_dir = new_temp_user_dir("live_hc_paging");
+        let mut cfg = RuhiSessionConfig::default();
+        cfg.chinese_keyboard_mode = "standard".to_string();
+        cfg.initial_keyboard_mode = "standard".to_string();
+        cfg.auto_live_headcode_candidates = true;
+        cfg.user_data_dir = tmp_dir.to_string_lossy().to_string();
+        let mut sess = RuhiSession::new(&data_dir, cfg);
+        isolate_session_user_dir(&mut sess, &tmp_dir);
+        sess.ensure_runtime_bindings();
+
+        // Standard Daqian: ㄏ='c', ㄅ='1' -> triggers multi-page live headcode candidates (`ㄏㄅ`)
+        let _ = sess.process_key_str("c");
+        let snap = sess.process_key_str("1");
+        assert!(snap.show_candidates, "live headcode 應顯示候選詞");
+        let page_sz = snap.page_size.max(1);
+        assert!(
+            snap.candidates.len() > page_sz,
+            "ㄏㄅ 應具備超過一頁候選詞，實得 {}",
+            snap.candidates.len()
+        );
+        assert_eq!(snap.candidate_idx, 0);
+
+        let total = snap.candidates.len();
+        let last_page_start = ((total - 1) / page_sz) * page_sz;
+        let expected_page2_word = snap.candidates[page_sz].clone();
+
+        // 1. PageDown advances from page 1 -> page 2
+        let p2 = sess.process_key_str("PageDown");
+        assert!(p2.show_candidates);
+        assert_eq!(p2.candidate_idx, page_sz);
+
+        // 2. PageUp returns to page 1
+        let p1 = sess.process_key_str("PageUp");
+        assert!(p1.show_candidates);
+        assert_eq!(p1.candidate_idx, 0);
+
+        // 3. PageUp on page 1 wraps to last page
+        let plast = sess.process_key_str("PageUp");
+        assert!(plast.show_candidates);
+        assert_eq!(plast.candidate_idx, last_page_start);
+
+        // 4. PageDown on last page wraps back to page 1, then PageDown -> page 2 and select first word of page 2
+        let wrap1 = sess.process_key_str("PageDown");
+        assert_eq!(wrap1.candidate_idx, 0);
+        let p2_again = sess.process_key_str("PageDown");
+        assert_eq!(p2_again.candidate_idx, page_sz);
+        let picked = sess.select_candidate(page_sz);
+        assert!(
+            picked.composed.contains(&expected_page2_word)
+                || picked.committed_chunk.contains(&expected_page2_word),
+            "應精準選中第 2 頁候選詞 `{expected_page2_word}`，實得 composed=`{}`, committed=`{}`",
+            picked.composed,
+            picked.committed_chunk
+        );
     }
 }
