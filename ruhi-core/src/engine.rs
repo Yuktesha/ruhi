@@ -8133,8 +8133,10 @@ impl RuhiEngine {
             return None;
         }
         let lower = next_buf.to_ascii_lowercase();
+        let suppress_learned =
+            crate::western::WesternEngine::is_single_upper_plus_explicit_hsu_tail(next_buf);
         if self.western.lexicon.has_prefix(next_buf)
-            || self.western.has_learned_word_or_prefix(&lower)
+            || (!suppress_learned && self.western.has_learned_word_or_prefix(&lower))
         {
             return None;
         }
@@ -10783,8 +10785,11 @@ impl RuhiEngine {
                                 | 'p' | 'q' | 'r' | 's' | 't' | 'v' | 'x' | 'z'
                         ));
                 let next_buf_lower = next_buf.to_ascii_lowercase();
+                let suppress_learned_for_single_upper_hsu = !self.western.lexicon.has_prefix(&next_buf)
+                    && crate::western::WesternEngine::is_single_upper_plus_explicit_hsu_tail(&next_buf);
                 let is_still_english_prefix = !is_all_upper_acronym && (self.western.lexicon.has_prefix(&next_buf)
-                    || self.western.has_learned_word_or_prefix(&next_buf_lower)
+                    || (!suppress_learned_for_single_upper_hsu
+                        && self.western.has_learned_word_or_prefix(&next_buf_lower))
                     || (!key.is_ascii_lowercase() && crate::western::WesternToken::new(&next_buf).is_code_identifier())
                     || (key.is_ascii_lowercase() && crate::western::WesternToken::new(&next_buf).is_code_identifier() && {
                         let last_seg = next_buf.rfind(|c: char| c.is_ascii_uppercase() || c == '_' || c == '-').unwrap_or(0);

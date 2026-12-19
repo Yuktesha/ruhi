@@ -518,7 +518,46 @@ impl WesternEngine {
             && lexicon.get_weight(&tok.to_ascii_lowercase()).unwrap_or(0.0) < 60.0
     }
 
+    /// 偵測「單一大寫英文字母 + 單音節明確聲調許氏雙拼」之碰撞形（如 `Amad` ➔ A+沒、`Fmad` ➔ F+沒、`Feof` ➔ F+有）。
+    /// 此類詞元絕不可自動寫入 `user_western_prefs.json`，亦不可由舊版殘留之個人偏好檔阻斷中英切分。
+    pub(crate) fn is_single_upper_plus_explicit_hsu_tail(tok: &str) -> bool {
+        if tok.len() < 3 || tok.len() > 5 || !tok.is_ascii() {
+            return false;
+        }
+        let bytes = tok.as_bytes();
+        if !bytes[0].is_ascii_uppercase() || !bytes[1..].iter().all(|b| b.is_ascii_lowercase()) {
+            return false;
+        }
+        let zh_tail = &tok[1..];
+        let mut probe_fsm = crate::fsm::HsuFSM::new();
+        let mut explicit_tone_commits = 0usize;
+        let mut implicit_commits = 0usize;
+        for ch in zh_tail.chars() {
+            let prev_syls = probe_fsm.syllables.len();
+            if !probe_fsm.parse_hsu_key(ch) {
+                return false;
+            }
+            if probe_fsm.syllables.len() > prev_syls {
+                if matches!(ch, 'd' | 'f' | 'j' | 's') && !probe_fsm.has_pending() {
+                    explicit_tone_commits += 1;
+                } else {
+                    implicit_commits += 1;
+                }
+            }
+        }
+        !probe_fsm.has_pending()
+            && !probe_fsm.has_invalid_syllable()
+            && !probe_fsm.has_invalid_pending()
+            && probe_fsm.syllables.len() == 1
+            && explicit_tone_commits == 1
+            && implicit_commits == 0
+            && probe_fsm.syllables[0].is_mandarin_valid()
+    }
+
     fn is_learnable_oov_personal_word(tok: &str, lexicon: &WesternLexicon) -> bool {
+        if Self::is_single_upper_plus_explicit_hsu_tail(tok) {
+            return false;
+        }
         if tok.len() < 3
             || tok.len() > 24
             || !tok.is_ascii()
@@ -4315,6 +4354,36 @@ mod tests {
         assert_eq!(after_clear.first().map(String::as_str), Some("Namaska\u{0301}ra"));
 
         drop(eng2);
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_single_upper_explicit_hsu_tail_not_learned_as_oov() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "ruhi_western_no_poison_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let prefs_path = tmp_dir.join("user_western_prefs.json");
+
+        assert!(WesternEngine::is_single_upper_plus_explicit_hsu_tail("Amad"));
+        assert!(WesternEngine::is_single_upper_plus_explicit_hsu_tail("Fmad"));
+        assert!(WesternEngine::is_single_upper_plus_explicit_hsu_tail("Feof"));
+        assert!(!WesternEngine::is_single_upper_plus_explicit_hsu_tail("Kura"));
+        assert!(!WesternEngine::is_single_upper_plus_explicit_hsu_tail("RuhI"));
+
+        {
+            let mut eng = WesternEngine::new();
+            eng.bind_prefs_path(&prefs_path);
+            eng.record_committed_text("有Amad有B，Fmad，Feof，RuhI，Kura");
+            assert!(!eng.has_learned_exact_word("amad"));
+            assert!(!eng.has_learned_exact_word("fmad"));
+            assert!(!eng.has_learned_exact_word("feof"));
+            assert!(eng.has_learned_exact_word("ruhi"));
+            assert!(eng.has_learned_exact_word("kura"));
+        }
+
         let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

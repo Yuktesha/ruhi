@@ -7865,5 +7865,38 @@ pub(crate) mod tests {
             "F沒，",
             "Fmad, must render as F沒， inside the input desk"
         );
+
+        // 3. Even with legacy poisoned user_western_prefs.json containing "amad": "Amad",
+        //    the full sentence must self-heal and never become "有Amad有B".
+        let poisoned_dir = new_temp_user_dir("auto_mode_poisoned_amad");
+        let poisoned_prefs = poisoned_dir.join("user_western_prefs.json");
+        std::fs::write(
+            &poisoned_prefs,
+            r#"{"version":1,"entries":{"amad":{"candidates":[{"surface":"Amad","count":9,"updated_at":1797693152}],"updated_at":1797693152}}}"#,
+        )
+        .unwrap();
+        let mut cfg2 = RuhiSessionConfig::default();
+        cfg2.chinese_keyboard_mode = "auto".to_string();
+        cfg2.initial_keyboard_mode = "auto".to_string();
+        cfg2.enable_mixed_english = true;
+        cfg2.mixed_english_mode = "contextual_stream".to_string();
+        cfg2.user_data_dir = poisoned_dir.to_string_lossy().to_string();
+        let mut sess2 = RuhiSession::new(&data_dir, cfg2);
+        isolate_session_user_dir(&mut sess2, &poisoned_dir);
+        sess2.engine.bind_user_western_prefs_path(&poisoned_prefs);
+        sess2.ensure_runtime_bindings();
+
+        let mut committed2 = String::new();
+        for ch in "eofAmadeofB,eofCmadeofD,eofEmadeofF,eofkmjmadeofdxlf.".chars() {
+            let s = sess2.process_key_str(&ch.to_string());
+            committed2.push_str(&s.committed_chunk);
+        }
+        let end2 = sess2.process_key_str("Enter");
+        committed2.push_str(&end2.committed_chunk);
+        assert_eq!(
+            committed2,
+            "有A沒有B，有C沒有D，有E沒有F，有看沒有懂。",
+            "legacy poisoned Amad pref must not block A沒 split"
+        );
     }
 }
