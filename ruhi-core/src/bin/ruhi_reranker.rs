@@ -1473,7 +1473,9 @@ fn main() {
     let mut model_r2l_path: Option<PathBuf> = None;
     let mut bisem_path: Option<PathBuf> = None;
     let mut no_bisem = false;
-    let mut bisem_weight: f32 = 0.0;
+    // BiSem-70M v2 Hard-Negative MBR 最佳融合換算：ruhi-core 端再乘上 neural_lambda (4.5..5.0)，
+    // 故 0.06 × 5.0 = 0.30（dev_nbest_v2.jsonl: 757 → 741 錯字, -16, 零分類退化）。
+    let mut bisem_weight: f32 = 0.06;
     let mut factors_path: Option<PathBuf> = None;
     let mut factors_r2l_path: Option<PathBuf> = None;
     let mut no_r2l = false;
