@@ -108,6 +108,7 @@ pub struct RuhiInputDeskWindow {
 
     win: *mut c_void,
     card: *mut c_void,
+    comp_scrolled: *mut c_void,
     comp_overlay: *mut c_void,
     comp_label: *mut c_void,
     caret_fixed: *mut c_void,
@@ -174,6 +175,7 @@ impl RuhiInputDeskWindow {
                 logged_auto_font: false,
                 win: ptr::null_mut(),
                 card: ptr::null_mut(),
+                comp_scrolled: ptr::null_mut(),
                 comp_overlay: ptr::null_mut(),
                 comp_label: ptr::null_mut(),
                 caret_fixed: ptr::null_mut(),
@@ -258,7 +260,23 @@ impl RuhiInputDeskWindow {
         (gtk.gtk_fixed_put)(self.caret_fixed, self.caret_bar, 0, 0);
         (gtk.gtk_overlay_add_overlay)(self.comp_overlay, self.caret_fixed);
         (gtk.gtk_overlay_set_overlay_pass_through)(self.comp_overlay, self.caret_fixed, 1);
-        (gtk.gtk_box_pack_start)(self.card, self.comp_overlay, 0, 0, 0);
+
+        self.comp_scrolled = (gtk.gtk_scrolled_window_new)(ptr::null_mut(), ptr::null_mut());
+        set_style_class(gtk, self.comp_scrolled, "ruhi-comp-scroll", true);
+        (gtk.gtk_widget_set_can_focus)(self.comp_scrolled, 0);
+        (gtk.gtk_scrolled_window_set_policy)(
+            self.comp_scrolled,
+            GTK_POLICY_NEVER,
+            GTK_POLICY_AUTOMATIC,
+        );
+        (gtk.gtk_scrolled_window_set_shadow_type)(self.comp_scrolled, GTK_SHADOW_NONE);
+        (gtk.gtk_scrolled_window_set_propagate_natural_width)(self.comp_scrolled, 1);
+        (gtk.gtk_scrolled_window_set_propagate_natural_height)(self.comp_scrolled, 1);
+        (gtk.gtk_scrolled_window_set_overlay_scrolling)(self.comp_scrolled, 0);
+        let max_comp_h = compute_max_comp_scroll_height(self.get_monitor_geometry().h, self.font_size);
+        (gtk.gtk_scrolled_window_set_max_content_height)(self.comp_scrolled, max_comp_h);
+        (gtk.gtk_container_add)(self.comp_scrolled, self.comp_overlay);
+        (gtk.gtk_box_pack_start)(self.card, self.comp_scrolled, 0, 0, 0);
 
         // Row 2 (MIDDLE): Candidate separator + candidate bar
         self.cand_sep = (gtk.gtk_separator_new)(GTK_ORIENTATION_HORIZONTAL);
@@ -511,6 +529,27 @@ impl RuhiInputDeskWindow {
             font-weight: 500;
             padding: 2px 4px 4px 2px;
         }}
+        .ruhi-comp-scroll,
+        .ruhi-comp-scroll viewport {{
+            background-color: transparent;
+            border: none;
+        }}
+        .ruhi-comp-scroll scrollbar,
+        .ruhi-comp-scroll scrollbar trough {{
+            background-color: transparent;
+            border: none;
+            min-width: 6px;
+        }}
+        .ruhi-comp-scroll scrollbar slider {{
+            background-color: {scroll_thumb};
+            border-radius: 999px;
+            min-width: 6px;
+            min-height: 28px;
+            margin: 2px 0px;
+        }}
+        .ruhi-comp-scroll scrollbar slider:hover {{
+            background-color: {border};
+        }}
         .ruhi-caret {{
             background-color: {caret};
             border-radius: 1px;
@@ -614,6 +653,11 @@ impl RuhiInputDeskWindow {
             meta_fg = tok.meta_fg,
             mpx = meta_px,
             ovr_fg = tok.ovr_fg,
+            scroll_thumb = if self.is_dark {
+                "rgba(210, 174, 109, 0.48)"
+            } else {
+                "rgba(120, 96, 54, 0.42)"
+            },
         );
 
         let provider = (self.gtk.gtk_css_provider_new)();
@@ -772,6 +816,26 @@ impl RuhiInputDeskWindow {
         (self.gtk.gtk_widget_show)(self.caret_fixed);
         (self.gtk.gtk_widget_show)(self.caret_bar);
         (self.gtk.gtk_widget_queue_resize)(self.caret_fixed);
+        self.scroll_comp_to_caret(y, line_h);
+    }
+
+    unsafe fn scroll_comp_to_caret(&self, caret_y: i32, line_h: i32) {
+        if self.comp_scrolled.is_null() {
+            return;
+        }
+        let vadj = (self.gtk.gtk_scrolled_window_get_vadjustment)(self.comp_scrolled);
+        if vadj.is_null() {
+            return;
+        }
+        let current_val = (self.gtk.gtk_adjustment_get_value)(vadj);
+        let page_size = (self.gtk.gtk_adjustment_get_page_size)(vadj);
+        let lower = (self.gtk.gtk_adjustment_get_lower)(vadj);
+        let upper = (self.gtk.gtk_adjustment_get_upper)(vadj);
+        if let Some(target) =
+            compute_scroll_target_for_caret(caret_y, line_h, current_val, page_size, lower, upper)
+        {
+            (self.gtk.gtk_adjustment_set_value)(vadj, target);
+        }
     }
 
     unsafe fn resize_and_reposition(&self) {
@@ -779,6 +843,10 @@ impl RuhiInputDeskWindow {
             return;
         }
         let mon = self.get_monitor_geometry();
+        if !self.comp_scrolled.is_null() {
+            let max_comp_h = compute_max_comp_scroll_height(mon.h, self.font_size);
+            (self.gtk.gtk_scrolled_window_set_max_content_height)(self.comp_scrolled, max_comp_h);
+        }
         let max_w = (mon.w - 32).max(320);
         let mut min_w: c_int = 0;
         let mut nat_w: c_int = 0;
@@ -794,7 +862,9 @@ impl RuhiInputDeskWindow {
             &mut min_h,
             &mut nat_h,
         );
-        let win_h = nat_h.max(if self.compact_layout { 36 } else { 58 });
+        let win_h = nat_h
+            .min((mon.h - 32).max(120))
+            .max(if self.compact_layout { 36 } else { 58 });
         (self.gtk.gtk_window_resize)(self.win, win_w, win_h);
 
         let pos = resolve_desk_position(&DeskPositionInput {
@@ -859,13 +929,13 @@ impl RuhiInputDeskWindow {
                 self.caret_byte_idx = byte_idx;
                 let c_markup = cstr(&markup);
                 (self.gtk.gtk_label_set_markup)(self.comp_label, c_markup.as_ptr());
-                (self.gtk.gtk_widget_show)(self.comp_overlay);
-                (self.gtk.gtk_widget_show)(self.comp_label);
+                (self.gtk.gtk_widget_show_all)(self.comp_scrolled);
                 self.comp_visible = true;
                 self.update_caret_overlay();
             } else {
                 self.caret_byte_idx = None;
                 self.comp_visible = false;
+                (self.gtk.gtk_widget_hide)(self.comp_scrolled);
                 (self.gtk.gtk_widget_hide)(self.comp_overlay);
                 (self.gtk.gtk_widget_hide)(self.comp_label);
                 (self.gtk.gtk_widget_hide)(self.caret_bar);
@@ -1271,4 +1341,67 @@ fn escape_markup_str(s: &str) -> String {
         crate::markup::escape_pango_markup(ch, &mut out);
     }
     out
+}
+
+pub fn compute_max_comp_scroll_height(monitor_h: i32, font_size: i32) -> i32 {
+    let target = ((monitor_h as f64) * 0.35).round() as i32;
+    let floor = (((font_size as f64) * 1.45 * 3.0).round() as i32).clamp(140, 260);
+    let ceiling = (monitor_h - 220).max(160);
+    target.max(floor).min(ceiling)
+}
+
+pub fn compute_scroll_target_for_caret(
+    caret_y: i32,
+    line_h: i32,
+    current_val: f64,
+    page_size: f64,
+    lower: f64,
+    upper: f64,
+) -> Option<f64> {
+    if page_size <= 1.0 || upper <= lower + page_size + 0.5 {
+        return None;
+    }
+    let max_val = (upper - page_size).max(lower);
+    let margin = 8.0;
+    let top = (caret_y as f64 - margin).max(lower);
+    let bottom = (caret_y + line_h) as f64 + margin;
+    if top < current_val {
+        Some(top.clamp(lower, max_val))
+    } else if bottom > current_val + page_size {
+        Some((bottom - page_size).clamp(lower, max_val))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_compute_max_comp_scroll_height() {
+        assert_eq!(compute_max_comp_scroll_height(1080, 32), 378);
+        assert_eq!(compute_max_comp_scroll_height(1440, 48), 504);
+        assert_eq!(compute_max_comp_scroll_height(2160, 64), 756);
+        assert_eq!(compute_max_comp_scroll_height(400, 32), 140);
+        assert_eq!(compute_max_comp_scroll_height(350, 48), 160);
+        assert_eq!(compute_max_comp_scroll_height(1080, 64), 378);
+    }
+
+    #[test]
+    fn test_compute_scroll_target_for_caret() {
+        // No overflow -> None
+        assert_eq!(compute_scroll_target_for_caret(100, 40, 0.0, 300.0, 0.0, 280.0), None);
+        assert_eq!(compute_scroll_target_for_caret(100, 40, 0.0, 300.0, 0.0, 300.0), None);
+        // Caret already visible -> None
+        assert_eq!(compute_scroll_target_for_caret(100, 40, 50.0, 300.0, 0.0, 600.0), None);
+        // Caret above viewport -> scroll up with margin
+        assert_eq!(compute_scroll_target_for_caret(30, 40, 50.0, 300.0, 0.0, 600.0), Some(22.0));
+        // Caret near top -> clamped to lower
+        assert_eq!(compute_scroll_target_for_caret(4, 40, 50.0, 300.0, 0.0, 600.0), Some(0.0));
+        // Caret below viewport -> scroll down with margin
+        assert_eq!(compute_scroll_target_for_caret(380, 40, 50.0, 300.0, 0.0, 600.0), Some(128.0));
+        // Caret past bottom -> clamped to max_val (upper - page_size)
+        assert_eq!(compute_scroll_target_for_caret(580, 40, 50.0, 300.0, 0.0, 600.0), Some(300.0));
+    }
 }

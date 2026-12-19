@@ -54,6 +54,10 @@ pub const GTK_ORIENTATION_VERTICAL: c_int = 1;
 pub const GTK_ALIGN_START: c_int = 1;
 pub const GTK_ALIGN_END: c_int = 2;
 pub const GTK_RELIEF_NONE: c_int = 2;
+pub const GTK_POLICY_ALWAYS: c_int = 0;
+pub const GTK_POLICY_AUTOMATIC: c_int = 1;
+pub const GTK_POLICY_NEVER: c_int = 2;
+pub const GTK_SHADOW_NONE: c_int = 0;
 pub const GTK_STYLE_PROVIDER_PRIORITY_APPLICATION: u32 = 600;
 pub const GDK_BUTTON_PRESS_MASK: c_int = 0x100;
 pub const GDK_BUTTON_RELEASE_MASK: c_int = 0x200;
@@ -424,6 +428,19 @@ pub struct GtkApi {
     pub gtk_overlay_new: unsafe extern "C" fn() -> *mut c_void,
     pub gtk_overlay_add_overlay: unsafe extern "C" fn(*mut c_void, *mut c_void),
     pub gtk_overlay_set_overlay_pass_through: unsafe extern "C" fn(*mut c_void, *mut c_void, c_int),
+    pub gtk_scrolled_window_new: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void,
+    pub gtk_scrolled_window_set_policy: unsafe extern "C" fn(*mut c_void, c_int, c_int),
+    pub gtk_scrolled_window_set_shadow_type: unsafe extern "C" fn(*mut c_void, c_int),
+    pub gtk_scrolled_window_set_propagate_natural_height: unsafe extern "C" fn(*mut c_void, c_int),
+    pub gtk_scrolled_window_set_propagate_natural_width: unsafe extern "C" fn(*mut c_void, c_int),
+    pub gtk_scrolled_window_set_max_content_height: unsafe extern "C" fn(*mut c_void, c_int),
+    pub gtk_scrolled_window_set_overlay_scrolling: unsafe extern "C" fn(*mut c_void, c_int),
+    pub gtk_scrolled_window_get_vadjustment: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+    pub gtk_adjustment_get_value: unsafe extern "C" fn(*mut c_void) -> f64,
+    pub gtk_adjustment_set_value: unsafe extern "C" fn(*mut c_void, f64),
+    pub gtk_adjustment_get_page_size: unsafe extern "C" fn(*mut c_void) -> f64,
+    pub gtk_adjustment_get_upper: unsafe extern "C" fn(*mut c_void) -> f64,
+    pub gtk_adjustment_get_lower: unsafe extern "C" fn(*mut c_void) -> f64,
     pub gtk_fixed_new: unsafe extern "C" fn() -> *mut c_void,
     pub gtk_fixed_put: unsafe extern "C" fn(*mut c_void, *mut c_void, c_int, c_int),
     pub gtk_fixed_move: unsafe extern "C" fn(*mut c_void, *mut c_void, c_int, c_int),
@@ -567,6 +584,44 @@ impl GtkApi {
                     "gtk_overlay_set_overlay_pass_through",
                 )
                 .ok()?,
+                gtk_scrolled_window_new: load_sym(gtk, "gtk_scrolled_window_new").ok()?,
+                gtk_scrolled_window_set_policy: load_sym(gtk, "gtk_scrolled_window_set_policy")
+                    .ok()?,
+                gtk_scrolled_window_set_shadow_type: load_sym(
+                    gtk,
+                    "gtk_scrolled_window_set_shadow_type",
+                )
+                .ok()?,
+                gtk_scrolled_window_set_propagate_natural_height: load_sym(
+                    gtk,
+                    "gtk_scrolled_window_set_propagate_natural_height",
+                )
+                .ok()?,
+                gtk_scrolled_window_set_propagate_natural_width: load_sym(
+                    gtk,
+                    "gtk_scrolled_window_set_propagate_natural_width",
+                )
+                .ok()?,
+                gtk_scrolled_window_set_max_content_height: load_sym(
+                    gtk,
+                    "gtk_scrolled_window_set_max_content_height",
+                )
+                .ok()?,
+                gtk_scrolled_window_set_overlay_scrolling: load_sym(
+                    gtk,
+                    "gtk_scrolled_window_set_overlay_scrolling",
+                )
+                .ok()?,
+                gtk_scrolled_window_get_vadjustment: load_sym(
+                    gtk,
+                    "gtk_scrolled_window_get_vadjustment",
+                )
+                .ok()?,
+                gtk_adjustment_get_value: load_sym(gtk, "gtk_adjustment_get_value").ok()?,
+                gtk_adjustment_set_value: load_sym(gtk, "gtk_adjustment_set_value").ok()?,
+                gtk_adjustment_get_page_size: load_sym(gtk, "gtk_adjustment_get_page_size").ok()?,
+                gtk_adjustment_get_upper: load_sym(gtk, "gtk_adjustment_get_upper").ok()?,
+                gtk_adjustment_get_lower: load_sym(gtk, "gtk_adjustment_get_lower").ok()?,
                 gtk_fixed_new: load_sym(gtk, "gtk_fixed_new").ok()?,
                 gtk_fixed_put: load_sym(gtk, "gtk_fixed_put").ok()?,
                 gtk_fixed_move: load_sym(gtk, "gtk_fixed_move").ok()?,

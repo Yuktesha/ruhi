@@ -333,6 +333,7 @@ struct EngineInstance {
     page_start: usize,
     last_snap: Option<RuhiSessionSnapshot>,
     last_cfg_check: Option<Instant>,
+    is_focused: bool,
     shift_press_at: Option<Instant>,
     shift_keyval: Option<u32>,
     shift_tainted: bool,
@@ -450,6 +451,7 @@ impl EngineInstance {
                 page_start: 0,
                 last_snap: None,
                 last_cfg_check: None,
+                is_focused: true,
                 shift_press_at: None,
                 shift_keyval: None,
                 shift_tainted: false,
@@ -682,6 +684,13 @@ impl EngineInstance {
         self.sync_cached_state(&snap);
 
         if !snap.committed_chunk.is_empty() {
+            if snap.committed_chunk.chars().count() >= 20 {
+                log_info(&format!(
+                    "Committed text to client (chars={}, lines={})",
+                    snap.committed_chunk.chars().count(),
+                    snap.committed_chunk.lines().count().max(1)
+                ));
+            }
             let ibus = &self.rt.ibus;
             let cc = cstr(&snap.committed_chunk);
             unsafe {
@@ -722,6 +731,14 @@ impl EngineInstance {
         self.mark_active();
 
         let is_release = (state & IBUS_MOD_RELEASE) != 0;
+        if !self.is_focused {
+            if !is_release && self.has_buffer {
+                log_warn(&format!(
+                    "Ignoring keyval=0x{keyval:x} while unfocused to preserve active composition buffer"
+                ));
+            }
+            return false;
+        }
         let has_ctrl = (state & IBUS_MOD_CTRL) != 0;
         let has_shift = (state & IBUS_MOD_SHIFT) != 0;
         let has_alt = (state & IBUS_MOD_MOD1) != 0;
@@ -1161,6 +1178,7 @@ unsafe extern "C" fn on_focus_in(_engine: *mut c_void, data: *mut c_void) {
     let weak = &*(data as *const Weak<RefCell<EngineInstance>>);
     if let Some(rc) = weak.upgrade() {
         let mut eng = rc.borrow_mut();
+        eng.is_focused = true;
         eng.mark_active();
         eng.maybe_reload_config(true);
         (eng.rt.ibus.ibus_engine_register_properties)(eng.engine_ptr, eng.prop_list);
@@ -1179,6 +1197,7 @@ unsafe extern "C" fn on_focus_out(_engine: *mut c_void, data: *mut c_void) {
     let weak = &*(data as *const Weak<RefCell<EngineInstance>>);
     if let Some(rc) = weak.upgrade() {
         let mut eng = rc.borrow_mut();
+        eng.is_focused = false;
         eng.clear_shift_tap_state();
         eng.clear_ui();
     }

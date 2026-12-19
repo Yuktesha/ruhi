@@ -7825,4 +7825,45 @@ pub(crate) mod tests {
         committed.push_str(&end.committed_chunk);
         assert_eq!(committed, "我F2A");
     }
+
+    #[test]
+    fn test_session_auto_mode_no_fmad_hijack() {
+        let Some(data_dir) = repo_data_dir() else {
+            return;
+        };
+        let tmp_dir = new_temp_user_dir("auto_mode_no_fmad");
+        let mut cfg = RuhiSessionConfig::default();
+        cfg.chinese_keyboard_mode = "auto".to_string();
+        cfg.initial_keyboard_mode = "auto".to_string();
+        cfg.enable_mixed_english = true;
+        cfg.mixed_english_mode = "contextual_stream".to_string();
+        cfg.user_data_dir = tmp_dir.to_string_lossy().to_string();
+        let mut sess = RuhiSession::new(&data_dir, cfg);
+        isolate_session_user_dir(&mut sess, &tmp_dir);
+        sess.ensure_runtime_bindings();
+
+        // 1. 所以F沒有大寫 + Enter
+        let mut committed = String::new();
+        for ch in "sxhfefFmadeofdyjceef".chars() {
+            let s = sess.process_key_str(&ch.to_string());
+            committed.push_str(&s.committed_chunk);
+        }
+        let end = sess.process_key_str("Enter");
+        committed.push_str(&end.committed_chunk);
+        assert_eq!(committed, "所以F沒有大寫");
+
+        // 2. F + mad + ',' stays "F沒，" inside the input desk
+        let _ = sess.reset();
+        let mut committed = String::new();
+        for ch in "Fmad,".chars() {
+            let s = sess.process_key_str(&ch.to_string());
+            committed.push_str(&s.committed_chunk);
+        }
+        let composed = sess.get_state().composed;
+        assert_eq!(
+            format!("{}{}", committed, composed),
+            "F沒，",
+            "Fmad, must render as F沒， inside the input desk"
+        );
+    }
 }

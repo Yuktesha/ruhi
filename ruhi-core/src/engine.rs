@@ -7690,6 +7690,41 @@ impl RuhiEngine {
         self.build_response("none", "")
     }
 
+    /// 判斷當前緩衝區是否為許氏雙拼（含通用自動模式之許氏軌）下之單音節「明確聲調」高頻漢字
+    /// （如 `mad` ➔ ㄇㄟˊ「沒」、`lid` ➔ ㄌㄞˊ「來」、`hid` ➔ ㄏㄞˊ「還」、`bid` ➔ ㄅㄞˊ「白」、
+    /// `led` ➔ ㄌㄧˊ「離」、`bed` ➔ ㄅㄧˊ「鼻」、`rod` ➔ ㄖㄡˊ「柔」）。
+    /// 僅於非英文連打語境（`!self.prior_was_english`）且對應英文詞頻未達超高頻門檻（`< 60.0`）時保護。
+    fn is_protected_explicit_hsu_single_syllable(&self) -> bool {
+        if self.prior_was_english
+            || self.fsm.is_standard_layout
+            || !matches!(self.keyboard_mode.as_str(), "hsu" | "auto")
+            || self.fsm.syllables.len() != 1
+            || self.fsm.has_pending()
+            || self.fsm.has_invalid_syllable()
+            || self.raw_ascii_buffer.len() != 3
+            || !self.raw_ascii_buffer.bytes().all(|b| b.is_ascii_lowercase())
+        {
+            return false;
+        }
+        let syl = &self.fsm.syllables[0];
+        if syl.tone == '1' || !syl.is_mandarin_valid() {
+            return false;
+        }
+        let raw_lower = self.raw_ascii_buffer.to_ascii_lowercase();
+        let en_wt = self.western.lexicon.get_weight(&raw_lower).unwrap_or(0.0);
+        if en_wt >= 60.0 {
+            return false;
+        }
+        let bpm = syl.bopomofo_display();
+        let mut found = false;
+        self.lexicon.for_each_bopomofo_match(&bpm, true, |e| {
+            if !found && e.word.chars().count() == 1 && e.weight >= 400 {
+                found = true;
+            }
+        });
+        found
+    }
+
     /// 判定當前未切出拉丁狀態前之緩衝區是否符合「全歐文詞元」條件（與空白／Enter 共用）
     fn is_whole_buffer_english_candidate(&self, for_space: bool) -> bool {
         if self.is_latin_mode {
@@ -7703,7 +7738,9 @@ impl RuhiEngine {
         }
         let raw_len = self.raw_ascii_buffer.len();
         let raw_lower = self.raw_ascii_buffer.to_ascii_lowercase();
-        let is_protected_chinese_sound = raw_lower == "ha" || raw_lower == "has";
+        let is_protected_chinese_sound = raw_lower == "ha"
+            || raw_lower == "has"
+            || self.is_protected_explicit_hsu_single_syllable();
         let has_prior_confirmed_chinese = !self.fsm.syllables.is_empty()
             && !self.composed_sentence.is_empty()
             && self.fsm.raw_keys.len() > self.raw_ascii_buffer.len();
@@ -8078,6 +8115,87 @@ impl RuhiEngine {
         }
 
         None
+    }
+
+    /// 針對單一大寫英文字母後無空白緊接小寫許氏雙拼（如 `F` + `eof` ➔ `F有`、`A` + `mad` ➔ `A沒`），
+    /// 一旦不再是合法英文前綴且小寫尾綴全部以明確聲調結算為合法漢語音節，自動切出前綴大寫字母並轉回中文組字流。
+    fn try_split_single_upper_prefix_to_chinese(&mut self, next_buf: &str) -> Option<String> {
+        if !self.is_mixed_english_active()
+            || self.mixed_english_mode == "conservative"
+            || !matches!(self.keyboard_mode.as_str(), "auto" | "hsu")
+            || self.fsm.is_standard_layout
+            || next_buf.len() < 3
+        {
+            return None;
+        }
+        let bytes = next_buf.as_bytes();
+        if !bytes[0].is_ascii_uppercase() || !bytes[1..].iter().all(|b| b.is_ascii_lowercase()) {
+            return None;
+        }
+        let lower = next_buf.to_ascii_lowercase();
+        if self.western.lexicon.has_prefix(next_buf)
+            || self.western.has_learned_word_or_prefix(&lower)
+        {
+            return None;
+        }
+
+        let zh_tail = &next_buf[1..];
+        let mut probe_fsm = crate::fsm::HsuFSM::new();
+        let mut explicit_tone_commits = 0usize;
+        let mut implicit_commits = 0usize;
+        for ch in zh_tail.chars() {
+            let prev_syls = probe_fsm.syllables.len();
+            if !probe_fsm.parse_hsu_key(ch) {
+                return None;
+            }
+            if probe_fsm.syllables.len() > prev_syls {
+                if matches!(ch, 'd' | 'f' | 'j' | 's') && !probe_fsm.has_pending() {
+                    explicit_tone_commits += 1;
+                } else {
+                    implicit_commits += 1;
+                }
+            }
+        }
+        if probe_fsm.has_pending()
+            || probe_fsm.has_invalid_syllable()
+            || probe_fsm.has_invalid_pending()
+            || probe_fsm.syllables.is_empty()
+            || explicit_tone_commits != probe_fsm.syllables.len()
+            || implicit_commits != 0
+        {
+            return None;
+        }
+        if !probe_fsm.syllables.iter().all(|s| {
+            let bpm = s.bopomofo_display();
+            let mut found = false;
+            self.lexicon.for_each_bopomofo_match(&bpm, true, |_| {
+                found = true;
+            });
+            found
+        }) {
+            return None;
+        }
+
+        let prior_upper = next_buf[..1].to_string();
+        self.record_committed(&prior_upper);
+        self.is_latin_mode = false;
+        self.prior_was_english = false;
+        self.raw_ascii_buffer = zh_tail.to_string();
+        self.western.reset();
+        for ch in zh_tail.chars() {
+            let _ = self.western.process_key(ch);
+        }
+        self.fsm.reset();
+        for ch in zh_tail.chars() {
+            let _ = self.fsm.parse_hsu_key(ch);
+        }
+        self.composed_sentence.clear();
+        self.sentence_chars.clear();
+        self.user_pinned.clear();
+        self.manual_cuts.clear();
+        self.update_sentence_composition();
+        self.cursor_pos = self.get_display_len();
+        Some(prior_upper)
     }
 
     /// 針對非拉丁態下無空白連打之小寫英文詞（如 `gold金語言`、`這是gold金語言`），
@@ -10462,6 +10580,7 @@ impl RuhiEngine {
                 && self.fsm.has_pending()
                 && !self.fsm.has_invalid_pending()
                 && self.western.lexicon.get_weight(&raw_lower).unwrap_or(0.0) < 60.0;
+            let is_protected_explicit_hsu = self.is_protected_explicit_hsu_single_syllable();
             let is_english_token = if self.is_latin_mode {
                 true
             } else if !self.is_mixed_english_active() {
@@ -10469,15 +10588,20 @@ impl RuhiEngine {
             } else if self.mixed_english_mode == "conservative" {
                 false
             } else if self.mixed_english_mode == "min_length_only" {
-                !has_compound && raw_len >= self.mixed_english_min_len && self.western.lexicon.contains(&raw_lower)
+                !has_compound
+                    && !is_protected_explicit_hsu
+                    && raw_len >= self.mixed_english_min_len
+                    && self.western.lexicon.contains(&raw_lower)
             } else {
                 // "contextual_stream" (default)
-                !has_compound && (
-                    (raw_len >= 3 && self.western.lexicon.contains(&raw_lower))
-                    || (self.prior_was_english
-                        && !two_letter_syllable_conflict
-                        && self.western.lexicon.contains(&raw_lower))
-                )
+                !has_compound
+                    && !is_protected_explicit_hsu
+                    && (
+                        (raw_len >= 3 && self.western.lexicon.contains(&raw_lower))
+                        || (self.prior_was_english
+                            && !two_letter_syllable_conflict
+                            && self.western.lexicon.contains(&raw_lower))
+                    )
             };
 
             let base_commit = if is_english_token && !self.raw_ascii_buffer.is_empty() {
@@ -10684,6 +10808,7 @@ impl RuhiEngine {
                     self.raw_ascii_buffer.clear();
                     self.western.reset();
                     self.is_latin_mode = false;
+                    self.prior_was_english = false;
                     self.composed_sentence.clear();
                     self.sentence_chars.clear();
                     self.user_pinned.clear();
@@ -10698,7 +10823,10 @@ impl RuhiEngine {
                 {
                     return self.build_response("update_preedit", "");
                 } else if !is_still_english_prefix && key.is_ascii_lowercase() {
-                    if let Some(prior_word) = self.try_split_oov_latin_to_chinese(&next_buf) {
+                    if let Some(prior_word) = self
+                        .try_split_single_upper_prefix_to_chinese(&next_buf)
+                        .or_else(|| self.try_split_oov_latin_to_chinese(&next_buf))
+                    {
                         let mut resp = self.build_response("update_preedit", "");
                         resp.committed_chunk = prior_word;
                         return resp;
@@ -10893,7 +11021,20 @@ impl RuhiEngine {
                 } else {
                     self.cursor_pos = self.fsm.syllables.len();
                 }
-                self.prior_was_english = false;
+                let keep_prior_en_for_exact_en_word = self.prior_was_english
+                    && self.is_mixed_english_active()
+                    && self.fsm.syllables.len() == 1
+                    && !self.fsm.has_pending()
+                    && !self.fsm.is_standard_layout
+                    && self.raw_ascii_buffer.len() == 3
+                    && self.raw_ascii_buffer.bytes().all(|b| b.is_ascii_lowercase())
+                    && self
+                        .western
+                        .lexicon
+                        .contains(&self.raw_ascii_buffer.to_ascii_lowercase());
+                if !keep_prior_en_for_exact_en_word {
+                    self.prior_was_english = false;
+                }
                 let is_std_tone_commit = is_std_mode && matches!(key, ' ' | '6' | '3' | '4' | '7');
                 if !newly_added_invalid && (key == ' ' || is_std_tone_commit) {
                     // 聲調鍵結算漢字音節後，清空 raw_ascii_buffer，杜絕後續英文混打被前文音節按鍵污染
@@ -32150,5 +32291,110 @@ mod tests {
         assert!(!engine.is_latin_mode, "auto mode zj4 must switch to Standard Daikien");
         let r = engine.process_key('\n');
         assert_ne!(r.committed_chunk, "zj4", "auto mode zj4 must decode as Chinese");
+    }
+
+    #[test]
+    fn test_single_upper_and_explicit_hsu_no_fmad_hijack() {
+        let mut engine = RuhiEngine::new();
+        for mode in ["auto", "hsu"] {
+            engine.set_keyboard_mode(mode);
+            engine.enable_mixed_english = true;
+            engine.mixed_english_mode = "contextual_stream".to_string();
+
+            // 1. 所以F沒有大寫 (sxhfef + F + madeof + dyj + ceef + Enter)
+            engine.reset_buffer();
+            engine.last_committed_word.clear();
+            let mut out = String::new();
+            for ch in "sxhfefFmadeofdyjceef\n".chars() {
+                let r = engine.process_key(ch);
+                out.push_str(&r.committed_chunk);
+            }
+            assert_eq!(out, "所以F沒有大寫", "mode={mode}: 所以F沒有大寫");
+
+            // 2. F + mad + Enter -> F沒
+            engine.reset_buffer();
+            engine.last_committed_word.clear();
+            let mut out = String::new();
+            for ch in "Fmad\n".chars() {
+                let r = engine.process_key(ch);
+                out.push_str(&r.committed_chunk);
+            }
+            assert_eq!(out, "F沒", "mode={mode}: Fmad Enter must be F沒");
+
+            // 3. F + mad + ',' -> F沒，
+            engine.reset_buffer();
+            engine.last_committed_word.clear();
+            let mut out = String::new();
+            for ch in "Fmad,".chars() {
+                let r = engine.process_key(ch);
+                out.push_str(&r.committed_chunk);
+            }
+            assert_eq!(out, "F沒，", "mode={mode}: Fmad, must be F沒，");
+
+            // 4. Standalone mad + ',' -> 沒， and lid + ',' -> 來，
+            engine.reset_buffer();
+            engine.last_committed_word.clear();
+            engine.prior_was_english = false;
+            let mut out = String::new();
+            for ch in "mad,".chars() {
+                let r = engine.process_key(ch);
+                out.push_str(&r.committed_chunk);
+            }
+            assert_eq!(out, "沒，", "mode={mode}: standalone mad, must be 沒，");
+
+            engine.reset_buffer();
+            engine.last_committed_word.clear();
+            engine.prior_was_english = false;
+            let mut out = String::new();
+            for ch in "lid,".chars() {
+                let r = engine.process_key(ch);
+                out.push_str(&r.committed_chunk);
+            }
+            assert_eq!(out, "來，", "mode={mode}: standalone lid, must be 來，");
+
+            // 5. F + eof + Enter -> F有
+            engine.reset_buffer();
+            engine.last_committed_word.clear();
+            let mut out = String::new();
+            for ch in "Feof\n".chars() {
+                let r = engine.process_key(ch);
+                out.push_str(&r.committed_chunk);
+            }
+            assert_eq!(out, "F有", "mode={mode}: Feof Enter must be F有");
+
+            // 6. A + mad + Enter -> A沒
+            engine.reset_buffer();
+            engine.last_committed_word.clear();
+            let mut out = String::new();
+            for ch in "Amad\n".chars() {
+                let r = engine.process_key(ch);
+                out.push_str(&r.committed_chunk);
+            }
+            assert_eq!(out, "A沒", "mode={mode}: Amad Enter must be A沒");
+
+            // 7. Regression guard: English sentence context "I am mad " keeps English "mad "
+            engine.reset_buffer();
+            engine.last_committed_word.clear();
+            let mut out = String::new();
+            for ch in "I am mad ".chars() {
+                let r = engine.process_key(ch);
+                out.push_str(&r.committed_chunk);
+            }
+            assert_eq!(out, "I am mad ", "mode={mode}: spaced English 'I am mad ' must stay English");
+
+            // 8. Regression guard: F2A, OK, Shift, Google unchanged
+            for tok in ["F2A", "OK", "Shift", "Google"] {
+                engine.reset_buffer();
+                engine.last_committed_word.clear();
+                let mut out = String::new();
+                for ch in tok.chars() {
+                    let r = engine.process_key(ch);
+                    out.push_str(&r.committed_chunk);
+                }
+                let r = engine.process_key('\n');
+                out.push_str(&r.committed_chunk);
+                assert_eq!(out, tok, "mode={mode}: token {tok} must stay intact");
+            }
+        }
     }
 }
