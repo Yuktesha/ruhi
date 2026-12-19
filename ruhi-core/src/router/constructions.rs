@@ -5858,8 +5858,10 @@ impl TransitionEngine {
                             "使用者" | "人" | "人們" | "民眾" | "大眾" | "百姓" | "市民" | "讀者"
                                 | "消費者" | "客戶" | "用戶" | "家庭" | "企業" | "公司" | "情況"
                                 | "狀況" | "情形" | "狀態" | "水準" | "標準" | "原則" | "規定"
-                                 | "規則" | "做法" | "作法" | "方式" | "方法" | "而言" | "來說"
+                                | "規則" | "做法" | "作法" | "方式" | "方法" | "而言" | "來說"
                                 | "說來" | "看來" | "認為" | "都" | "也" | "會"
+                                | "演算法" | "工具" | "程式" | "系統" | "軟體" | "模型"
+                                | "公式" | "技術" | "架構"
                                 | "開發者" | "工程師" | "玩家" | "設計者" | "管理員" | "新手"
                                 | "老手" | "通常" | "大概" | "可能" | "不會" | "沒有" | "需要"
                         )
@@ -20023,6 +20025,117 @@ impl TransitionEngine {
         bonus.clamp(-35.0, 35.0)
     }
 
+    #[inline(never)]
+    fn slot_d293(&self, ctx: &SubRuleCtx<'_>) -> f64 {
+        let mut bonus = 0.0f64;
+        let curr_word = ctx.curr_word;
+        let prev_word = ctx.prev_word;
+        let right_nodes = ctx.right_nodes_at_end;
+
+        // A. 拓撲結構 III 雙線性鞍點分岔：「的畫面」vs「的話面」
+        if curr_word == "面" && prev_word == "的話" {
+            bonus -= 24.0;
+        } else if curr_word == "畫面" && prev_word == "的" {
+            bonus += 18.0;
+        }
+
+        // B. 拓撲結構 I/III 雙向分岔與雙模態同態：「難用」vs「男用」（含單字拆解路徑 `[難/男] + [用]`）
+        if matches!(curr_word, "難用" | "男用") {
+            let is_male_product = right_nodes.iter().any(|m| Self::is_male_product_right(&m.word));
+            let is_eval_left = Self::is_nanyong_eval_left(prev_word);
+            let is_eval_right = right_nodes.iter().any(|m| Self::is_nanyong_eval_right(&m.word));
+            if is_male_product && !is_eval_left {
+                if curr_word == "男用" {
+                    bonus += 26.0;
+                } else {
+                    bonus -= 22.0;
+                }
+            } else if is_eval_left || is_eval_right {
+                if curr_word == "難用" {
+                    bonus += 20.0;
+                } else {
+                    bonus -= 20.0;
+                }
+            }
+        } else if matches!(curr_word, "難" | "男") {
+            if let Some(yong) = right_nodes.iter().find(|m| m.word == "用") {
+                let after_yong = ctx.dag.get(&yong.end_idx);
+                let is_male_product = after_yong
+                    .is_some_and(|ns| ns.iter().any(|m| Self::is_male_product_right(&m.word)));
+                let is_eval_left = Self::is_nanyong_eval_left(prev_word);
+                let is_eval_right = after_yong
+                    .is_some_and(|ns| ns.iter().any(|m| Self::is_nanyong_eval_right(&m.word)));
+                if is_male_product && !is_eval_left {
+                    if curr_word == "男" {
+                        bonus += 26.0;
+                    } else {
+                        bonus -= 22.0;
+                    }
+                } else if is_eval_left || is_eval_right {
+                    if curr_word == "難" {
+                        bonus += 20.0;
+                    } else {
+                        bonus -= 20.0;
+                    }
+                }
+            }
+        }
+
+        // C. 條件子句分岔：`[主語/否定/假設] + 要 + 的話` vs `藥`（保留 `吃藥的話`/`買藥的話` 不受影響）
+        if matches!(curr_word, "要" | "藥")
+            && Self::is_yao_dehua_left(prev_word)
+            && right_nodes.iter().any(|m| m.word == "的話")
+        {
+            if curr_word == "要" {
+                bonus += 24.0;
+            } else {
+                bonus -= 22.0;
+            }
+        }
+
+        bonus.clamp(-35.0, 35.0)
+    }
+
+    #[inline]
+    fn is_yao_dehua_left(w: &str) -> bool {
+        matches!(
+            w,
+            "你" | "妳" | "我" | "他" | "她" | "你們" | "我們" | "他們"
+                | "大家" | "如果" | "若" | "要是" | "不" | "真的"
+        )
+    }
+
+    #[inline]
+    fn is_male_product_right(w: &str) -> bool {
+        matches!(
+            w,
+            "香水" | "皮夾" | "錢包" | "手錶" | "包包" | "背包" | "公事包"
+                | "廁所" | "盥洗" | "保養" | "保養品" | "洗面乳" | "內衣" | "內褲"
+                | "泳褲" | "泳衣" | "衣服" | "衣物" | "上衣" | "長褲" | "短褲"
+                | "鞋子" | "皮鞋" | "球鞋" | "襪子" | "服飾" | "刮鬍刀" | "精品"
+                | "配件" | "手帕" | "領帶" | "款式" | "專區" | "商品"
+        )
+    }
+
+    #[inline]
+    fn is_nanyong_eval_left(w: &str) -> bool {
+        matches!(
+            w,
+            "很" | "太" | "真" | "超" | "好" | "挺" | "滿" | "蠻" | "更" | "最"
+                | "較" | "頗" | "極" | "有夠" | "有點" | "非常" | "十分" | "相當"
+                | "實在" | "確實" | "真的" | "不太" | "不" | "變得" | "越" | "越來越"
+        )
+    }
+
+    #[inline]
+    fn is_nanyong_eval_right(w: &str) -> bool {
+        matches!(
+            w,
+            "一般" | "演算法" | "方法" | "工具" | "程式" | "規則" | "公式"
+                | "處理" | "解決" | "計算" | "判斷" | "分析" | "得" | "極了"
+        )
+    }
+
     #[inline]
     fn is_bing_serial_verb_right(w: &str) -> bool {
         matches!(
@@ -20375,5 +20488,10 @@ static DISPATCH_SPECS: &[DispatchSlotSpec] = &[
             "扯", "編", "寫", "買", "賣", "找",
         ],
         eval: TransitionEngine::slot_d292,
+    },
+    DispatchSlotSpec {
+        rule_id: "cjk_sub_guard_v099_dehuamian_nanyong",
+        words: &["面", "畫面", "難用", "男用", "難", "男", "要", "藥"],
+        eval: TransitionEngine::slot_d293,
     },
 ];

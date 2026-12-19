@@ -2496,11 +2496,13 @@ impl RuhiSession {
         if resp.action == "commit_enter"
             || (is_explicit_enter && resp.action == "commit" && !resp.committed_chunk.is_empty())
         {
+            self.repair_cross_ascii_circumfix_zai();
             let full = self.take_all_combined(&resp.committed_chunk);
             self.record_committed_if_tail_missing(&full);
             self.flush_user_prefs();
             resp.committed_chunk = full;
         } else if resp.action == "commit_ctrl_enter" {
+            self.repair_cross_ascii_circumfix_zai();
             let tail = resp.committed_chunk.trim_end_matches('\n').to_string();
             let mut full = self.take_all_combined(&tail);
             self.record_committed_if_tail_missing(&full);
@@ -2508,6 +2510,7 @@ impl RuhiSession {
             self.flush_user_prefs();
             resp.committed_chunk = full;
         } else if resp.action == "commit_punctuation" && !resp.committed_chunk.is_empty() {
+            self.repair_cross_ascii_circumfix_zai();
             let (action, committed) = self.apply_punctuation_commit_policy(&resp.committed_chunk);
             resp.action = action;
             resp.committed_chunk = committed;
@@ -2526,12 +2529,152 @@ impl RuhiSession {
             resp.committed_chunk.clear();
             resp.action = "update_preedit".to_string();
         }
+        self.repair_cross_ascii_circumfix_zai();
         self.refresh_live_hc();
         self.snapshot_from_response(&resp)
     }
 
+    /// 拓撲結構 IV：跨 ASCII 專名／平台詞元環綴修復（如「再Google文件中」➔「在Google文件中」）
+    /// 僅修復未手動釘選且讀音為 `ㄗㄞˋ` 之 `'再'`，嚴格排除 `再Google一下` 等動量結構。
+    fn repair_cross_ascii_circumfix_zai(&mut self) {
+        let mut p_chars: Vec<char> = self.pending_compose.chars().collect();
+        let p_len = p_chars.len();
+        self.sync_pending_syllables_len();
+        if p_len == 0 || self.pending_syllables.len() != p_len {
+            return;
+        }
+        let cur = self.pending_cursor.min(p_len);
+        let e_chars: Vec<char> = if self.engine.is_latin_mode
+            || self.engine.is_english_keyboard_mode()
+            || self.engine.inline_longkan_active
+        {
+            Vec::new()
+        } else {
+            self.engine.composed_sentence.chars().collect()
+        };
+
+        let mut comb_chars: Vec<char> = Vec::with_capacity(p_len + e_chars.len());
+        let mut comb_pending_idx: Vec<Option<usize>> = Vec::with_capacity(p_len + e_chars.len());
+        for (i, &c) in p_chars[..cur].iter().enumerate() {
+            comb_chars.push(c);
+            comb_pending_idx.push(Some(i));
+        }
+        for &c in &e_chars {
+            comb_chars.push(c);
+            comb_pending_idx.push(None);
+        }
+        for (i, &c) in p_chars[cur..].iter().enumerate() {
+            comb_chars.push(c);
+            comb_pending_idx.push(Some(cur + i));
+        }
+
+        let is_cjk = |c: char| ('\u{4E00}'..='\u{9FFF}').contains(&c);
+        let is_ascii_word_char =
+            |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+' | '#');
+        let is_loc_post = |c: char| matches!(c, '中' | '裡' | '裏' | '內' | '上' | '下');
+
+        let total = comb_chars.len();
+        let mut changed_indices = Vec::new();
+        for idx in 0..total {
+            if comb_chars[idx] != '再' {
+                continue;
+            }
+            let Some(p_idx) = comb_pending_idx[idx] else {
+                continue;
+            };
+            if self.pending_pinned.contains(&p_idx) {
+                continue;
+            }
+            if self.pending_syllables[p_idx].as_deref() != Some("ㄗㄞˋ") {
+                continue;
+            }
+
+            let mut j = idx + 1;
+            if j < total && comb_chars[j] == ' ' {
+                j += 1;
+            }
+            // 1. 必須緊接一段 ASCII 專名詞元（長度 1..=24，字母開頭）
+            if j >= total || !comb_chars[j].is_ascii_alphabetic() {
+                continue;
+            }
+            let tok_start = j;
+            while j < total && is_ascii_word_char(comb_chars[j]) && (j - tok_start) < 24 {
+                j += 1;
+            }
+            if j == tok_start {
+                continue;
+            }
+            // 允許單次空格串接第二段 ASCII 名稱（如 `Windows 11`、`Google Docs`）
+            if j + 1 < total && comb_chars[j] == ' ' && comb_chars[j + 1].is_ascii_alphanumeric() {
+                let tok2_start = j + 1;
+                j += 1;
+                while j < total && is_ascii_word_char(comb_chars[j]) && (j - tok2_start) < 16 {
+                    j += 1;
+                }
+            }
+            // 允許英文專名後接至多一個半形空白
+            if j < total && comb_chars[j] == ' ' {
+                j += 1;
+            }
+            // 2. 掃描 0..=4 個一般漢字後檢視是否落入處所／容器後置詞（嚴格排除 `一下/一次/一回/一遍/一趟` 等動量補語）
+            let mut matched = false;
+            let mut noun_end = j;
+            let mut steps = 0usize;
+            while noun_end < total && steps <= 4 {
+                let ch = comb_chars[noun_end];
+                if !is_cjk(ch) {
+                    break;
+                }
+                if ch == '一'
+                    && noun_end + 1 < total
+                    && matches!(comb_chars[noun_end + 1], '下' | '次' | '回' | '遍' | '趟')
+                {
+                    break;
+                }
+                if is_loc_post(ch) {
+                    // 保護「再Google上一下」類？要求前面不可為孤立「一」
+                    let prev_is_yi = noun_end > j && comb_chars[noun_end - 1] == '一';
+                    if !prev_is_yi {
+                        matched = true;
+                    }
+                    break;
+                }
+                if matches!(ch, '之' | '當')
+                    && noun_end + 1 < total
+                    && matches!(comb_chars[noun_end + 1], '中' | '內' | '上')
+                {
+                    matched = true;
+                    break;
+                }
+                noun_end += 1;
+                steps += 1;
+            }
+            if matched {
+                p_chars[p_idx] = '在';
+                changed_indices.push(p_idx);
+            }
+        }
+
+        if !changed_indices.is_empty() {
+            self.pending_compose = p_chars.iter().collect();
+            for p_idx in changed_indices {
+                for seg in &mut self.pending_segments {
+                    if p_idx >= seg.0 && p_idx < seg.1 {
+                        let local = p_idx - seg.0;
+                        let mut seg_chars: Vec<char> = seg.2.chars().collect();
+                        if local < seg_chars.len() && seg_chars[local] == '再' {
+                            seg_chars[local] = '在';
+                            seg.2 = seg_chars.into_iter().collect();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn re_evaluate_joint_pending_and_engine(&mut self) {
         let _ = self.re_evaluate_joint_pending_and_engine_inner(false);
+        self.repair_cross_ascii_circumfix_zai();
     }
 
     /// 跨「engine 正在組字區」與「pending_compose 前後上下文」執行連續音節區間聯合 Viterbi 求解；
@@ -5059,6 +5202,7 @@ impl RuhiSession {
     pub fn commit_all(&mut self) -> RuhiSessionSnapshot {
         self.last_status_message.clear();
         self.clear_live_hc();
+        self.repair_cross_ascii_circumfix_zai();
         let committed = self.flush_pending_text();
         let action = if committed.is_empty() {
             "none"
@@ -7548,6 +7692,86 @@ pub(crate) mod tests {
             "應精準選中第 2 頁候選詞 `{expected_page2_word}`，實得 composed=`{}`, committed=`{}`",
             picked.composed,
             picked.committed_chunk
+        );
+    }
+
+    #[test]
+    fn test_cross_ascii_circumfix_zai_google_wenjianzhong_and_not_zai_google_yixia() {
+        let Some(data_dir) = repo_data_dir() else {
+            return;
+        };
+        let tmp_dir = new_temp_user_dir("cross_ascii_zai");
+        let mut cfg = RuhiSessionConfig::default();
+        cfg.chinese_keyboard_mode = "standard".to_string();
+        cfg.initial_keyboard_mode = "standard".to_string();
+        cfg.user_data_dir = tmp_dir.to_string_lossy().to_string();
+        let mut sess = RuhiSession::new(&data_dir, cfg);
+        isolate_session_user_dir(&mut sess, &tmp_dir);
+        sess.ensure_runtime_bindings();
+
+        // 1. 模擬「順手回報如喜再」+ `Google` 已進 pending_compose，接續輸入「文件中可以使用游標跟隨的畫面」
+        sess.pending_compose = "順手回報如喜再Google".to_string();
+        sess.pending_cursor = sess.pending_compose.chars().count();
+        sess.pending_syllables = vec![
+            Some("ㄕㄨㄣˋ".to_string()),
+            Some("ㄕㄡˇ".to_string()),
+            Some("ㄏㄨㄟˊ".to_string()),
+            Some("ㄅㄠˋ".to_string()),
+            Some("ㄖㄨˊ".to_string()),
+            Some("ㄒㄧˇ".to_string()),
+            Some("ㄗㄞˋ".to_string()),
+            None, None, None, None, None, None,
+        ];
+        sess.pending_segments = vec![(6, 7, "再".to_string(), "ㄗㄞˋ".to_string())];
+        sess.pending_pinned.clear();
+        for ch in "jp6ru045j/ ".chars() {
+            let _ = sess.process_key_str(&ch.to_string());
+        }
+        let res = sess.commit_all();
+        assert!(
+            res.committed_chunk.starts_with("順手回報如喜在Google文件中")
+                || sess.pending_compose.starts_with("順手回報如喜在Google文件中"),
+            "跨 ASCII 環綴應自動修復為「在Google文件中」，實得 committed=`{}`, pending=`{}`",
+            res.committed_chunk,
+            sess.pending_compose
+        );
+
+        // 2. 對比守門：「先查完再Google一下」絕不可誤改為「在」
+        let _ = sess.reset();
+        sess.pending_compose = "先查完再Google一下".to_string();
+        sess.pending_cursor = sess.pending_compose.chars().count();
+        sess.pending_syllables = vec![
+            Some("ㄒㄧㄢ".to_string()),
+            Some("ㄔㄚˊ".to_string()),
+            Some("ㄨㄢˊ".to_string()),
+            Some("ㄗㄞˋ".to_string()),
+            None, None, None, None, None, None,
+            Some("ㄧˊ".to_string()),
+            Some("ㄒㄧㄚˋ".to_string()),
+        ];
+        sess.pending_pinned.clear();
+        sess.repair_cross_ascii_circumfix_zai();
+        assert_eq!(
+            sess.pending_compose, "先查完再Google一下",
+            "「再Google一下」屬動量結構，絕不可誤改為「在」"
+        );
+
+        // 3. 釘選守門：手動釘選「再」絕不可被自動覆寫
+        sess.pending_compose = "再Google文件中".to_string();
+        sess.pending_cursor = sess.pending_compose.chars().count();
+        sess.pending_syllables = vec![
+            Some("ㄗㄞˋ".to_string()),
+            None, None, None, None, None, None,
+            Some("ㄨㄣˊ".to_string()),
+            Some("ㄐㄧㄢˋ".to_string()),
+            Some("ㄓㄨㄥ".to_string()),
+        ];
+        sess.pending_pinned.clear();
+        sess.pending_pinned.insert(0);
+        sess.repair_cross_ascii_circumfix_zai();
+        assert_eq!(
+            sess.pending_compose, "再Google文件中",
+            "使用者手動釘選之「再」絕不可被覆寫"
         );
     }
 }

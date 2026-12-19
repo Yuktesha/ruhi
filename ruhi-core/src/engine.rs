@@ -31935,4 +31935,129 @@ mod tests {
 
         let _ = std::fs::remove_file(&tmp_prefs);
     }
+
+    #[test]
+    fn test_dehuamian_and_nanyong_contrastives_std_and_hsu() {
+        let mut engine = RuhiEngine::new();
+        let bopomofo_to_std_keys = |bpms: &[&str]| -> String {
+            let mut s = String::new();
+            for b in bpms {
+                let syl = crate::fsm::HsuSyllable::from_bopomofo_display(b).expect(b);
+                if !syl.initial.is_empty() {
+                    let ik = match syl.initial.as_str() {
+                        "ㄅ" => '1', "ㄆ" => 'q', "ㄇ" => 'a', "ㄈ" => 'z',
+                        "ㄉ" => '2', "ㄊ" => 'w', "ㄋ" => 's', "ㄌ" => 'x',
+                        "ㄍ" => 'e', "ㄎ" => 'd', "ㄏ" => 'c',
+                        "ㄐ" => 'r', "ㄑ" => 'f', "ㄒ" => 'v',
+                        "ㄓ" => '5', "ㄔ" => 't', "ㄕ" => 'g', "ㄖ" => 'b',
+                        "ㄗ" => 'y', "ㄘ" => 'h', "ㄙ" => 'n',
+                        _ => panic!("unknown std initial {}", syl.initial),
+                    };
+                    s.push(ik);
+                }
+                if !syl.medial.is_empty() {
+                    let mk = match syl.medial.as_str() {
+                        "ㄧ" => 'u', "ㄨ" => 'j', "ㄩ" => 'm',
+                        _ => panic!("unknown std medial {}", syl.medial),
+                    };
+                    s.push(mk);
+                }
+                if !syl.final_part.is_empty() {
+                    let fk = match syl.final_part.as_str() {
+                        "ㄚ" => '8', "ㄛ" => 'i', "ㄜ" => 'k', "ㄝ" => ',',
+                        "ㄞ" => '9', "ㄟ" => 'o', "ㄠ" => 'l', "ㄡ" => '.',
+                        "ㄢ" => '0', "ㄣ" => 'p', "ㄤ" => ';', "ㄥ" => '/',
+                        "ㄦ" => '-',
+                        _ => panic!("unknown std final {}", syl.final_part),
+                    };
+                    s.push(fk);
+                }
+                let tk = match syl.tone {
+                    '1' => ' ', '2' => '6', '3' => '3', '4' => '4', '5' => '7',
+                    _ => ' ',
+                };
+                s.push(tk);
+            }
+            s
+        };
+        let bopomofo_to_hsu_keys = |bpms: &[&str]| -> String {
+            let mut s = String::new();
+            for b in bpms {
+                let syl = crate::fsm::HsuSyllable::from_bopomofo_display(b).expect(b);
+                if !syl.initial.is_empty() {
+                    let ik = match syl.initial.as_str() {
+                        "ㄅ" => 'b', "ㄆ" => 'p', "ㄇ" => 'm', "ㄈ" => 'f',
+                        "ㄉ" => 'd', "ㄊ" => 't', "ㄋ" => 'n', "ㄌ" => 'l',
+                        "ㄍ" => 'g', "ㄎ" => 'k', "ㄏ" => 'h',
+                        "ㄓ" | "ㄐ" => 'j', "ㄔ" | "ㄑ" => 'v', "ㄕ" | "ㄒ" => 'c',
+                        "ㄖ" => 'r', "ㄗ" => 'z', "ㄘ" => 'a', "ㄙ" => 's',
+                        _ => panic!("unknown hsu initial {}", syl.initial),
+                    };
+                    s.push(ik);
+                }
+                if !syl.medial.is_empty() {
+                    let mk = match syl.medial.as_str() {
+                        "ㄧ" => 'e', "ㄨ" => 'x', "ㄩ" => 'u',
+                        _ => panic!("unknown hsu medial {}", syl.medial),
+                    };
+                    s.push(mk);
+                }
+                if !syl.final_part.is_empty() {
+                    let fk = match syl.final_part.as_str() {
+                        "ㄚ" => 'y', "ㄛ" => 'h', "ㄜ" => 'g', "ㄝ" => 'e',
+                        "ㄞ" => 'i', "ㄟ" => 'a', "ㄠ" => 'w', "ㄡ" => 'o',
+                        "ㄢ" => 'm', "ㄣ" => 'n', "ㄤ" => 'k', "ㄥ" | "ㄦ" => 'l',
+                        _ => panic!("unknown hsu final {}", syl.final_part),
+                    };
+                    s.push(fk);
+                }
+                let tk = match syl.tone {
+                    '1' => ' ', '2' => 'd', '3' => 'f', '4' => 'j', '5' => 's',
+                    _ => ' ',
+                };
+                s.push(tk);
+            }
+            s
+        };
+
+        let cases: &[(&[&str], &str)] = &[
+            (
+                &["ㄎㄜˇ", "ㄧˇ", "ㄕˇ", "ㄩㄥˋ", "ㄧㄡˊ", "ㄅㄧㄠ", "ㄍㄣ", "ㄙㄨㄟˊ", "˙ㄉㄜ", "ㄏㄨㄚˋ", "ㄇㄧㄢˋ"],
+                "可以使用游標跟隨的畫面",
+            ),
+            (&["ㄏㄣˇ", "ㄑㄧㄥ", "ㄔㄨˇ", "˙ㄉㄜ", "ㄏㄨㄚˋ", "ㄇㄧㄢˋ"], "很清楚的畫面"),
+            (&["ㄖㄨˊ", "ㄍㄨㄛˇ", "ㄋㄧˇ", "ㄧㄠˋ", "˙ㄉㄜ", "ㄏㄨㄚˋ"], "如果你要的話"),
+            (&["ㄖㄨˊ", "ㄍㄨㄛˇ", "ㄋㄧˇ", "ㄒㄩ", "ㄧㄠˋ", "˙ㄉㄜ", "ㄏㄨㄚˋ"], "如果你需要的話"),
+            (&["ㄔ", "ㄧㄠˋ", "˙ㄉㄜ", "ㄏㄨㄚˋ"], "吃藥的話"),
+            (
+                &["ㄑㄩㄝˋ", "ㄕˊ", "ㄏㄣˇ", "ㄋㄢˊ", "ㄩㄥˋ", "ㄧˋ", "ㄅㄢ", "ㄧㄢˇ", "ㄙㄨㄢˋ", "ㄈㄚˇ", "ㄔㄨˇ", "ㄌㄧˇ"],
+                "確實很難用一般演算法處理",
+            ),
+            (&["ㄓㄜˋ", "˙ㄍㄜ", "ㄍㄨㄥ", "ㄐㄩˋ", "ㄏㄣˇ", "ㄋㄢˊ", "ㄩㄥˋ"], "這個工具很難用"),
+            (&["ㄋㄢˊ", "ㄩㄥˋ", "ㄒㄧㄤ", "ㄕㄨㄟˇ"], "男用香水"),
+            (&["ㄋㄢˊ", "ㄩㄥˋ", "ㄆㄧˊ", "ㄐㄧㄚˊ"], "男用皮夾"),
+            (&["ㄋㄢˊ", "ㄩㄥˋ", "ㄘㄜˋ", "ㄙㄨㄛˇ"], "男用廁所"),
+        ];
+
+        for &(mode, use_hsu) in &[("hsu", true), ("standard", false)] {
+            engine.set_keyboard_mode(mode);
+            for &(bpms, expected) in cases {
+                engine.reset_buffer();
+                engine.last_committed_word.clear();
+                let keys = if use_hsu {
+                    bopomofo_to_hsu_keys(bpms)
+                } else {
+                    bopomofo_to_std_keys(bpms)
+                };
+                let mut out = String::new();
+                for ch in keys.chars() {
+                    let r = engine.process_key(ch);
+                    out.push_str(&r.committed_chunk);
+                }
+                let r_enter = engine.process_key('\n');
+                out.push_str(&r_enter.committed_chunk);
+                assert_eq!(out, expected, "mode={mode}: expected `{expected}`, got `{out}`");
+            }
+        }
+    }
 }
