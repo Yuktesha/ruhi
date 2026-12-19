@@ -7774,4 +7774,55 @@ pub(crate) mod tests {
             "使用者手動釘選之「再」絕不可被覆寫"
         );
     }
+
+    #[test]
+    fn test_session_auto_mode_f2a_and_f2_followed_by_chinese_or_any_key() {
+        let Some(data_dir) = repo_data_dir() else {
+            return;
+        };
+        let tmp_dir = new_temp_user_dir("auto_mode_f2a");
+        let mut cfg = RuhiSessionConfig::default();
+        cfg.chinese_keyboard_mode = "auto".to_string();
+        cfg.initial_keyboard_mode = "auto".to_string();
+        cfg.enable_mixed_english = true;
+        cfg.user_data_dir = tmp_dir.to_string_lossy().to_string();
+        let mut sess = RuhiSession::new(&data_dir, cfg);
+        isolate_session_user_dir(&mut sess, &tmp_dir);
+        sess.ensure_runtime_bindings();
+
+        // 1. F -> 2 -> A -> Enter
+        let _ = sess.process_key_str("F");
+        let _ = sess.process_key_str("2");
+        let snap = sess.process_key_str("A");
+        assert_eq!(snap.composed, "F2A", "typing A after F2 must keep F2");
+        let res = sess.process_key_str("Enter");
+        assert_eq!(res.committed_chunk, "F2A");
+
+        // 2. F -> 2 -> h n f (很) -> Enter
+        let _ = sess.reset();
+        let mut committed = String::new();
+        for k in ["F", "2", "h", "n", "f"] {
+            let s = sess.process_key_str(k);
+            committed.push_str(&s.committed_chunk);
+        }
+        let end = sess.process_key_str("Enter");
+        committed.push_str(&end.committed_chunk);
+        assert_eq!(committed, "F2很", "F2 followed by Chinese must preserve F2");
+
+        // 3. 我 (x h f) -> F -> 2 -> A -> Enter
+        let _ = sess.reset();
+        let mut committed = String::new();
+        for k in ["x", "h", "f", "F", "2", "A"] {
+            let s = sess.process_key_str(k);
+            committed.push_str(&s.committed_chunk);
+        }
+        assert_eq!(
+            format!("{}{}", committed, sess.get_state().composed),
+            "我F2A",
+            "Chinese followed by F2A must preserve both"
+        );
+        let end = sess.process_key_str("Enter");
+        committed.push_str(&end.committed_chunk);
+        assert_eq!(committed, "我F2A");
+    }
 }

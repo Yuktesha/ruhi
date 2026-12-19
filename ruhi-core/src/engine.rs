@@ -10366,6 +10366,16 @@ impl RuhiEngine {
                 if self.try_auto_switch_to_standard_on_key(key) {
                     return self.build_response("update_preedit", "");
                 }
+                if self.is_latin_mode {
+                    self.raw_ascii_buffer.push(key);
+                    let _ = self.western.process_key(key);
+                    let formatted = self.format_latin_for_width(&self.raw_ascii_buffer);
+                    self.composed_sentence = formatted.clone();
+                    self.sentence_chars = self.composed_sentence.chars().map(|c| c.to_string()).collect();
+                    self.cursor_pos = self.composed_sentence.chars().count();
+                    self.current_candidates = vec![formatted];
+                    return self.build_response("update_preedit", "");
+                }
                 // 一般打字模式：數字與小數點／百分比／算術符號直接納入全句中，絕不擅自竄改前文字詞！
                 if self.fsm.has_pending() {
                     self.fsm.commit_current('1');
@@ -32059,5 +32069,86 @@ mod tests {
                 assert_eq!(out, expected, "mode={mode}: expected `{expected}`, got `{out}`");
             }
         }
+    }
+
+    #[test]
+    fn test_auto_mode_latin_digit_continuation_f2a_and_followups() {
+        let mut engine = RuhiEngine::new();
+        for mode in ["auto", "hsu"] {
+            engine.set_keyboard_mode(mode);
+            engine.enable_mixed_english = true;
+
+            // 1. F -> 2 -> A -> Enter
+            engine.reset_buffer();
+            engine.last_committed_word.clear();
+            let _ = engine.process_key('F');
+            assert_eq!(engine.get_display_text(), "F", "mode={mode}: after F");
+            let _ = engine.process_key('2');
+            assert_eq!(engine.get_display_text(), "F2", "mode={mode}: after F2");
+            let _ = engine.process_key('A');
+            assert_eq!(engine.get_display_text(), "F2A", "mode={mode}: after F2A");
+            let r = engine.process_key('\n');
+            assert_eq!(r.committed_chunk, "F2A", "mode={mode}: enter F2A");
+
+            // 2. F -> 2 -> ' '
+            engine.reset_buffer();
+            engine.last_committed_word.clear();
+            let _ = engine.process_key('F');
+            let _ = engine.process_key('2');
+            let r = engine.process_key(' ');
+            assert_eq!(r.committed_chunk, "F2 ", "mode={mode}: space after F2");
+
+            // 3. F -> 2 -> ','
+            engine.reset_buffer();
+            engine.last_committed_word.clear();
+            let _ = engine.process_key('F');
+            let _ = engine.process_key('2');
+            let r = engine.process_key(',');
+            assert_eq!(r.committed_chunk, "F2，", "mode={mode}: comma after F2");
+
+            // 4. F -> 2 -> Backspace -> 3 -> A -> Enter
+            engine.reset_buffer();
+            engine.last_committed_word.clear();
+            let _ = engine.process_key('F');
+            let _ = engine.process_key('2');
+            let _ = engine.process_key('\x08');
+            assert_eq!(engine.get_display_text(), "F", "mode={mode}: after backspace from F2");
+            let _ = engine.process_key('3');
+            let _ = engine.process_key('A');
+            let r = engine.process_key('\n');
+            assert_eq!(r.committed_chunk, "F3A", "mode={mode}: enter F3A");
+
+            // 5. V -> 2 -> '.' -> '0' -> Enter
+            engine.reset_buffer();
+            engine.last_committed_word.clear();
+            let _ = engine.process_key('V');
+            let _ = engine.process_key('2');
+            let _ = engine.process_key('.');
+            let _ = engine.process_key('0');
+            let r = engine.process_key('\n');
+            assert_eq!(r.committed_chunk, "V2.0", "mode={mode}: enter V2.0");
+
+            // 6. F -> 2 -> h n f (很) -> Enter
+            engine.reset_buffer();
+            engine.last_committed_word.clear();
+            let mut out = String::new();
+            for ch in ['F', '2', 'h', 'n', 'f', '\n'] {
+                let r = engine.process_key(ch);
+                out.push_str(&r.committed_chunk);
+            }
+            assert_eq!(out, "F2很", "mode={mode}: F2 followed by 很");
+        }
+
+        // 7. Regression guard in auto mode: lowercase Standard Daikien zj4 -> not latin, not "zj4"
+        engine.set_keyboard_mode("auto");
+        engine.enable_mixed_english = true;
+        engine.reset_buffer();
+        engine.last_committed_word.clear();
+        let _ = engine.process_key('z');
+        let _ = engine.process_key('j');
+        let _ = engine.process_key('4');
+        assert!(!engine.is_latin_mode, "auto mode zj4 must switch to Standard Daikien");
+        let r = engine.process_key('\n');
+        assert_ne!(r.committed_chunk, "zj4", "auto mode zj4 must decode as Chinese");
     }
 }
