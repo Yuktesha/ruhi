@@ -5264,7 +5264,35 @@ impl RuhiSession {
             let byte_idx = Self::char_to_byte_idx(&self.pending_compose, self.pending_cursor);
             let left_slice = &self.pending_compose[..byte_idx];
             if self.fed_left_ctx_signature != left_slice {
-                self.engine.record_committed(left_slice);
+                let target_slice = if !self.fed_left_ctx_signature.is_empty() {
+                    left_slice
+                        .strip_prefix(&self.fed_left_ctx_signature)
+                        .unwrap_or(left_slice)
+                } else {
+                    left_slice
+                };
+                if !target_slice.is_empty() {
+                    let clean: String = target_slice
+                        .chars()
+                        .filter(|&c| !c.is_control() && c != '\t')
+                        .collect();
+                    let already_recorded = if clean.is_empty() {
+                        true
+                    } else {
+                        let tail_cnt = clean.chars().count().min(48);
+                        let tail: String = clean
+                            .chars()
+                            .skip(clean.chars().count() - tail_cnt)
+                            .collect();
+                        ruhi::router::neural_reranker::get_committed_context(
+                            self.current_engine_addr(),
+                        )
+                        .is_some_and(|ex| ex.ends_with(&tail))
+                    };
+                    if !already_recorded {
+                        self.engine.record_committed(target_slice);
+                    }
+                }
                 self.fed_left_ctx_signature = left_slice.to_string();
             }
         }
@@ -8448,6 +8476,152 @@ pub(crate) mod tests {
             s_end.committed_chunk.contains("有A沒有B"),
             "Amad homocode selection must never poison '有A沒有B', got {:?}",
             s_end.committed_chunk
+        );
+    }
+
+    #[test]
+    fn test_homocode_amad_after_hanzi_with_live_config_261220() {
+        let Some(data_dir) = repo_data_dir() else {
+            return;
+        };
+        let tmp_dir = new_temp_user_dir("homocode_amad_live_config");
+        let _ = std::fs::write(
+            tmp_dir.join("user_western_prefs.json"),
+            r#"{"version":1,"entries":{"a":{"candidates":[{"surface":"Á","count":2,"updated_at":1797743996}],"updated_at":1797743996}}}"#,
+        );
+        let cfg_json = format!(
+            r#"{{
+                "initial_keyboard_mode": "auto",
+                "enabled_keyboard_modes": ["auto", "english", "hsu"],
+                "western_languages": ["en", "sa_am"],
+                "enable_mixed_english": true,
+                "mixed_english_mode": "contextual_stream",
+                "mixed_english_min_len": 4,
+                "punctuation_commit_mode": "C",
+                "space_behavior": "space_only",
+                "user_data_dir": "{}"
+            }}"#,
+            tmp_dir.to_string_lossy().replace('\\', "\\\\")
+        );
+        let mut sess = RuhiSession::from_config_json(&data_dir, &cfg_json);
+        isolate_session_user_dir(&mut sess, &tmp_dir);
+
+        let keys = "agjcj:xhfgn cen rnjcjdgso jo vel nemdAmade vef";
+        for ch in keys.chars() {
+            let k = if ch == ' ' {
+                "space".to_string()
+            } else {
+                ch.to_string()
+            };
+            sess.process_key_str(&k);
+        }
+        let state = sess.get_state();
+        assert_eq!(
+            state.composed, "測試：我跟新認識的歐洲青年A沒一起",
+            "expected '測試：我跟新認識的歐洲青年A沒一起', got {:?}",
+            state.composed
+        );
+
+        let a_idx = state
+            .composed
+            .chars()
+            .position(|c| c == 'A')
+            .expect("expected 'A' in composed sentence");
+        sess.set_cursor_position(a_idx);
+        let snap_down = sess.process_key_str("Down");
+        assert_eq!(
+            snap_down.candidates.first().map(|s| s.as_str()),
+            Some("Amad"),
+            "expected 'Amad' at index 0 when pressing ↓ on 'A', got {:?}",
+            snap_down.candidates
+        );
+        let snap_amad = sess.select_candidate(0);
+        assert_eq!(
+            snap_amad.composed, "測試：我跟新認識的歐洲青年Amad一起",
+            "expected Amad selection -> '測試：我跟新認識的歐洲青年Amad一起', got {:?}",
+            snap_amad.composed
+        );
+        sess.set_cursor_position(a_idx);
+        let snap_down_amad = sess.process_key_str("Down");
+        let a_mei_idx = snap_down_amad
+            .candidates
+            .iter()
+            .position(|c| c == "A沒")
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected 'A沒' on round-trip ↓ over 'Amad', got {:?}",
+                    snap_down_amad.candidates
+                )
+            });
+        let snap_restored = sess.select_candidate(a_mei_idx);
+        assert_eq!(snap_restored.composed, "測試：我跟新認識的歐洲青年A沒一起");
+
+        // Also test known capitalized word `Taiwan` followed directly by `e ` (`一`) + `vef` (`起`)
+        let _ = sess.reset();
+        for ch in "Taiwane vef".chars() {
+            let k = if ch == ' ' {
+                "space".to_string()
+            } else {
+                ch.to_string()
+            };
+            sess.process_key_str(&k);
+        }
+        let tw_state = sess.get_state();
+        assert_eq!(
+            tw_state.composed, "Taiwan一起",
+            "expected 'Taiwan一起', got {:?}",
+            tw_state.composed
+        );
+    }
+
+    #[test]
+    fn test_multi_clause_oov_western_word_recorded_once_261220() {
+        let Some(data_dir) = repo_data_dir() else {
+            return;
+        };
+        let tmp_dir = new_temp_user_dir("multi_clause_oov_once");
+        let cfg_json = format!(
+            r#"{{
+                "initial_keyboard_mode": "auto",
+                "enabled_keyboard_modes": ["auto", "english", "hsu"],
+                "western_languages": ["en", "sa_am"],
+                "enable_mixed_english": true,
+                "mixed_english_mode": "contextual_stream",
+                "mixed_english_min_len": 4,
+                "punctuation_commit_mode": "C",
+                "space_behavior": "space_only",
+                "user_data_dir": "{}"
+            }}"#,
+            tmp_dir.to_string_lossy().replace('\\', "\\\\")
+        );
+        let mut sess = RuhiSession::from_config_json(&data_dir, &cfg_json);
+        isolate_session_user_dir(&mut sess, &tmp_dir);
+
+        // 4 clauses containing genuine OOV personal name "Yuktesha"
+        let keys = "agjcj:xhfrnjcjYuktesha,ty hnfcehmdtifxmd,cefxyf e hofvjdlid,dyfjydxh hxmcelftym .";
+        for ch in keys.chars() {
+            let k = if ch == ' ' {
+                "space".to_string()
+            } else {
+                ch.to_string()
+            };
+            sess.process_key_str(&k);
+        }
+        let committed = sess.process_key_str("Enter");
+        assert!(
+            committed.committed_chunk.contains("Yuktesha"),
+            "expected committed sentence to contain 'Yuktesha', got {:?}",
+            committed.committed_chunk
+        );
+        let prefs_raw = std::fs::read_to_string(tmp_dir.join("user_western_prefs.json"))
+            .expect("expected user_western_prefs.json to exist");
+        let prefs_val: serde_json::Value = serde_json::from_str(&prefs_raw).unwrap();
+        let yuktesha_count = prefs_val["entries"]["yuktesha"]["candidates"][0]["count"]
+            .as_u64()
+            .unwrap_or(0);
+        assert_eq!(
+            yuktesha_count, 1,
+            "expected 'yuktesha' count == 1 across 4 clauses, got {yuktesha_count} | prefs={prefs_raw}"
         );
     }
 }

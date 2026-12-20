@@ -7961,6 +7961,36 @@ impl RuhiEngine {
         let has_prior_confirmed_chinese = !self.fsm.syllables.is_empty()
             && !self.composed_sentence.is_empty()
             && self.fsm.raw_keys.len() > self.raw_ascii_buffer.len();
+        if has_prior_confirmed_chinese {
+            return false;
+        }
+        // 單一大寫縮寫無空白切出後（如 `F` + `mad` + `e ` ➔ `F沒一`），`!prior_was_english` 且
+        // 前段為「明確聲調高頻單字」＋「未結算一聲介音/韻母」時，絕不讓英文詞 `made` 覆寫中文組字
+        if for_space
+            && !self.prior_was_english
+            && !self.fsm.is_standard_layout
+            && matches!(self.keyboard_mode.as_str(), "hsu" | "auto")
+            && self.last_committed_word.len() == 1
+            && self.last_committed_word.as_bytes()[0].is_ascii_uppercase()
+            && self.fsm.syllables.len() == 1
+            && self.fsm.has_pending()
+            && !self.fsm.has_invalid_pending()
+            && !self.fsm.has_invalid_syllable()
+        {
+            let first_bpm = self.fsm.syllables[0].bopomofo_display();
+            let first_tone_explicit = self.fsm.syllables[0].tone != '1';
+            let mut has_hi_char = false;
+            if first_tone_explicit {
+                self.lexicon.for_each_bopomofo_match(&first_bpm, true, |e| {
+                    if !has_hi_char && e.word.chars().count() == 1 && e.weight >= 700 {
+                        has_hi_char = true;
+                    }
+                });
+            }
+            if has_hi_char {
+                return false;
+            }
+        }
         let is_pending_single_syllable =
             (self.fsm.syllables.is_empty() || has_prior_confirmed_chinese)
                 && self.fsm.has_pending()
@@ -8196,7 +8226,16 @@ impl RuhiEngine {
                 && (is_common_abbrev || en_weight >= 50.0)
                 && max_single_weight < 400
                 && (!tail_had_pending || max_single_weight < 250);
+            let is_explicit_hsu_plus_pending_first_tone = !self.prior_was_english
+                && trailing_space
+                && !self.fsm.is_standard_layout
+                && matches!(self.keyboard_mode.as_str(), "hsu" | "auto")
+                && tail_had_pending
+                && tail_syls.len() == 2
+                && !first_tail_slot_implicit
+                && max_single_weight >= 700;
             if !effective_crosses_prefix
+                && !is_explicit_hsu_plus_pending_first_tone
                 && ((tail_syls.len() >= 2 && !tail_has_compound) || allow_single_syl_space_en)
             {
                 let tail_owned = crate::router::gold_universal::canonicalize_rescued_english_token(tail);
@@ -8399,11 +8438,8 @@ impl RuhiEngine {
         self.record_committed(&prior_upper);
         self.is_latin_mode = false;
         self.prior_was_english = false;
-        self.raw_ascii_buffer = zh_tail.to_string();
+        self.raw_ascii_buffer.clear();
         self.western.reset();
-        for ch in zh_tail.chars() {
-            let _ = self.western.process_key(ch);
-        }
         self.fsm.reset();
         for ch in zh_tail.chars() {
             let _ = self.fsm.parse_hsu_key(ch);
@@ -32599,7 +32635,24 @@ mod tests {
             }
             assert_eq!(out, "A沒", "mode={mode}: Amad Enter must be A沒");
 
-            // 7. Regression guard: English sentence context "I am mad " keeps English "mad "
+            // 6b. A + mad + e + Space + vef + Enter -> A沒一起 (and F + mad + e + Space + vef + Enter -> F沒一起)
+            for (seq, expected) in [
+                ("Amade vef\n", "A沒一起"),
+                ("Fmade vef\n", "F沒一起"),
+                ("ty made veflid\n", "他沒一起來"),
+            ] {
+                engine.reset_buffer();
+                engine.last_committed_word.clear();
+                engine.prior_was_english = false;
+                let mut out = String::new();
+                for ch in seq.chars() {
+                    let r = engine.process_key(ch);
+                    out.push_str(&r.committed_chunk);
+                }
+                assert_eq!(out, expected, "mode={mode}: seq={seq:?} must be {expected:?}");
+            }
+
+            // 7. Regression guard: English sentence context "I am mad " keeps English "mad " and standalone "made " / "made for " stay English
             engine.reset_buffer();
             engine.last_committed_word.clear();
             let mut out = String::new();
@@ -32608,6 +32661,18 @@ mod tests {
                 out.push_str(&r.committed_chunk);
             }
             assert_eq!(out, "I am mad ", "mode={mode}: spaced English 'I am mad ' must stay English");
+
+            for en_seq in ["made ", "made for "] {
+                engine.reset_buffer();
+                engine.last_committed_word.clear();
+                engine.prior_was_english = false;
+                let mut out = String::new();
+                for ch in en_seq.chars() {
+                    let r = engine.process_key(ch);
+                    out.push_str(&r.committed_chunk);
+                }
+                assert_eq!(out, en_seq, "mode={mode}: standalone {en_seq:?} must stay English");
+            }
 
             // 8. Regression guard: F2A, OK, Shift, Google unchanged
             for tok in ["F2A", "OK", "Shift", "Google"] {

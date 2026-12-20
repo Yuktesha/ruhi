@@ -499,6 +499,7 @@ impl WesternEngine {
             || tok_lower.contains("qq")
             || tok_lower.contains("xx")
             || tok_lower.contains("ww")
+            || tok_lower.contains("jlj")
     }
 
     fn is_branded_mixed_case(tok: &str) -> bool {
@@ -554,8 +555,114 @@ impl WesternEngine {
             && probe_fsm.syllables[0].is_mandarin_valid()
     }
 
+    /// 嚴格解析小寫尾綴是否由許氏雙拼之「明確聲調鍵 (`d`/`f`/`j`/`s`)」組成，且零隱式結算、零非法音節。
+    /// 回傳 `(explicit_tone_commits, has_pending)`。
+    fn parse_strict_explicit_hsu_tail(tail: &str) -> Option<(usize, bool)> {
+        if tail.is_empty() || !tail.is_ascii() || !tail.bytes().all(|b| b.is_ascii_lowercase()) {
+            return None;
+        }
+        let mut probe_fsm = crate::fsm::HsuFSM::new();
+        let mut explicit_tone_commits = 0usize;
+        let mut implicit_commits = 0usize;
+        for ch in tail.chars() {
+            let prev_syls = probe_fsm.syllables.len();
+            if !probe_fsm.parse_hsu_key(ch) {
+                return None;
+            }
+            if probe_fsm.syllables.len() > prev_syls {
+                if matches!(ch, 'd' | 'f' | 'j' | 's') && !probe_fsm.has_pending() {
+                    explicit_tone_commits += 1;
+                } else {
+                    implicit_commits += 1;
+                }
+            }
+        }
+        if implicit_commits != 0
+            || explicit_tone_commits == 0
+            || probe_fsm.has_invalid_syllable()
+            || probe_fsm.has_invalid_pending()
+            || !probe_fsm.syllables.iter().all(|s| s.is_mandarin_valid())
+        {
+            return None;
+        }
+        Some((explicit_tone_commits, probe_fsm.has_pending()))
+    }
+
+    fn is_single_upper_plus_hsu_glued_noise(tok: &str, lexicon: &WesternLexicon) -> bool {
+        if tok.len() < 3 || !tok.is_ascii() {
+            return false;
+        }
+        let bytes = tok.as_bytes();
+        if !bytes[0].is_ascii_uppercase() || !bytes[1..].iter().all(|b| b.is_ascii_lowercase()) {
+            return false;
+        }
+        if lexicon.contains(&tok.to_ascii_lowercase()) {
+            return false;
+        }
+        Self::parse_strict_explicit_hsu_tail(&tok[1..]).is_some()
+    }
+
+    fn is_all_caps_plus_explicit_hsu_tail(tok: &str, lexicon: &WesternLexicon) -> bool {
+        if !tok.is_ascii() || !tok.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return false;
+        }
+        let upper_len = tok.bytes().take_while(|b| b.is_ascii_uppercase()).count();
+        if !(2..=6).contains(&upper_len) {
+            return false;
+        }
+        let tail = &tok[upper_len..];
+        if tail.len() < 3 || !tail.bytes().all(|b| b.is_ascii_lowercase()) {
+            return false;
+        }
+        if lexicon.contains(&tok.to_ascii_lowercase()) || lexicon.contains(tail) {
+            return false;
+        }
+        Self::parse_strict_explicit_hsu_tail(tail).is_some()
+    }
+
+    fn is_known_word_plus_explicit_hsu_tail(tok: &str, lexicon: &WesternLexicon) -> bool {
+        if tok.len() < 6 || !tok.is_ascii() || !tok.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return false;
+        }
+        if lexicon.contains(&tok.to_ascii_lowercase()) {
+            return false;
+        }
+        for split_idx in 3..=(tok.len() - 3) {
+            let head = &tok[..split_idx];
+            let tail = &tok[split_idx..];
+            if tail.bytes().all(|b| b.is_ascii_lowercase())
+                && !lexicon.contains(tail)
+                && lexicon.contains(&head.to_ascii_lowercase())
+                && Self::parse_strict_explicit_hsu_tail(tail).is_some()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn is_pure_lowercase_hsu_noise(tok: &str, lexicon: &WesternLexicon) -> bool {
+        if tok.len() < 4
+            || !tok.is_ascii()
+            || !tok.bytes().all(|b| b.is_ascii_lowercase())
+            || lexicon.contains(tok)
+        {
+            return false;
+        }
+        if let Some((explicit_cnt, has_pending)) = Self::parse_strict_explicit_hsu_tail(tok) {
+            return explicit_cnt >= 2
+                || (!has_pending && explicit_cnt == 1 && !tok.ends_with('s'));
+        }
+        false
+    }
+
     fn is_learnable_oov_personal_word(tok: &str, lexicon: &WesternLexicon) -> bool {
-        if Self::is_single_upper_plus_explicit_hsu_tail(tok) {
+        if Self::is_single_upper_plus_explicit_hsu_tail(tok)
+            || Self::is_single_upper_plus_hsu_glued_noise(tok, lexicon)
+            || Self::is_all_caps_plus_explicit_hsu_tail(tok, lexicon)
+            || Self::is_known_word_plus_explicit_hsu_tail(tok, lexicon)
+            || Self::is_pure_lowercase_hsu_noise(tok, lexicon)
+        {
             return false;
         }
         if tok.len() < 3
@@ -924,7 +1031,10 @@ impl WesternEngine {
                 if Self::is_hsu_noise_token(&lower) {
                     continue;
                 }
-                if Self::is_branded_mixed_case(w)
+                let is_mixed_case_brand = Self::is_branded_mixed_case(w)
+                    && !Self::is_all_caps_plus_explicit_hsu_tail(w, &self.lexicon)
+                    && !Self::is_known_word_plus_explicit_hsu_tail(w, &self.lexicon);
+                if is_mixed_case_brand
                     || Self::is_learnable_all_caps(w, &self.lexicon)
                     || Self::is_learnable_oov_personal_word(w, &self.lexicon)
                 {
@@ -4375,13 +4485,53 @@ mod tests {
 
         {
             let mut eng = WesternEngine::new();
+            eng.insert_word("gemini", 1003, 58.75);
             eng.bind_prefs_path(&prefs_path);
-            eng.record_committed_text("有Amad有B，Fmad，Feof，RuhI，Kura");
-            assert!(!eng.has_learned_exact_word("amad"));
-            assert!(!eng.has_learned_exact_word("fmad"));
-            assert!(!eng.has_learned_exact_word("feof"));
-            assert!(eng.has_learned_exact_word("ruhi"));
-            assert!(eng.has_learned_exact_word("kura"));
+            eng.record_committed_text(
+                "有Amad有B，Fmad，Feof，Amade，Amadeof，Fmade，Feofe，UIlef，AGYbelj，AGYmys，AGYvxf，Geminidgsc，bemj，cemjzij，eofkgf，dmjtid，jljvue，RuhI，Kura，GLMs，APPs，CorelDRAW，Antigravity，ruFont，ComfyUI，tailcat，baraas，Yuktesha",
+            );
+            for blocked in [
+                "amad",
+                "fmad",
+                "feof",
+                "amade",
+                "amadeof",
+                "fmade",
+                "feofe",
+                "uilef",
+                "agybelj",
+                "agymys",
+                "agyvxf",
+                "geminidgsc",
+                "bemj",
+                "cemjzij",
+                "eofkgf",
+                "dmjtid",
+                "jljvue",
+            ] {
+                assert!(
+                    !eng.has_learned_exact_word(blocked),
+                    "expected Hsu-glued noise {blocked:?} NOT to be learned"
+                );
+            }
+            for kept in [
+                "ruhi",
+                "kura",
+                "glms",
+                "apps",
+                "coreldraw",
+                "antigravity",
+                "rufont",
+                "comfyui",
+                "tailcat",
+                "baraas",
+                "yuktesha",
+            ] {
+                assert!(
+                    eng.has_learned_exact_word(kept),
+                    "expected legitimate token {kept:?} to remain learnable"
+                );
+            }
         }
 
         let _ = fs::remove_dir_all(&tmp_dir);
