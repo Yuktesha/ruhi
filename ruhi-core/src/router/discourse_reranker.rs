@@ -74,8 +74,9 @@ const FEMALE_SPOUSE_CUES: &[&str] = &[
 ];
 
 const MALE_CUES: &[&str] = &[
-    "先生", "男人", "男孩", "男生", "男子", "父親", "爸爸", "兒子", "丈夫", "老公", "新郎",
-    "國王", "王子", "男星", "男友", "男朋友", "未婚夫", "紳士",
+    "先生", "男人", "男孩", "男生", "男子", "少年", "父親", "爸爸", "兒子", "丈夫", "老公", "新郎",
+    "哥哥", "弟弟", "爺爺", "外公", "叔叔", "舅舅", "國王", "王子", "男星", "男友", "男朋友",
+    "未婚夫", "紳士",
 ];
 
 const ANIMAL_SUBSTR_CUES: &[&str] = &[
@@ -330,6 +331,7 @@ struct PrefixDiscourseFrame {
     clause_pair: Option<(PrefixAntecedent, PrefixAntecedent)>,
     prev_pron_pair: Option<(PrefixAntecedent, PrefixAntecedent)>,
     has_animal_in_prefix: bool,
+    has_human_in_prefix: bool,
     has_explicit_female_plural: bool,
     plural_human_is_mixed: bool,
 }
@@ -532,6 +534,12 @@ fn analyze_prefix_discourse_frame(prefix_text: &str) -> PrefixDiscourseFrame {
     let has_male_in_prefix = all_mentions
         .iter()
         .any(|&(_, k, _)| k == PrefixAntecedent::Male);
+    frame.has_human_in_prefix = has_male_in_prefix
+        || female_noun_count > 0
+        || sent_scope.contains("個人")
+        || contains_any_substr(sent_scope, MIXED_PERSON_CUES)
+        || sent_scope.contains("他們")
+        || sent_scope.contains("她們");
     frame.plural_human_is_mixed = !frame.has_explicit_female_plural
         && (has_male_in_prefix || has_third_person_spouse_holder(sent_scope));
 
@@ -789,6 +797,12 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
                     }
                 };
                 return pair_score.clamp(-DISCOURSE_DELTA_CAP, DISCOURSE_DELTA_CAP);
+            } else if !is_p1_plural
+                && !is_p2_plural
+                && k1 == k2
+                && (k1 == PronounKind::Animal || frame.has_animal_in_prefix)
+            {
+                return -4.5;
             }
         }
     }
@@ -987,6 +1001,26 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
             if !has_animal_for_p && !has_female && !has_male {
                 match p_ant {
                     PrefixAntecedent::Animal => {
+                        let is_plural_pron = nodes[p_idx].word.ends_with('們')
+                            || nodes.get(p_idx + 1).is_some_and(|n| n.word == "們");
+                        if is_plural_pron && frame.has_human_in_prefix {
+                            if frame.has_explicit_female_plural && !frame.plural_human_is_mixed {
+                                match p_kind {
+                                    PronounKind::She => total_score += 2.5,
+                                    PronounKind::Animal => total_score -= 2.0,
+                                    PronounKind::He => total_score -= 1.0,
+                                    _ => {}
+                                }
+                            } else {
+                                match p_kind {
+                                    PronounKind::He => total_score += 2.5,
+                                    PronounKind::Animal => total_score -= 2.0,
+                                    PronounKind::She => total_score -= 1.0,
+                                    _ => {}
+                                }
+                            }
+                            continue;
+                        }
                         if !copula_human_np
                             && !strict_human_pred
                             && !strict_human_poss
@@ -1087,16 +1121,36 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
             let has_male_for_f = male_cue_indices.iter().any(|&m_idx| m_idx < f_idx);
             if let Some(p_ant) = prefix_ant {
                 if !has_animal_for_f && !has_female_for_f && !has_male_for_f {
-                    for &(_, _, fk, _) in &inner {
+                    for &(_, _, fk, is_pl) in &inner {
                         match p_ant {
-                            PrefixAntecedent::Animal => match fk {
-                                PronounKind::Animal => total_score += 5.0,
-                                PronounKind::It | PronounKind::He | PronounKind::She => {
-                                    total_score -= 2.5;
+                            PrefixAntecedent::Animal => {
+                                if is_pl && frame.has_human_in_prefix {
+                                    if frame.has_explicit_female_plural && !frame.plural_human_is_mixed {
+                                        match fk {
+                                            PronounKind::She => total_score += 2.5,
+                                            PronounKind::Animal => total_score -= 2.0,
+                                            PronounKind::He => total_score -= 1.0,
+                                            _ => {}
+                                        }
+                                    } else {
+                                        match fk {
+                                            PronounKind::He => total_score += 2.5,
+                                            PronounKind::Animal => total_score -= 2.0,
+                                            PronounKind::She => total_score -= 1.0,
+                                            _ => {}
+                                        }
+                                    }
+                                } else {
+                                    match fk {
+                                        PronounKind::Animal => total_score += 5.0,
+                                        PronounKind::It | PronounKind::He | PronounKind::She => {
+                                            total_score -= 2.5;
+                                        }
+                                        PronounKind::Deity if !has_deity_ctx => total_score -= 2.5,
+                                        PronounKind::Deity => {}
+                                    }
                                 }
-                                PronounKind::Deity if !has_deity_ctx => total_score -= 2.5,
-                                PronounKind::Deity => {}
-                            },
+                            }
                             PrefixAntecedent::Female => match fk {
                                 PronounKind::She => total_score += 3.5,
                                 PronounKind::He => total_score -= 1.5,
