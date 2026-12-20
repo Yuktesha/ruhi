@@ -2835,6 +2835,7 @@ impl RuhiSession {
         if resp.action == "commit_enter"
             || (is_explicit_enter && resp.action == "commit" && !resp.committed_chunk.is_empty())
         {
+            self.try_arbitrate_pending_split_before_boundary(&mut resp.committed_chunk);
             self.repair_cross_ascii_circumfix_zai();
             let full = self.take_all_combined(&resp.committed_chunk);
             self.record_committed_if_tail_missing(&full);
@@ -2842,13 +2843,15 @@ impl RuhiSession {
             resp.committed_chunk = full;
         } else if resp.action == "commit_ctrl_enter" {
             self.repair_cross_ascii_circumfix_zai();
-            let tail = resp.committed_chunk.trim_end_matches('\n').to_string();
+            let mut tail = resp.committed_chunk.trim_end_matches('\n').to_string();
+            self.try_arbitrate_pending_split_before_boundary(&mut tail);
             let mut full = self.take_all_combined(&tail);
             self.record_committed_if_tail_missing(&full);
             full.push('\n');
             self.flush_user_prefs();
             resp.committed_chunk = full;
         } else if resp.action == "commit_punctuation" && !resp.committed_chunk.is_empty() {
+            self.try_arbitrate_pending_split_before_boundary(&mut resp.committed_chunk);
             self.repair_cross_ascii_circumfix_zai();
             let (action, committed) = self.apply_punctuation_commit_policy(&resp.committed_chunk);
             resp.action = action;
@@ -5343,6 +5346,17 @@ impl RuhiSession {
             let committed_saved = resp.committed_chunk.clone();
             resp = self.engine.build_response(&action_saved, &committed_saved);
         }
+        if resp.committed_chunk.is_empty()
+            && self.pending_split_awaiting_tail.is_some()
+            && !self.engine.is_latin_mode
+            && !self.engine.fsm.is_standard_layout
+            && matches!(self.engine.keyboard_mode.as_str(), "auto" | "hsu")
+            && self.try_arbitrate_pending_single_upper_split_live()
+        {
+            let action_saved = resp.action.clone();
+            let committed_saved = resp.committed_chunk.clone();
+            resp = self.engine.build_response(&action_saved, &committed_saved);
+        }
         if resp.committed_chunk.is_empty() && !self.pending_compose.is_empty() {
             let post_has_pending = self.engine.fsm.has_pending();
             let post_syl_len = self.engine.fsm.syllables.len();
@@ -5480,6 +5494,244 @@ impl RuhiSession {
         self.engine.fsm.raw_keys.insert(0, 'e');
         self.engine.update_sentence_composition();
         self.engine.cursor_pos = self.engine.get_display_len();
+        true
+    }
+
+    #[inline]
+    fn is_clause_boundary_punct(ch: char) -> bool {
+        matches!(
+            ch,
+            '，' | '、' | '。' | '！' | '？' | '；' | '：' | '）' | '」' | '』'
+                | ',' | '.' | '!' | '?' | ';' | ':' | ')'
+        )
+    }
+
+    /// Phase 2 拓撲結構 III：於即時組字期間對 `pending_split_awaiting_tail`（如 `A` + `沒` + `這個字裡`）
+    /// 執行雙向語境仲裁，決定是否將 `A沒` 即時還原為 `Amad`（同時維持 `↓` 100% 可逆往返）。
+    fn try_arbitrate_pending_single_upper_split_live(&mut self) -> bool {
+        let Some((p_start, p_len, t_len, full_raw)) = self.pending_split_awaiting_tail.clone()
+        else {
+            return false;
+        };
+        if t_len != 1
+            || self.engine.is_latin_mode
+            || self.engine.fsm.is_standard_layout
+            || self.engine.fsm.syllables.len() <= t_len
+            || self.pending_cursor != p_start + p_len
+        {
+            return false;
+        }
+        let p_chars: Vec<char> = self.pending_compose.chars().collect();
+        if p_start + p_len > p_chars.len() {
+            return false;
+        }
+        let cur_prefix: String = p_chars[p_start..p_start + p_len].iter().collect();
+        let expected_prefix: String = full_raw.chars().take(p_len).collect();
+        if cur_prefix != expected_prefix {
+            return false;
+        }
+        let eng_chars: Vec<char> = self.engine.composed_sentence.chars().collect();
+        if eng_chars.len() <= t_len {
+            return false;
+        }
+        let tail_char = eng_chars[0];
+        let first_two: String = eng_chars[0..2].iter().collect();
+        let right_after_tail: String = eng_chars[t_len..].iter().collect();
+
+        let s0_bpm = self.engine.fsm.syllables[0].bopomofo_display();
+        let s1_bpm = self.engine.fsm.syllables[1].bopomofo_display();
+        let query = format!("{} {}", s0_bpm, s1_bpm);
+        let mut tail_fuses_with_next = false;
+        self.engine.lexicon.for_each_bopomofo_match(&query, true, |e| {
+            if !tail_fuses_with_next && e.word == first_two && e.weight >= 300 {
+                tail_fuses_with_next = true;
+            }
+        });
+
+        let left_byte = Self::char_to_byte_idx(&self.pending_compose, p_start);
+        let left_ctx = &self.pending_compose[..left_byte];
+        if !ruhi::router::homocode_lattice::should_arbitrate_single_upper_split_to_latin(
+            &full_raw,
+            left_ctx,
+            tail_char,
+            &right_after_tail,
+            false,
+            tail_fuses_with_next,
+        ) {
+            return false;
+        }
+
+        self.pending_split_awaiting_tail = None;
+        self.replace_pending_range(p_start, p_start + p_len, &full_raw, None, false);
+        let new_end = p_start + full_raw.chars().count();
+        self.pending_cursor = new_end;
+        self.pending_homocode_spans
+            .retain(|&(s, e, _)| !(s == p_start && e == new_end));
+        self.pending_homocode_spans
+            .push((p_start, new_end, full_raw.clone()));
+        self.pending_homocode_spans.sort_by_key(|s| s.0);
+        let new_prefix_slice =
+            &self.pending_compose[..Self::char_to_byte_idx(&self.pending_compose, new_end)];
+        ruhi::router::neural_reranker::clear_committed_context(self.current_engine_addr());
+        ruhi::router::neural_reranker::push_committed_context(
+            self.current_engine_addr(),
+            new_prefix_slice,
+        );
+        self.fed_left_ctx_signature = new_prefix_slice.to_string();
+
+        self.engine.fsm.syllables.drain(0..t_len);
+        let tail_raw_chars: Vec<char> = full_raw.chars().skip(p_len).collect();
+        if !tail_raw_chars.is_empty() && self.engine.fsm.raw_keys.starts_with(&tail_raw_chars) {
+            self.engine.fsm.raw_keys.drain(0..tail_raw_chars.len());
+        }
+        let shifted_pinned: std::collections::HashMap<usize, String> = self
+            .engine
+            .user_pinned
+            .drain()
+            .filter_map(|(k, v)| (k >= t_len).then_some((k - t_len, v)))
+            .collect();
+        self.engine.user_pinned = shifted_pinned;
+        let shifted_cuts: HashSet<usize> = self
+            .engine
+            .manual_cuts
+            .drain()
+            .filter_map(|c| (c > t_len).then_some(c - t_len))
+            .collect();
+        self.engine.manual_cuts = shifted_cuts;
+        self.engine.last_committed_word = full_raw;
+        self.engine.update_sentence_composition();
+        self.engine.cursor_pos = self.engine.get_display_len();
+        true
+    }
+
+    /// Phase 2 邊界仲裁：在 Enter / 標點結算前，若 `incoming_chunk` 開頭為 `t_len` 單音節尾巴且緊接空或句讀標點，
+    /// 依左側語境將 `A` + `沒` 還原為 `Amad` 並自 `incoming_chunk` 剝離該尾巴。
+    fn try_arbitrate_pending_split_before_boundary(&mut self, incoming_chunk: &mut String) -> bool {
+        let Some((p_start, p_len, t_len, full_raw)) = self.pending_split_awaiting_tail.clone()
+        else {
+            return false;
+        };
+        if t_len != 1 || self.pending_cursor != p_start + p_len {
+            return false;
+        }
+        let p_chars: Vec<char> = self.pending_compose.chars().collect();
+        if p_start + p_len > p_chars.len() {
+            return false;
+        }
+        let cur_prefix: String = p_chars[p_start..p_start + p_len].iter().collect();
+        let expected_prefix: String = full_raw.chars().take(p_len).collect();
+        if cur_prefix != expected_prefix {
+            return false;
+        }
+        let in_chars: Vec<char> = incoming_chunk.chars().collect();
+        if in_chars.len() < t_len {
+            return false;
+        }
+        let rest = &in_chars[t_len..];
+        if !rest.is_empty() && !Self::is_clause_boundary_punct(rest[0]) {
+            return false;
+        }
+        let left_byte = Self::char_to_byte_idx(&self.pending_compose, p_start);
+        let left_ctx = &self.pending_compose[..left_byte];
+        if !ruhi::router::homocode_lattice::should_arbitrate_single_upper_split_to_latin(
+            &full_raw,
+            left_ctx,
+            in_chars[0],
+            "",
+            true,
+            false,
+        ) {
+            return false;
+        }
+
+        self.pending_split_awaiting_tail = None;
+        self.replace_pending_range(p_start, p_start + p_len, &full_raw, None, false);
+        let new_end = p_start + full_raw.chars().count();
+        self.pending_cursor = new_end;
+        self.pending_homocode_spans
+            .retain(|&(s, e, _)| !(s == p_start && e == new_end));
+        self.pending_homocode_spans
+            .push((p_start, new_end, full_raw));
+        self.pending_homocode_spans.sort_by_key(|s| s.0);
+        let new_prefix_slice =
+            &self.pending_compose[..Self::char_to_byte_idx(&self.pending_compose, new_end)];
+        ruhi::router::neural_reranker::clear_committed_context(self.current_engine_addr());
+        ruhi::router::neural_reranker::push_committed_context(
+            self.current_engine_addr(),
+            new_prefix_slice,
+        );
+        self.fed_left_ctx_signature = new_prefix_slice.to_string();
+        *incoming_chunk = rest.iter().collect();
+        true
+    }
+
+    /// Phase 2 邊界仲裁：在 `insert_direct_text("，")` 等直接標點插入前，
+    /// 若 `engine` 恰好僅含單音節尾巴（如 `沒`）且符合命名／人物語境，立即還原為 `Amad`。
+    fn try_arbitrate_engine_bare_split_before_direct_punct(&mut self, direct_text: &str) -> bool {
+        if !direct_text
+            .chars()
+            .next()
+            .is_some_and(Self::is_clause_boundary_punct)
+        {
+            return false;
+        }
+        let Some((p_start, p_len, t_len, full_raw)) = self.pending_split_awaiting_tail.clone()
+        else {
+            return false;
+        };
+        if t_len != 1
+            || self.engine.is_latin_mode
+            || self.engine.fsm.has_pending()
+            || self.engine.fsm.syllables.len() != 1
+            || self.engine.composed_sentence.chars().count() != 1
+            || self.pending_cursor != p_start + p_len
+        {
+            return false;
+        }
+        let p_chars: Vec<char> = self.pending_compose.chars().collect();
+        if p_start + p_len > p_chars.len() {
+            return false;
+        }
+        let cur_prefix: String = p_chars[p_start..p_start + p_len].iter().collect();
+        let expected_prefix: String = full_raw.chars().take(p_len).collect();
+        if cur_prefix != expected_prefix {
+            return false;
+        }
+        let Some(tail_ch) = self.engine.composed_sentence.chars().next() else {
+            return false;
+        };
+        let left_byte = Self::char_to_byte_idx(&self.pending_compose, p_start);
+        let left_ctx = &self.pending_compose[..left_byte];
+        if !ruhi::router::homocode_lattice::should_arbitrate_single_upper_split_to_latin(
+            &full_raw,
+            left_ctx,
+            tail_ch,
+            "",
+            true,
+            false,
+        ) {
+            return false;
+        }
+
+        self.pending_split_awaiting_tail = None;
+        self.replace_pending_range(p_start, p_start + p_len, &full_raw, None, false);
+        let new_end = p_start + full_raw.chars().count();
+        self.pending_cursor = new_end;
+        self.pending_homocode_spans
+            .retain(|&(s, e, _)| !(s == p_start && e == new_end));
+        self.pending_homocode_spans
+            .push((p_start, new_end, full_raw.clone()));
+        self.pending_homocode_spans.sort_by_key(|s| s.0);
+        let new_prefix_slice =
+            &self.pending_compose[..Self::char_to_byte_idx(&self.pending_compose, new_end)];
+        ruhi::router::neural_reranker::clear_committed_context(self.current_engine_addr());
+        ruhi::router::neural_reranker::push_committed_context(
+            self.current_engine_addr(),
+            new_prefix_slice,
+        );
+        self.fed_left_ctx_signature = new_prefix_slice.to_string();
+        self.engine.reset_buffer();
+        self.engine.last_committed_word = full_raw;
         true
     }
 
@@ -5628,6 +5880,7 @@ impl RuhiSession {
             let resp = self.engine.build_response("commit_direct", text);
             return self.snapshot_from_response(&resp);
         }
+        self.try_arbitrate_engine_bare_split_before_direct_punct(text);
         self.consolidate_engine_to_pending();
         let (action, committed) = self.apply_punctuation_commit_policy(text);
         let resp = self.engine.build_response(&action, &committed);
@@ -8508,7 +8761,8 @@ pub(crate) mod tests {
             }
         };
 
-        // 1. Cursor back to 'A' (index 3) -> Down -> candidates[0] == "Amad", select "Amad" -> round-trip back to "A沒"
+        // 1. `Amad是個...` auto-resolves to `Amad` via Phase 2 contextual homocode arbitration,
+        //    and round-trips cleanly via ↓ -> `A沒` -> ↓ -> `Amad` (with `Á` preserved).
         let mut sess = RuhiSession::new(&data_dir, cfg.clone());
         isolate_session_user_dir(&mut sess, &tmp_dir);
         type_sentence(&mut sess);
@@ -8519,33 +8773,14 @@ pub(crate) mod tests {
             .position(|c| c == 'A')
             .expect("expected 'A' in composed sentence");
         assert!(
-            state.composed.contains("A沒"),
-            "expected 'A沒' in composed sentence, got {:?}",
+            state.composed.contains("Amad"),
+            "expected 'Amad' auto-resolved in composed sentence, got {:?}",
             state.composed
         );
-        sess.set_cursor_position(a_idx);
-        let snap_down_a = sess.process_key_str("Down");
-        assert_eq!(
-            snap_down_a.candidates.first().map(|s| s.as_str()),
-            Some("Amad"),
-            "expected 'Amad' at index 0 when pressing ↓ on 'A' of 'A沒', got {:?} | composed={:?} a_idx={} spans={:?} awaiting={:?}",
-            snap_down_a.candidates,
-            state.composed,
-            a_idx,
-            sess.pending_homocode_spans,
-            sess.pending_split_awaiting_tail
-        );
-        assert!(
-            snap_down_a.candidates.contains(&"Á".to_string()),
-            "expected diacritic 'Á' preserved in ↓ candidates, got {:?}",
-            snap_down_a.candidates
-        );
-        let expected_before = state.composed.clone();
-        let expected_amad = expected_before.replacen("A沒", "Amad", 1);
-        let snap_amad = sess.select_candidate(0);
-        assert_eq!(snap_amad.composed, expected_amad);
+        let expected_amad = state.composed.clone();
+        let expected_a_mei = expected_amad.replacen("Amad", "A沒", 1);
 
-        // Round-trip: press ↓ on 'Amad' -> exposes 'A沒' -> restores original sentence
+        // Round-trip: press ↓ on 'Amad' -> exposes 'A沒' -> restores 'A沒'
         sess.set_cursor_position(a_idx);
         let snap_down_amad = sess.process_key_str("Down");
         let a_mei_idx = snap_down_amad
@@ -8558,14 +8793,52 @@ pub(crate) mod tests {
                     snap_down_amad.candidates
                 )
             });
-        let snap_restored = sess.select_candidate(a_mei_idx);
-        assert_eq!(snap_restored.composed, expected_before);
+        let snap_a_mei = sess.select_candidate(a_mei_idx);
+        assert_eq!(snap_a_mei.composed, expected_a_mei);
 
-        // 2. Selecting 'Á' on 'A' still replaces only 'A' -> 'Á沒...'
+        // Round-trip back: press ↓ on 'A' of 'A沒' -> candidates[0] == 'Amad', preserves 'Á'
+        sess.set_cursor_position(a_idx);
+        let snap_down_a = sess.process_key_str("Down");
+        assert_eq!(
+            snap_down_a.candidates.first().map(|s| s.as_str()),
+            Some("Amad"),
+            "expected 'Amad' at index 0 when pressing ↓ on 'A' of 'A沒', got {:?} | composed={:?} a_idx={} spans={:?} awaiting={:?}",
+            snap_down_a.candidates,
+            snap_a_mei.composed,
+            a_idx,
+            sess.pending_homocode_spans,
+            sess.pending_split_awaiting_tail
+        );
+        assert!(
+            snap_down_a.candidates.contains(&"Á".to_string()),
+            "expected diacritic 'Á' preserved in ↓ candidates, got {:?}",
+            snap_down_a.candidates
+        );
+        let snap_restored = sess.select_candidate(0);
+        assert_eq!(snap_restored.composed, expected_amad);
+
+        // 2. Neutral verbal context (`測試：A沒來過台灣`) stays `A沒`; selecting 'Á' on 'A' replaces only 'A'
+        let type_neutral = |s: &mut RuhiSession| {
+            for ch in "agjcj:Amadlidgxhjtidxm ".chars() {
+                let k = if ch == ' ' {
+                    "space".to_string()
+                } else {
+                    ch.to_string()
+                };
+                s.process_key_str(&k);
+            }
+        };
         let mut sess2 = RuhiSession::new(&data_dir, cfg.clone());
         isolate_session_user_dir(&mut sess2, &tmp_dir);
-        type_sentence(&mut sess2);
-        sess2.set_cursor_position(a_idx);
+        type_neutral(&mut sess2);
+        let neutral_before = sess2.get_state().composed;
+        assert!(
+            neutral_before.contains("A沒"),
+            "neutral verbal context must stay 'A沒', got {:?}",
+            neutral_before
+        );
+        let neutral_a_idx = neutral_before.chars().position(|c| c == 'A').unwrap();
+        sess2.set_cursor_position(neutral_a_idx);
         let snap_down_a2 = sess2.process_key_str("Down");
         let acute_idx = snap_down_a2
             .candidates
@@ -8573,13 +8846,13 @@ pub(crate) mod tests {
             .position(|c| c == "Á")
             .expect("expected 'Á' in candidates");
         let snap_acute = sess2.select_candidate(acute_idx);
-        assert_eq!(snap_acute.composed, expected_before.replacen("A沒", "Á沒", 1));
+        assert_eq!(snap_acute.composed, neutral_before.replacen("A沒", "Á沒", 1));
 
-        // 3. Pressing ↓ on '沒' (index a_idx + 1) exposes 'Amad' (and 'mad')
+        // 3. Pressing ↓ on '沒' (index neutral_a_idx + 1) exposes 'Amad' (and 'mad')
         let mut sess3 = RuhiSession::new(&data_dir, cfg.clone());
         isolate_session_user_dir(&mut sess3, &tmp_dir);
-        type_sentence(&mut sess3);
-        sess3.set_cursor_position(a_idx + 1);
+        type_neutral(&mut sess3);
+        sess3.set_cursor_position(neutral_a_idx + 1);
         let snap_down_mei = sess3.process_key_str("Down");
         let amad_idx = snap_down_mei
             .candidates
@@ -8597,7 +8870,7 @@ pub(crate) mod tests {
             snap_down_mei.candidates
         );
         let snap_amad3 = sess3.select_candidate(amad_idx);
-        assert_eq!(snap_amad3.composed, expected_amad);
+        assert_eq!(snap_amad3.composed, neutral_before.replacen("A沒", "Amad", 1));
 
         // 4. Poison-proof check: selecting 'Amad' must NOT pollute `有A沒有B`
         let _ = sess.reset();
@@ -8650,8 +8923,8 @@ pub(crate) mod tests {
         }
         let state = sess.get_state();
         assert_eq!(
-            state.composed, "測試：我跟新認識的歐洲青年A沒一起",
-            "expected '測試：我跟新認識的歐洲青年A沒一起', got {:?}",
+            state.composed, "測試：我跟新認識的歐洲青年Amad一起",
+            "expected auto-resolved '測試：我跟新認識的歐洲青年Amad一起', got {:?}",
             state.composed
         );
 
@@ -8660,6 +8933,21 @@ pub(crate) mod tests {
             .chars()
             .position(|c| c == 'A')
             .expect("expected 'A' in composed sentence");
+        sess.set_cursor_position(a_idx);
+        let snap_down_amad = sess.process_key_str("Down");
+        let a_mei_idx = snap_down_amad
+            .candidates
+            .iter()
+            .position(|c| c == "A沒")
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected 'A沒' on round-trip ↓ over 'Amad', got {:?}",
+                    snap_down_amad.candidates
+                )
+            });
+        let snap_a_mei = sess.select_candidate(a_mei_idx);
+        assert_eq!(snap_a_mei.composed, "測試：我跟新認識的歐洲青年A沒一起");
+
         sess.set_cursor_position(a_idx);
         let snap_down = sess.process_key_str("Down");
         assert_eq!(
@@ -8674,20 +8962,6 @@ pub(crate) mod tests {
             "expected Amad selection -> '測試：我跟新認識的歐洲青年Amad一起', got {:?}",
             snap_amad.composed
         );
-        sess.set_cursor_position(a_idx);
-        let snap_down_amad = sess.process_key_str("Down");
-        let a_mei_idx = snap_down_amad
-            .candidates
-            .iter()
-            .position(|c| c == "A沒")
-            .unwrap_or_else(|| {
-                panic!(
-                    "expected 'A沒' on round-trip ↓ over 'Amad', got {:?}",
-                    snap_down_amad.candidates
-                )
-            });
-        let snap_restored = sess.select_candidate(a_mei_idx);
-        assert_eq!(snap_restored.composed, "測試：我跟新認識的歐洲青年A沒一起");
 
         // Also test known capitalized word `Taiwan` followed directly by `e ` (`一`) + `vef` (`起`)
         let _ = sess.reset();
@@ -8801,17 +9075,38 @@ pub(crate) mod tests {
             state.composed.starts_with("印度")
                 && state
                     .composed
-                    .ends_with("男孩A沒和他的女朋友Silva一起來台灣。"),
-            "expected '印度[籍/及]男孩A沒和他的女朋友Silva一起來台灣。', got {:?}",
+                    .ends_with("男孩Amad和他的女朋友Silva一起來台灣。"),
+            "expected auto-resolved '印度[籍/及]男孩Amad和他的女朋友Silva一起來台灣。', got {:?}",
             state.composed
         );
 
-        // 2. Cursor to 'A' -> Down -> select 'Amad'
+        // 2. Round-trip: cursor to 'Amad' -> Down -> 'A沒' -> Down -> 'Amad'
         let a_idx = state
             .composed
             .chars()
             .position(|c| c == 'A')
             .expect("expected 'A' in composed sentence");
+        sess.set_cursor_position(a_idx);
+        let snap_down_amad = sess.process_key_str("Down");
+        let a_mei_idx = snap_down_amad
+            .candidates
+            .iter()
+            .position(|c| c == "A沒")
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected 'A沒' on round-trip ↓ over 'Amad', got {:?}",
+                    snap_down_amad.candidates
+                )
+            });
+        let snap_a_mei = sess.select_candidate(a_mei_idx);
+        assert!(
+            snap_a_mei.composed.starts_with("印度")
+                && snap_a_mei
+                    .composed
+                    .ends_with("男孩A沒和他的女朋友Silva一起來台灣。"),
+            "expected A沒 round-trip, got {:?}",
+            snap_a_mei.composed
+        );
         sess.set_cursor_position(a_idx);
         let snap_down = sess.process_key_str("Down");
         assert_eq!(
@@ -8905,11 +9200,11 @@ pub(crate) mod tests {
             }
         };
 
-        // 1. 「有個印度男孩叫做A沒，」
+        // 1. 「有個印度男孩叫做Amad，」（Phase 2 自動消歧）
         type_keys(&mut sess, "eofggsenjdxjnmdhidjewjzxhjAmad");
         let c1 = sess.insert_direct_text("，");
         assert_eq!(
-            c1.composed, "有個印度男孩叫做A沒，",
+            c1.composed, "有個印度男孩叫做Amad，",
             "clause 1 failed: {:?}",
             c1.composed
         );
@@ -8918,7 +9213,7 @@ pub(crate) mod tests {
         type_keys(&mut sess, "ty hnfcefhxm edggstidxm cewfnufhid");
         let c2 = sess.insert_direct_text("，");
         assert_eq!(
-            c2.composed, "有個印度男孩叫做A沒，他很喜歡一個台灣小女孩，",
+            c2.composed, "有個印度男孩叫做Amad，他很喜歡一個台灣小女孩，",
             "clause 2 failed: {:?}",
             c2.composed
         );
@@ -8927,17 +9222,34 @@ pub(crate) mod tests {
         type_keys(&mut sess, "ty jewjzxhjMonyo.");
         let state = sess.get_state();
         assert_eq!(
-            state.composed, "有個印度男孩叫做A沒，他很喜歡一個台灣小女孩，她叫做Monyo。",
+            state.composed, "有個印度男孩叫做Amad，他很喜歡一個台灣小女孩，她叫做Monyo。",
             "full sentence failed: {:?}",
             state.composed
         );
 
-        // 4. 游標移至 'A' -> Down -> 選取 Amad
+        // 4. 雙向往返：游標移至 'Amad' -> Down -> 切回 'A沒' -> Down -> 選取 Amad
         let a_idx = state
             .composed
             .chars()
             .position(|c| c == 'A')
             .expect("expected 'A' in composed sentence");
+        sess.set_cursor_position(a_idx);
+        let snap_down_amad = sess.process_key_str("Down");
+        let a_mei_idx = snap_down_amad
+            .candidates
+            .iter()
+            .position(|c| c == "A沒")
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected 'A沒' on round-trip ↓ over 'Amad', got {:?}",
+                    snap_down_amad.candidates
+                )
+            });
+        let snap_a_mei = sess.select_candidate(a_mei_idx);
+        assert_eq!(
+            snap_a_mei.composed,
+            "有個印度男孩叫做A沒，他很喜歡一個台灣小女孩，她叫做Monyo。"
+        );
         sess.set_cursor_position(a_idx);
         let snap_down = sess.process_key_str("Down");
         assert_eq!(
@@ -8953,5 +9265,105 @@ pub(crate) mod tests {
             "Amad replacement failed: {:?}",
             snap_amad.composed
         );
+    }
+
+    #[test]
+    fn test_contextual_homocode_male_name_amad_vs_you_a_meiyou_b_261220() {
+        let _guard = lock_test_runtime();
+        let Some(data_dir) = repo_data_dir() else {
+            return;
+        };
+        let tmp_dir = new_temp_user_dir("contextual_homocode_male_name_amad");
+        let _ = std::fs::write(
+            tmp_dir.join("user_western_prefs.json"),
+            r#"{"version":1,"entries":{"monyo":{"candidates":[{"surface":"Monyo","count":1,"updated_at":1797755869}],"updated_at":1797755869}}}"#,
+        );
+        let cfg_json = format!(
+            r#"{{
+                "initial_keyboard_mode": "auto",
+                "enabled_keyboard_modes": ["auto", "english", "hsu"],
+                "western_languages": ["en", "sa_am"],
+                "enable_mixed_english": true,
+                "mixed_english_mode": "contextual_stream",
+                "mixed_english_min_len": 4,
+                "punctuation_commit_mode": "C",
+                "space_behavior": "space_only",
+                "user_data_dir": "{}"
+            }}"#,
+            tmp_dir.to_string_lossy().replace('\\', "\\\\")
+        );
+        let mut sess = RuhiSession::from_config_json(&data_dir, &cfg_json);
+        isolate_session_user_dir(&mut sess, &tmp_dir);
+
+        let type_keys = |s: &mut RuhiSession, seq: &str| {
+            for ch in seq.chars() {
+                let k = if ch == ' ' {
+                    "space".to_string()
+                } else {
+                    ch.to_string()
+                };
+                s.process_key_str(&k);
+            }
+        };
+
+        // 1. 「一個歐洲菜市場男性名Amad這個字裡有A沒有B。」 — single pass, zero manual picks
+        let _ = sess.reset();
+        type_keys(
+            &mut sess,
+            "edggso jo aijcjvkdnmdceljmeldAmadjgjggjzjlefeofAmadeofB.",
+        );
+        assert_eq!(
+            sess.get_state().composed,
+            "一個歐洲菜市場男性名Amad這個字裡有A沒有B。",
+            "male-name Amad + 有A沒有B single-pass failed"
+        );
+
+        // 2. 「Amad這個字裡有A沒有B。」 — right strong nominal alone
+        let _ = sess.reset();
+        type_keys(&mut sess, "AmadjgjggjzjlefeofAmadeofB.");
+        assert_eq!(
+            sess.get_state().composed,
+            "Amad這個字裡有A沒有B。",
+            "metalinguistic Amad這個字裡 single-pass failed"
+        );
+
+        // 3. Full cross-clause double-Amad sentence with Monyo
+        let _ = sess.reset();
+        type_keys(&mut sess, "eofggsenjdxjnmdhidmeldjewjAmad");
+        let _ = sess.insert_direct_text("，");
+        type_keys(&mut sess, "ty hnfcefhxm edggsmeldjewjMonyodstidxm cewfnufhid");
+        let _ = sess.insert_direct_text("，");
+        type_keys(&mut sess, "jgjggscewfnufhid eefhnfcefhxm jgjggsenjdxjnmdhidAmad.");
+        assert_eq!(
+            sess.get_state().composed,
+            "有個印度男孩名叫Amad，他很喜歡一個名叫Monyo的台灣小女孩，這個小女孩也很喜歡這個印度男孩Amad。",
+            "double-Amad Monyo sentence single-pass failed"
+        );
+
+        // 4. Negative guards: MUST stay split!
+        for (seq, expected) in [
+            ("xhfdspldeofAmadlid", "我的朋友A沒來"),
+            ("enjdxjnmdhidAmadeoflid", "印度男孩A沒有來"),
+            ("eofAmad?", "有A沒？"),
+            ("sxhfefFmadeofdyjceef", "所以F沒有大寫"),
+            (
+                "eofAmadeofB,eofCmadeofD,eofEmadeofF,eofkmjmadeofdxlf.",
+                "有A沒有B，有C沒有D，有E沒有F，有看沒有懂。",
+            ),
+        ] {
+            let _ = sess.reset();
+            for ch in seq.chars() {
+                if ch == ',' {
+                    sess.insert_direct_text("，");
+                } else {
+                    sess.process_key_str(&ch.to_string());
+                }
+            }
+            assert_eq!(
+                sess.get_state().composed,
+                expected,
+                "negative guard seq={seq:?} failed"
+            );
+        }
     }
 }

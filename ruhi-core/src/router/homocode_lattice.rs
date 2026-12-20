@@ -1661,6 +1661,92 @@ pub fn collect_homocode_candidates_for_span(
     result
 }
 
+/// Phase 2：判斷「單一大寫 + 明確聲調許氏雙拼」原碼是否符合歐文／專名人名音位結構。
+/// 排除 `Fmad`、`Bmad`、`Jmad` 等非法首輔音簇，以及 `Feof`、`Beof` 等許氏 `ㄧㄡˇ` 尾碼碰撞形。
+pub fn is_plausible_latin_name_for_homocode(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if bytes.len() < 3 || bytes.len() > 16 || !raw.is_ascii() {
+        return false;
+    }
+    if !bytes[0].is_ascii_uppercase() || !bytes[1..].iter().all(|b| b.is_ascii_lowercase()) {
+        return false;
+    }
+    let has_vowel = bytes[1..]
+        .iter()
+        .any(|b| matches!(b, b'a' | b'e' | b'i' | b'o' | b'u' | b'y'));
+    if !has_vowel {
+        return false;
+    }
+    let lower = raw.to_ascii_lowercase();
+    if lower.ends_with("eof") {
+        return false;
+    }
+    let lb = lower.as_bytes();
+    let is_vowel = |b: u8| matches!(b, b'a' | b'e' | b'i' | b'o' | b'u' | b'y');
+    if !is_vowel(lb[0]) && !is_vowel(lb[1]) {
+        const VALID_ONSETS: &[&str] = &[
+            "bl", "br", "ch", "cl", "cr", "dr", "fl", "fr", "gh", "gl", "gr", "kh", "kl", "kn",
+            "kr", "ph", "pl", "pr", "sc", "sh", "sk", "sl", "sm", "sn", "sp", "st", "sw", "th",
+            "tr", "ts", "tw", "vl", "wh", "wr", "zh",
+        ];
+        if !VALID_ONSETS.contains(&&lower[..2]) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Phase 2 拓撲結構 III：單一大寫切分同碼詞（如 `Amad` ⇄ `A沒`）之雙向語境仲裁。
+/// 僅在命名／人物稱謂／強名詞後語境且尾音節未與右側組合成合法雙字詞時，將 `A沒` 還原為 `Amad`；
+/// 在 `有A沒有B`、`朋友A沒來`、`有A沒？` 等動詞或並列結構下嚴格維持 `A沒`。
+pub fn should_arbitrate_single_upper_split_to_latin(
+    raw: &str,
+    left_ctx: &str,
+    tail_char: char,
+    right_after_tail: &str,
+    at_clause_boundary: bool,
+    tail_fuses_with_next: bool,
+) -> bool {
+    if !is_plausible_latin_name_for_homocode(raw) || tail_fuses_with_next {
+        return false;
+    }
+    let left_trim = left_ctx.trim_end();
+    const NAMING_CUES: &[&str] = &[
+        "人名", "性名", "文名", "市場名", "名字", "名叫", "名為", "小名", "本名", "藝名", "筆名",
+        "原名", "化名", "乳名", "洋名", "叫做", "叫作", "稱為", "稱作", "綽號", "暱稱",
+    ];
+    const PERSON_ROLE_CUES: &[&str] = &[
+        "男孩", "女孩", "男生", "女生", "青年", "少年", "男子", "女子", "先生", "小姐", "女士",
+        "紳士", "朋友", "同學", "同事", "老師", "教授", "博士", "醫生", "醫師", "律師", "立委",
+        "總統", "部長", "市長", "作家", "歌手", "演員", "導演", "選手", "主角", "角色", "男友",
+        "女友", "男朋友", "女朋友", "太太", "妻子", "丈夫", "老公", "老婆", "兒子", "女兒",
+        "哥哥", "弟弟", "姊姊", "姐姐", "妹妹", "室友", "鄰居", "夥伴", "搭檔",
+    ];
+    const STRONG_NOMINAL_RIGHT: &[&str] = &[
+        "是個", "是一位", "是位", "也是個", "也是一位", "這個字裡", "這個字中", "這字裡", "這字中",
+        "這個詞裡", "這個詞中",
+    ];
+    const NON_VERB_RIGHT: &[&str] = &[
+        "和", "與", "跟", "及", "的", "是", "很", "也", "都", "還", "就", "一起", "這個", "這位",
+        "那位", "本人", "自己",
+    ];
+
+    let left_naming = NAMING_CUES.iter().any(|&c| left_trim.ends_with(c));
+    let left_person_role = PERSON_ROLE_CUES.iter().any(|&c| left_trim.ends_with(c));
+    let right_strong_nominal = tail_char == '沒'
+        && STRONG_NOMINAL_RIGHT
+            .iter()
+            .any(|&p| right_after_tail.starts_with(p));
+    let right_non_verb_or_boundary = at_clause_boundary
+        || NON_VERB_RIGHT
+            .iter()
+            .any(|&p| right_after_tail.starts_with(p));
+
+    right_strong_nominal
+        || (left_naming && (at_clause_boundary || !right_after_tail.is_empty()))
+        || (left_person_role && right_non_verb_or_boundary)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1866,5 +1952,110 @@ mod tests {
         );
         #[cfg(not(debug_assertions))]
         assert!(p95_ms < 3.0, "Homocode p95 latency {p95_ms:.3}ms >= 3.0ms");
+    }
+
+    #[test]
+    fn test_contextual_single_upper_split_arbitration_261220() {
+        // Phonotactic filter
+        for ok in ["Amad", "Omar", "Ivan", "Brad", "Vlad"] {
+            assert!(
+                is_plausible_latin_name_for_homocode(ok),
+                "expected plausible Latin name: {ok}"
+            );
+        }
+        for bad in ["Fmad", "Bmad", "Cmad", "Dmad", "Jmad", "Kmad", "Tmad", "Feof", "Beof", "Ad"] {
+            assert!(
+                !is_plausible_latin_name_for_homocode(bad),
+                "expected rejected token: {bad}"
+            );
+        }
+
+        // Positive contextual arbitration cases
+        assert!(should_arbitrate_single_upper_split_to_latin(
+            "Amad",
+            "一個歐洲菜市場男性名",
+            '沒',
+            "這",
+            false,
+            false
+        ));
+        assert!(should_arbitrate_single_upper_split_to_latin(
+            "Amad",
+            "",
+            '沒',
+            "這個字裡",
+            false,
+            false
+        ));
+        assert!(should_arbitrate_single_upper_split_to_latin(
+            "Amad",
+            "",
+            '沒',
+            "是個",
+            false,
+            false
+        ));
+        assert!(should_arbitrate_single_upper_split_to_latin(
+            "Amad",
+            "有個印度男孩名叫",
+            '沒',
+            "",
+            true,
+            false
+        ));
+        assert!(should_arbitrate_single_upper_split_to_latin(
+            "Amad",
+            "印度男孩",
+            '沒',
+            "",
+            true,
+            false
+        ));
+        assert!(should_arbitrate_single_upper_split_to_latin(
+            "Amad",
+            "印度籍男孩",
+            '沒',
+            "和",
+            false,
+            false
+        ));
+        assert!(should_arbitrate_single_upper_split_to_latin(
+            "Amad",
+            "我跟新認識的歐洲青年",
+            '沒',
+            "一起",
+            false,
+            false
+        ));
+
+        // Negative veto cases
+        assert!(!should_arbitrate_single_upper_split_to_latin(
+            "Amad", "有", '沒', "有", false, true
+        ));
+        assert!(!should_arbitrate_single_upper_split_to_latin(
+            "Amad", "印度男孩", '沒', "有", false, true
+        ));
+        assert!(!should_arbitrate_single_upper_split_to_latin(
+            "Amad", "我的朋友", '沒', "來", false, false
+        ));
+        assert!(!should_arbitrate_single_upper_split_to_latin(
+            "Amad", "有", '沒', "", true, false
+        ));
+        assert!(!should_arbitrate_single_upper_split_to_latin(
+            "Fmad",
+            "一個歐洲菜市場男性名",
+            '沒',
+            "這",
+            false,
+            false
+        ));
+        assert!(!should_arbitrate_single_upper_split_to_latin(
+            "Feof",
+            "一個歐洲菜市場男性名",
+            '有',
+            "這個字裡",
+            false,
+            false
+        ));
     }
 }
