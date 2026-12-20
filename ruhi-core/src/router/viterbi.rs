@@ -685,12 +685,18 @@ impl ViterbiRouter {
                 .is_some_and(|eng| eng.is_rule_disabled("discourse_reranker"));
         let dag_has_multi_pronoun = want_discourse
             && super::discourse_reranker::dag_third_person_pronoun_slot_count(dag) >= 2;
+        let neural_reranker_disabled = transitions
+            .as_deref()
+            .is_some_and(|eng| eng.is_rule_disabled("neural_reranker"));
         let want_neural = n_syllables >= 4
             && !dag_has_bilingual
-            && !transitions
-                .as_deref()
-                .is_some_and(|eng| eng.is_rule_disabled("neural_reranker"))
+            && !neural_reranker_disabled
             && super::neural_reranker::is_enabled_for_syllables(n_syllables);
+        let want_short_pronoun_bisem = want_discourse
+            && (2..4).contains(&n_syllables)
+            && ctx_prefix_opt.is_some()
+            && !neural_reranker_disabled
+            && super::neural_reranker::is_enabled();
         let gold_key = transitions.as_deref().map_or(0, |eng| eng.cache_lm_key());
         let want_user_sem = n_syllables >= 2
             && !transitions
@@ -954,6 +960,9 @@ impl ViterbiRouter {
                                 }
                             }
                         }
+                        if want_short_pronoun_bisem {
+                            Self::apply_short_pronoun_bisem_bonus(&ctx_prefix, &mut nbest);
+                        }
                         nbest.sort_by(|a, b| {
                             b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
                         });
@@ -975,6 +984,26 @@ impl ViterbiRouter {
                                 return best;
                             }
                         }
+                        if let Some(top) = nbest.into_iter().next() {
+                            return top;
+                        }
+                    } else if want_short_pronoun_bisem {
+                        let raw_top1 = nbest
+                            .iter()
+                            .map(|(_, s)| *s)
+                            .fold(f64::NEG_INFINITY, f64::max);
+                        for (nodes, sc) in &mut nbest {
+                            if raw_top1 - *sc <= super::discourse_reranker::RERANK_SCORE_MARGIN {
+                                *sc += super::discourse_reranker::score_discourse_sentence_with_prefix(
+                                    nodes,
+                                    &ctx_prefix,
+                                );
+                            }
+                        }
+                        nbest.sort_by(|a, b| {
+                            b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
+                        });
+                        Self::apply_short_pronoun_bisem_bonus(&ctx_prefix, &mut nbest);
                         if let Some(top) = nbest.into_iter().next() {
                             return top;
                         }
@@ -1040,6 +1069,62 @@ impl ViterbiRouter {
             (best_nodes, final_score)
         } else {
             (Vec::new(), 0.0)
+        }
+    }
+
+    fn apply_short_pronoun_bisem_bonus(
+        ctx_prefix: &str,
+        nbest: &mut [(Vec<LatticeNode>, f64)],
+    ) {
+        if nbest.len() < 2 {
+            return;
+        }
+        let raw_top1 = nbest
+            .iter()
+            .map(|(_, s)| *s)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let mut idxs: Vec<usize> = Vec::with_capacity(8);
+        let mut texts: Vec<String> = Vec::with_capacity(8);
+        for (i, (nodes, sc)) in nbest.iter().enumerate() {
+            if raw_top1 - *sc <= super::discourse_reranker::RERANK_SCORE_MARGIN {
+                let s: String = nodes.iter().map(|n| n.word.as_str()).collect();
+                idxs.push(i);
+                texts.push(s);
+                if idxs.len() >= 8 {
+                    break;
+                }
+            }
+        }
+        if idxs.len() < 2 {
+            return;
+        }
+        let is_pron = |c: char| matches!(c, '他' | '她' | '牠' | '它');
+        let ref_chars: Vec<char> = texts[0].chars().collect();
+        let has_pron_diff = texts[1..].iter().any(|cand| {
+            let cs: Vec<char> = cand.chars().collect();
+            cs.len() == ref_chars.len()
+                && cs
+                    .iter()
+                    .zip(ref_chars.iter())
+                    .any(|(&a, &b)| a != b && is_pron(a) && is_pron(b))
+        });
+        if !has_pron_diff {
+            return;
+        }
+        let norm_pfx = super::neural_reranker::collapse_latin_runs_to_span(ctx_prefix);
+        let cand_refs: Vec<&str> = texts.iter().map(|s| s.as_str()).collect();
+        if let Some(bi_scores) =
+            super::neural_reranker::query_bisem_critic_ipc(&norm_pfx, &cand_refs, 20)
+        {
+            if bi_scores.len() == idxs.len() && bi_scores[0].is_finite() {
+                let b0 = bi_scores[0];
+                for (&orig_i, &bv) in idxs.iter().zip(bi_scores.iter()) {
+                    if orig_i > 0 && bv.is_finite() {
+                        nbest[orig_i].1 += 1.25 * (bv - b0) as f64;
+                    }
+                }
+                nbest.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            }
         }
     }
 

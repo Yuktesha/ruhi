@@ -452,15 +452,33 @@ impl GlmbModel {
         }
     }
 
+    /// 編碼含字面 `"[SPAN]"` 標記之文字，`"[SPAN]"` 直接對應至 `self.span_id`。
+    pub fn encode_text_with_span(&self, text: &str, out: &mut Vec<u32>) {
+        if !text.contains("[SPAN]") {
+            self.encode_chars(text, out);
+            return;
+        }
+        let mut first = true;
+        for seg in text.split("[SPAN]") {
+            if !first {
+                out.push(self.span_id);
+            }
+            first = false;
+            self.encode_chars(seg, out);
+        }
+    }
+
     /// 建構 `[BOS] + (trimmed prefix) + cand + [EOS]`，並回傳 `(tokens, cand_start, cand_end)`。
     pub fn build_critic_tokens(&self, prefix: &str, cand: &str) -> (Vec<u32>, usize, usize) {
         let max_inner = self.cfg.max_seq_len.saturating_sub(2);
-        let cand_ids: Vec<u32> = cand.chars().map(|c| self.token_id_for_char(c)).collect();
+        let mut cand_ids: Vec<u32> = Vec::with_capacity(cand.len());
+        self.encode_text_with_span(cand, &mut cand_ids);
         let cand_len = cand_ids.len().min(max_inner);
         let cand_slice = &cand_ids[cand_ids.len() - cand_len..];
 
         let pref_budget = max_inner.saturating_sub(cand_len);
-        let mut pref_ids: Vec<u32> = prefix.chars().map(|c| self.token_id_for_char(c)).collect();
+        let mut pref_ids: Vec<u32> = Vec::with_capacity(prefix.len());
+        self.encode_text_with_span(prefix, &mut pref_ids);
         if pref_ids.len() > pref_budget {
             let keep_from = pref_ids.len() - pref_budget;
             pref_ids.drain(..keep_from);
@@ -1060,5 +1078,27 @@ mod tests {
             let s2 = model.score_critic("", "離RuhOS又更進了一步");
             assert!(s1.is_finite() && s2.is_finite());
         }
+    }
+
+    #[test]
+    fn test_glmb0001_build_critic_tokens_encodes_span_literal() {
+        let bytes = build_synthetic_glmb_bytes(GlmhQuantKind::Q8PerRow, 64, 2, 4, 128, 32, 42);
+        let tmp = std::env::temp_dir().join(format!(
+            "ruhi_glmb_span_tok_{}.glmb",
+            std::process::id()
+        ));
+        std::fs::write(&tmp, &bytes).unwrap();
+        let model = GlmbModel::open(&tmp).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+
+        let prefix = "這個印度男孩";
+        let cand = "[SPAN]。";
+        let (toks, c_start, c_end) = model.build_critic_tokens(prefix, cand);
+        assert_eq!(toks[0], model.bos_id);
+        assert_eq!(toks[toks.len() - 1], model.eos_id);
+        assert_eq!(c_start, 1 + prefix.chars().count());
+        assert_eq!(c_end, c_start + 2);
+        assert_eq!(toks[c_start], model.span_id);
+        assert_eq!(toks[c_start + 1], model.token_id_for_char('。'));
     }
 }

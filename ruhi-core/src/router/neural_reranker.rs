@@ -23,6 +23,8 @@ pub const REQ_MAGIC: &[u8; 4] = b"RNQ1";
 pub const RESP_MAGIC: &[u8; 4] = b"RNR1";
 pub const REQ_MAGIC_PROBE: &[u8; 4] = b"RNP1";
 pub const RESP_MAGIC_PROBE: &[u8; 4] = b"RNP2";
+pub const REQ_MAGIC_BISEM_CRITIC: &[u8; 4] = b"RNC1";
+pub const RESP_MAGIC_BISEM_CRITIC: &[u8; 4] = b"RNC2";
 pub const MAX_IPC_FRAME_BYTES: usize = 1_048_576;
 const CONNECT_FAIL_BACKOFF_MS: u64 = 2_000;
 const SPAWN_COOLDOWN_SECS: u64 = 30;
@@ -685,6 +687,15 @@ pub fn current_config() -> NeuralRerankerConfig {
 }
 
 #[inline]
+pub fn is_enabled() -> bool {
+    if let Ok(g) = state().read() {
+        g.cfg.enabled
+    } else {
+        false
+    }
+}
+
+#[inline]
 pub fn is_enabled_for_syllables(n_syllables: usize) -> bool {
     if let Ok(g) = state().read() {
         g.cfg.enabled && n_syllables >= g.cfg.min_syllables
@@ -933,6 +944,194 @@ pub fn query_probe_slot_pos_ipc_on(
         return None;
     }
     res
+}
+
+/// 編碼含 4-byte 小端長度前綴之 `RNC1` (`BiSemCritic`) 請求幀。
+pub fn encode_bisem_critic_request(
+    req_id: u64,
+    timeout_ms: u16,
+    prefix: &str,
+    cands: &[&str],
+) -> Vec<u8> {
+    let pref_bytes = prefix.as_bytes();
+    let pref_len = pref_bytes.len().min(u16::MAX as usize);
+    let k = cands.len().min(u16::MAX as usize);
+
+    let mut payload = Vec::with_capacity(16 + pref_len + k * 24);
+    payload.extend_from_slice(REQ_MAGIC_BISEM_CRITIC);
+    payload.extend_from_slice(&req_id.to_le_bytes());
+    payload.extend_from_slice(&timeout_ms.to_le_bytes());
+    payload.extend_from_slice(&(pref_len as u16).to_le_bytes());
+    payload.extend_from_slice(&pref_bytes[..pref_len]);
+    payload.extend_from_slice(&(k as u16).to_le_bytes());
+    for &c in cands.iter().take(k) {
+        let cb = c.as_bytes();
+        let clen = cb.len().min(u16::MAX as usize);
+        payload.extend_from_slice(&(clen as u16).to_le_bytes());
+        payload.extend_from_slice(&cb[..clen]);
+    }
+
+    let mut framed = Vec::with_capacity(4 + payload.len());
+    framed.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    framed.extend_from_slice(&payload);
+    framed
+}
+
+/// 解碼不含 4-byte 長度前綴之 `RNC1` 請求載荷。
+pub fn decode_bisem_critic_request(payload: &[u8]) -> Option<(u64, u16, String, Vec<String>)> {
+    if payload.len() < 16 || &payload[0..4] != REQ_MAGIC_BISEM_CRITIC {
+        return None;
+    }
+    let req_id = u64::from_le_bytes(payload[4..12].try_into().ok()?);
+    let timeout_ms = u16::from_le_bytes(payload[12..14].try_into().ok()?);
+    let pref_len = u16::from_le_bytes(payload[14..16].try_into().ok()?) as usize;
+    let mut off = 16usize;
+    if payload.len() < off.checked_add(pref_len)?.checked_add(2)? {
+        return None;
+    }
+    let prefix = std::str::from_utf8(&payload[off..off + pref_len])
+        .ok()?
+        .to_string();
+    off += pref_len;
+    let k = u16::from_le_bytes(payload[off..off + 2].try_into().ok()?) as usize;
+    off += 2;
+    let mut cands = Vec::with_capacity(k);
+    for _ in 0..k {
+        if payload.len() < off.checked_add(2)? {
+            return None;
+        }
+        let clen = u16::from_le_bytes(payload[off..off + 2].try_into().ok()?) as usize;
+        off += 2;
+        if payload.len() < off.checked_add(clen)? {
+            return None;
+        }
+        let s = std::str::from_utf8(&payload[off..off + clen])
+            .ok()?
+            .to_string();
+        off += clen;
+        cands.push(s);
+    }
+    Some((req_id, timeout_ms, prefix, cands))
+}
+
+/// 編碼含 4-byte 小端長度前綴之 `RNC2` (`BiSemCritic`) 回應幀。
+pub fn encode_bisem_critic_response(req_id: u64, status: u8, scores: &[f32]) -> Vec<u8> {
+    let k = scores.len().min(u16::MAX as usize);
+    let mut payload = Vec::with_capacity(15 + k * 4);
+    payload.extend_from_slice(RESP_MAGIC_BISEM_CRITIC);
+    payload.extend_from_slice(&req_id.to_le_bytes());
+    payload.push(status);
+    payload.extend_from_slice(&(k as u16).to_le_bytes());
+    for &s in scores.iter().take(k) {
+        payload.extend_from_slice(&s.to_le_bytes());
+    }
+    let mut framed = Vec::with_capacity(4 + payload.len());
+    framed.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    framed.extend_from_slice(&payload);
+    framed
+}
+
+/// 解碼不含 4-byte 長度前綴之 `RNC2` 回應載荷。
+pub fn decode_bisem_critic_response(payload: &[u8]) -> Option<(u64, u8, Vec<f32>)> {
+    if payload.len() < 15 || &payload[0..4] != RESP_MAGIC_BISEM_CRITIC {
+        return None;
+    }
+    let req_id = u64::from_le_bytes(payload[4..12].try_into().ok()?);
+    let status = payload[12];
+    let k = u16::from_le_bytes(payload[13..15].try_into().ok()?) as usize;
+    let expected_len = 15usize.checked_add(k.checked_mul(4)?)?;
+    if payload.len() != expected_len {
+        return None;
+    }
+    let mut scores = Vec::with_capacity(k);
+    for idx in 0..k {
+        let pos = 15 + idx * 4;
+        scores.push(f32::from_le_bytes(payload[pos..pos + 4].try_into().ok()?));
+    }
+    Some((req_id, status, scores))
+}
+
+/// 透過本機側車 IPC 單獨查詢 BiSem-70M Critic 評分（離線／停用／逾時靜默回傳 `None`）。
+pub fn query_bisem_critic_ipc(prefix: &str, cands: &[&str], timeout_ms: u16) -> Option<Vec<f32>> {
+    if !is_enabled() || cands.is_empty() {
+        return None;
+    }
+    let pipe_name = current_config().pipe_name;
+    query_bisem_critic_ipc_on(&pipe_name, prefix, cands, timeout_ms)
+}
+
+pub fn query_bisem_critic_ipc_on(
+    pipe_name: &str,
+    prefix: &str,
+    cands: &[&str],
+    timeout_ms: u16,
+) -> Option<Vec<f32>> {
+    if cands.is_empty() {
+        return None;
+    }
+    let req_id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
+    let eff_tmo = timeout_ms.max(5);
+    let framed = encode_bisem_critic_request(req_id, eff_tmo, prefix, cands);
+    let payload = win_pipe_client::query_named_pipe(pipe_name, &framed, eff_tmo)?;
+    let (resp_id, status, scores) = decode_bisem_critic_response(&payload)?;
+    if resp_id != req_id || status != 0 || scores.len() != cands.len() {
+        return None;
+    }
+    Some(scores)
+}
+
+/// 將連續 2 字元以上之拉丁字母（含擴充拉丁字母變音符號）折疊為 `"[SPAN]"`；
+/// 單一字母（如 `A`、`B`、`C`）保留原樣，使 `BiSem-70M v3` 得以零清單辨識中歐同碼實體。
+pub fn collapse_latin_runs_to_span(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut run = String::new();
+    let flush_run = |r: &mut String, dst: &mut String| {
+        if r.is_empty() {
+            return;
+        }
+        if r.chars().count() >= 2 {
+            dst.push_str("[SPAN]");
+        } else {
+            dst.push_str(r);
+        }
+        r.clear();
+    };
+    for ch in text.chars() {
+        if ch.is_ascii_alphabetic() || matches!(ch, '\u{00C0}'..='\u{024F}') {
+            run.push(ch);
+        } else {
+            flush_run(&mut run, &mut out);
+            out.push(ch);
+        }
+    }
+    flush_run(&mut run, &mut out);
+    out
+}
+
+/// 以 `BiSem-70M v3` 雙頭聯合公式（`Critic margin + 2.0 * (P_entity - 0.5) > 0`）仲裁中歐同碼
+/// 切分候選（`[SPAN] + R` 實體 vs `[SPAN] + tail_char + R` 中文拆字）；側車離線／逾時回傳 `None`。
+pub fn arbitrate_bilingual_span_via_bisem(
+    left_ctx: &str,
+    tail_char: char,
+    right_after_tail: &str,
+    timeout_ms: u16,
+) -> Option<bool> {
+    if !is_enabled() {
+        return None;
+    }
+    let l_norm = collapse_latin_runs_to_span(left_ctx);
+    let r_norm = collapse_latin_runs_to_span(right_after_tail);
+    let ent_cand = format!("[SPAN]{}", r_norm);
+    let spl_cand = format!("[SPAN]{}{}", tail_char, r_norm);
+    let scores = query_bisem_critic_ipc(&l_norm, &[&ent_cand, &spl_cand], timeout_ms)?;
+    if scores.len() != 2 || !scores[0].is_finite() || !scores[1].is_finite() {
+        return None;
+    }
+    let critic_margin = scores[0] - scores[1];
+    let p_ent = query_probe_slot_pos_ipc("", &l_norm, &r_norm, timeout_ms)
+        .map(|r| r.pos_probs[0] + r.pos_probs[1] + r.pos_probs[2])
+        .unwrap_or(0.5);
+    Some((critic_margin + 2.0 * (p_ent - 0.5)) > 0.0)
 }
 
 #[cfg(target_os = "windows")]
@@ -2633,5 +2832,31 @@ mod tests {
         let resp_err = encode_probe_response(9876, 1, None);
         let (erid, est, edec) = decode_probe_response(&resp_err[4..]).unwrap();
         assert_eq!((erid, est, edec), (9876, 1, None));
+    }
+
+    #[test]
+    fn test_bisem_critic_ipc_framing_and_span_collapse() {
+        let req = encode_bisem_critic_request(42, 25, "據說", &["[SPAN]昨天回來", "[SPAN]沒昨天回來"]);
+        let len = u32::from_le_bytes(req[0..4].try_into().unwrap()) as usize;
+        assert_eq!(len + 4, req.len());
+        let (rid, tmo, pfx, cands) = decode_bisem_critic_request(&req[4..]).unwrap();
+        assert_eq!((rid, tmo), (42, 25));
+        assert_eq!(pfx, "據說");
+        assert_eq!(cands, vec!["[SPAN]昨天回來", "[SPAN]沒昨天回來"]);
+
+        let resp = encode_bisem_critic_response(42, 0, &[1.25, -2.5]);
+        let rlen = u32::from_le_bytes(resp[0..4].try_into().unwrap()) as usize;
+        assert_eq!(rlen + 4, resp.len());
+        let (rrid, st, scores) = decode_bisem_critic_response(&resp[4..]).unwrap();
+        assert_eq!((rrid, st), (42, 0));
+        assert_eq!(scores.len(), 2);
+        assert!((scores[0] - 1.25).abs() < 1e-6);
+        assert!((scores[1] - (-2.5)).abs() < 1e-6);
+
+        assert_eq!(collapse_latin_runs_to_span("有A沒有B"), "有A沒有B");
+        assert_eq!(collapse_latin_runs_to_span("印度男孩Amad和Silvae"), "印度男孩[SPAN]和[SPAN]");
+        assert_eq!(collapse_latin_runs_to_span("這個小女孩很喜歡Monyo。"), "這個小女孩很喜歡[SPAN]。");
+        assert_eq!(collapse_latin_runs_to_span("Á沒是個青年"), "Á沒是個青年");
+        assert_eq!(collapse_latin_runs_to_span("Ámad是個青年"), "[SPAN]是個青年");
     }
 }

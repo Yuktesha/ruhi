@@ -10,12 +10,13 @@ use ruhi::router::glmb::{GlmbModel, ProbeSlotPosResult};
 #[cfg(feature = "gpu-wgpu")]
 use ruhi::router::glmb_gpu::GlmbGpuModel;
 use ruhi::router::neural_reranker::{
-    decode_probe_request, decode_request, encode_probe_response, encode_response,
+    decode_bisem_critic_request, decode_probe_request, decode_request,
+    encode_bisem_critic_response, encode_probe_response, encode_response,
     resolve_sibling_bisem_model_path, resolve_sibling_r2l_factors_path,
     resolve_sibling_r2l_model_path, route_factor_weights, score_candidates_bidirectional_fast,
     score_candidates_bidirectional_with_fn, select_candidates_with_trie_budget,
     NeuralRerankerConfig, DEFAULT_PIPE_NAME, MAX_IPC_FRAME_BYTES, MAX_R2L_CANDS, REQ_MAGIC,
-    REQ_MAGIC_PROBE,
+    REQ_MAGIC_BISEM_CRITIC, REQ_MAGIC_PROBE,
 };
 use ruhi::router::rlnm::{
     RlnmKvCache, RlnmLowRankAdapter, RlnmModel, RlnmNeuralFactorPack, RlnmThreadPool,
@@ -563,6 +564,25 @@ impl ActiveBackend {
         self.score_bidirectional_cpu(prefix, cands)
     }
 
+    fn score_bisem_critic_only(&mut self, prefix: &str, cands: &[&str]) -> Option<Vec<f32>> {
+        if cands.is_empty() {
+            return Some(Vec::new());
+        }
+        #[cfg(feature = "gpu-wgpu")]
+        if let Some(ref mut gb) = self.gpu_bisem {
+            match gb.score_critic_batch(prefix, cands) {
+                Ok(scores) => return Some(scores),
+                Err(e) => {
+                    eprintln!("[ruhi_reranker] GPU BiSem Critic 異常（{}），改用 CPU", e);
+                    self.gpu_bisem = None;
+                }
+            }
+        }
+        self.cpu_bisem
+            .as_ref()
+            .map(|bm| bm.score_critic_batch(prefix, cands))
+    }
+
     fn probe_slot_pos(
         &mut self,
         prefix: &str,
@@ -586,6 +606,18 @@ impl ActiveBackend {
 }
 
 fn handle_ipc_payload(backend: &mut ActiveBackend, payload: &[u8]) -> Option<Vec<u8>> {
+    if payload.len() >= 4 && &payload[0..4] == REQ_MAGIC_BISEM_CRITIC {
+        let (req_id, _tmo, prefix, cands) = decode_bisem_critic_request(payload)?;
+        let cand_refs: Vec<&str> = cands.iter().map(|s| s.as_str()).collect();
+        let res = backend.score_bisem_critic_only(&prefix, &cand_refs);
+        let status = if res.is_some() { 0 } else { 1 };
+        let empty = Vec::new();
+        return Some(encode_bisem_critic_response(
+            req_id,
+            status,
+            res.as_deref().unwrap_or(&empty),
+        ));
+    }
     if payload.len() >= 4 && &payload[0..4] == REQ_MAGIC_PROBE {
         let (req_id, _tmo, prefix, left_ctx, right_ctx) = decode_probe_request(payload)?;
         let res = backend.probe_slot_pos(&prefix, &left_ctx, &right_ctx);
@@ -1473,9 +1505,9 @@ fn main() {
     let mut model_r2l_path: Option<PathBuf> = None;
     let mut bisem_path: Option<PathBuf> = None;
     let mut no_bisem = false;
-    // BiSem-70M v2 Hard-Negative MBR 最佳融合換算：ruhi-core 端再乘上 neural_lambda (4.5..5.0)，
-    // 故 0.06 × 5.0 = 0.30（dev_nbest_v2.jsonl: 757 → 741 錯字, -16, 零分類退化）。
-    let mut bisem_weight: f32 = 0.06;
+    // BiSem-70M v3 Stage 3.5 最佳融合換算：ruhi-core 端再乘上 neural_lambda (4.5..5.0)，
+    // 故 0.08 × 5.0 = 0.40（dev_nbest_v2.jsonl: 755 → 733 錯字, -22, 1.6342%, 五類全面勝出）。
+    let mut bisem_weight: f32 = 0.08;
     let mut factors_path: Option<PathBuf> = None;
     let mut factors_r2l_path: Option<PathBuf> = None;
     let mut no_r2l = false;

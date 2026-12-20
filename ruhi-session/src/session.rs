@@ -5506,6 +5506,40 @@ impl RuhiSession {
         )
     }
 
+    /// Phase 3 零清單雙頭神經仲裁：先經本地結構快門，再問 `BiSem-70M v3` (`Critic + SpanPOS`)；
+    /// 側車離線／逾時時無感回退既有規則 `should_arbitrate_single_upper_split_to_latin`。
+    fn should_arbitrate_split_to_latin_with_neural(
+        raw: &str,
+        left_ctx: &str,
+        tail_char: char,
+        right_after_tail: &str,
+        right_for_neural: &str,
+        at_clause_boundary: bool,
+        tail_fuses_with_next: bool,
+    ) -> bool {
+        if !ruhi::router::homocode_lattice::is_plausible_latin_name_for_homocode(raw)
+            || tail_fuses_with_next
+        {
+            return false;
+        }
+        if let Some(decision) = ruhi::router::neural_reranker::arbitrate_bilingual_span_via_bisem(
+            left_ctx,
+            tail_char,
+            right_for_neural,
+            25,
+        ) {
+            return decision;
+        }
+        ruhi::router::homocode_lattice::should_arbitrate_single_upper_split_to_latin(
+            raw,
+            left_ctx,
+            tail_char,
+            right_after_tail,
+            at_clause_boundary,
+            tail_fuses_with_next,
+        )
+    }
+
     /// Phase 2 拓撲結構 III：於即時組字期間對 `pending_split_awaiting_tail`（如 `A` + `沒` + `這個字裡`）
     /// 執行雙向語境仲裁，決定是否將 `A沒` 即時還原為 `Amad`（同時維持 `↓` 100% 可逆往返）。
     fn try_arbitrate_pending_single_upper_split_live(&mut self) -> bool {
@@ -5550,10 +5584,11 @@ impl RuhiSession {
 
         let left_byte = Self::char_to_byte_idx(&self.pending_compose, p_start);
         let left_ctx = &self.pending_compose[..left_byte];
-        if !ruhi::router::homocode_lattice::should_arbitrate_single_upper_split_to_latin(
+        if !Self::should_arbitrate_split_to_latin_with_neural(
             &full_raw,
             left_ctx,
             tail_char,
+            &right_after_tail,
             &right_after_tail,
             false,
             tail_fuses_with_next,
@@ -5633,11 +5668,18 @@ impl RuhiSession {
         }
         let left_byte = Self::char_to_byte_idx(&self.pending_compose, p_start);
         let left_ctx = &self.pending_compose[..left_byte];
-        if !ruhi::router::homocode_lattice::should_arbitrate_single_upper_split_to_latin(
+        let rest_str: String = rest.iter().collect();
+        let right_for_neural = if rest_str.is_empty() {
+            "。"
+        } else {
+            rest_str.as_str()
+        };
+        if !Self::should_arbitrate_split_to_latin_with_neural(
             &full_raw,
             left_ctx,
             in_chars[0],
             "",
+            right_for_neural,
             true,
             false,
         ) {
@@ -5702,11 +5744,12 @@ impl RuhiSession {
         };
         let left_byte = Self::char_to_byte_idx(&self.pending_compose, p_start);
         let left_ctx = &self.pending_compose[..left_byte];
-        if !ruhi::router::homocode_lattice::should_arbitrate_single_upper_split_to_latin(
+        if !Self::should_arbitrate_split_to_latin_with_neural(
             &full_raw,
             left_ctx,
             tail_ch,
             "",
+            direct_text,
             true,
             false,
         ) {
