@@ -32402,4 +32402,53 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn test_version_zhengshi_zhou_edu_linjiezhi_261220() {
+        let mut engine = RuhiEngine::new();
+        // 1. Hsu end-to-end keystrokes
+        let hsu_cases: &[(&str, &str)] = &[
+            ("mijcekj1.0jljcjfr bxj", "邁向1.0正式發布"),
+            ("mafmewf60jlj", "每秒60幀"),
+            ("efjel cmjuljjo gddxjdwjlendjeejjd lgs", "已經善用週額度到臨界值了"),
+            ("jo xadhxmdjelj", "周圍環境"),
+        ];
+        engine.set_keyboard_mode("hsu");
+        for &(keys, expected) in hsu_cases {
+            engine.reset_buffer();
+            engine.last_committed_word.clear();
+            let mut out = String::new();
+            for ch in keys.chars() {
+                let r = engine.process_key(ch);
+                out.push_str(&r.committed_chunk);
+            }
+            let r = engine.process_key('\n');
+            out.push_str(&r.committed_chunk);
+            assert_eq!(out, expected, "mode=hsu, keys={keys:?}");
+        }
+
+        // 2. Standard Daikien (numeric tokens committed as prefix, matching real numpad/session path)
+        let std_cases: &[(&str, &str, &str)] = &[
+            ("邁向1.0", "5/4g4z8 1j4", "正式發布"),
+            ("每秒60", "5/4", "幀"),
+            ("", "u3ru/ g04m/45. k62j42l4xup6ru,456xk7", "已經善用週額度到臨界值了"),
+            ("", "5. jo6cj06ru/4", "周圍環境"),
+        ];
+        engine.set_keyboard_mode("standard");
+        for &(prefix, keys, expected) in std_cases {
+            engine.reset_buffer();
+            engine.last_committed_word.clear();
+            if !prefix.is_empty() {
+                engine.record_committed(prefix);
+            }
+            let mut out = String::new();
+            for ch in keys.chars() {
+                let r = engine.process_key(ch);
+                out.push_str(&r.committed_chunk);
+            }
+            let r = engine.process_key('\n');
+            out.push_str(&r.committed_chunk);
+            assert_eq!(out, expected, "mode=standard, prefix={prefix:?}, keys={keys:?}");
+        }
+    }
 }

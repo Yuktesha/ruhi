@@ -20097,6 +20097,51 @@ impl TransitionEngine {
     }
 
     #[inline]
+    fn is_numeric_tail_word(w: &str) -> bool {
+        !w.is_empty() && w.chars().last().is_some_and(|c| c.is_ascii_digit())
+    }
+
+    #[inline]
+    fn is_weekly_period_head(w: &str) -> bool {
+        matches!(
+            w,
+            "額度" | "配額" | "上限" | "用量" | "流量" | "預算" | "報表" | "報告"
+                | "計畫" | "計劃" | "進度" | "總結" | "回顧" | "會議" | "例會"
+                | "結算" | "重置" | "更新" | "任務" | "目標" | "排程" | "時數"
+                | "工時" | "統計" | "紀錄" | "記錄" | "摘要" | "重點"
+        )
+    }
+
+    fn slot_d294(&self, ctx: &SubRuleCtx<'_>) -> f64 {
+        let mut bonus = 0.0f64;
+        let curr_word = ctx.curr_word;
+        let prev_word = ctx.prev_word;
+        let right_nodes = ctx.right_nodes_at_end;
+
+        // A. 拓撲結構 III — 版本小數後之「正式」vs 影格量詞「幀是」（保留整數 60幀 / 120幀 不變）
+        if curr_word == "幀" && Self::is_numeric_tail_word(prev_word) {
+            if prev_word.contains('.') || right_nodes.iter().any(|m| m.word == "是") {
+                bonus -= 24.0;
+            }
+        } else if curr_word == "正式" && Self::is_numeric_tail_word(prev_word) {
+            bonus += 12.0;
+        }
+
+        // B. 拓撲結構 I / III — 週期配額／報表／排程中心語前之「週」vs「周」
+        if matches!(curr_word, "週" | "周")
+            && right_nodes.iter().any(|m| Self::is_weekly_period_head(&m.word))
+        {
+            if curr_word == "週" {
+                bonus += 12.0;
+            } else {
+                bonus -= 12.0;
+            }
+        }
+
+        bonus.clamp(-35.0, 35.0)
+    }
+
+    #[inline]
     fn is_yao_dehua_left(w: &str) -> bool {
         matches!(
             w,
@@ -20493,5 +20538,10 @@ static DISPATCH_SPECS: &[DispatchSlotSpec] = &[
         rule_id: "cjk_sub_guard_v099_dehuamian_nanyong",
         words: &["面", "畫面", "難用", "男用", "難", "男", "要", "藥"],
         eval: TransitionEngine::slot_d293,
+    },
+    DispatchSlotSpec {
+        rule_id: "cjk_sub_guard_v099_version_zhengshi_zhou_edu",
+        words: &["幀", "正式", "週", "周"],
+        eval: TransitionEngine::slot_d294,
     },
 ];
