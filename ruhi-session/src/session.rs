@@ -330,6 +330,7 @@ pub struct RuhiSession {
     pending_cand_homocode_ranges: std::collections::HashMap<usize, (usize, usize)>,
     pending_homocode_spans: Vec<(usize, usize, String)>,
     pending_split_awaiting_tail: Option<(usize, usize, usize, String)>,
+    last_oov_latin_space_span: Option<(usize, usize, String)>,
     q_press_count: usize,
     q_last_char_idx: Option<usize>,
     undo_stack: VecDeque<SessionEditorSnapshot>,
@@ -560,6 +561,7 @@ impl RuhiSession {
             pending_cand_homocode_ranges: std::collections::HashMap::new(),
             pending_homocode_spans: Vec::new(),
             pending_split_awaiting_tail: None,
+            last_oov_latin_space_span: None,
             q_press_count: 0,
             q_last_char_idx: None,
             undo_stack: VecDeque::new(),
@@ -930,6 +932,7 @@ impl RuhiSession {
         self.last_raw_ascii = snap.last_raw_ascii;
         self.pending_homocode_spans = snap.homocode_spans;
         self.pending_split_awaiting_tail = None;
+        self.last_oov_latin_space_span = None;
         self.clear_pending_candidates();
         self.engine.reset_buffer();
         self.engine.mode = EngineMode::Normal;
@@ -2783,6 +2786,7 @@ impl RuhiSession {
         self.last_raw_ascii = None;
         self.pending_homocode_spans.clear();
         self.pending_split_awaiting_tail = None;
+        self.last_oov_latin_space_span = None;
         self.last_western_autocorrect = None;
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -5307,7 +5311,38 @@ impl RuhiSession {
         } else {
             Vec::new()
         };
+        let pre_latin_oov_tok: Option<String> = if matches!(key_str, "Space" | "space" | " ")
+            && self.engine.is_latin_mode
+            && self.engine.is_mixed_english_active()
+            && matches!(self.engine.keyboard_mode.as_str(), "auto" | "hsu")
+            && !self.engine.fsm.is_standard_layout
+        {
+            let tok = self.engine.raw_ascii_buffer.trim();
+            let tok_low = tok.to_ascii_lowercase();
+            let bytes = tok.as_bytes();
+            let is_title_oov = tok.len() >= 4
+                && tok.is_ascii()
+                && bytes[0].is_ascii_uppercase()
+                && bytes[1..].iter().all(|b| b.is_ascii_lowercase())
+                && !self.engine.western.lexicon.contains(&tok_low)
+                && !self.engine.western.has_learned_exact_word(&tok_low);
+            is_title_oov.then(|| tok.to_string())
+        } else {
+            None
+        };
         let mut resp = self.engine.process_key_str(key_str);
+        if resp.committed_chunk.is_empty()
+            && self.last_oov_latin_space_span.is_some()
+            && !self.engine.is_latin_mode
+            && !self.engine.fsm.is_standard_layout
+            && matches!(self.engine.keyboard_mode.as_str(), "auto" | "hsu")
+            && !self.engine.fsm.syllables.is_empty()
+            && self.try_retro_peel_oov_latin_vowel_e_space_to_yi()
+        {
+            let action_saved = resp.action.clone();
+            let committed_saved = resp.committed_chunk.clone();
+            resp = self.engine.build_response(&action_saved, &committed_saved);
+        }
         if resp.committed_chunk.is_empty() && !self.pending_compose.is_empty() {
             let post_has_pending = self.engine.fsm.has_pending();
             let post_syl_len = self.engine.fsm.syllables.len();
@@ -5348,7 +5383,104 @@ impl RuhiSession {
                 self.last_recompute_rescue = Some(rescue);
             }
         }
-        self.finalize_engine_response(resp, is_explicit_enter)
+        let snap_out = self.finalize_engine_response(resp, is_explicit_enter);
+        if let Some(tok) = pre_latin_oov_tok {
+            let expected = format!("{} ", tok);
+            let exp_len = expected.chars().count();
+            let p_chars: Vec<char> = self.pending_compose.chars().collect();
+            let cur = self.pending_cursor.min(p_chars.len());
+            if cur >= exp_len {
+                let span_s = cur - exp_len;
+                let actual: String = p_chars[span_s..cur].iter().collect();
+                let left_is_ascii_alpha =
+                    span_s > 0 && p_chars[span_s - 1].is_ascii_alphabetic();
+                if actual == expected && !left_is_ascii_alpha {
+                    self.last_oov_latin_space_span = Some((span_s, cur, tok));
+                }
+            }
+        }
+        snap_out
+    }
+
+    /// 跨軌回溯元音斷層修復：當未登錄首字大寫歐文人名以 `<a|e|o|u> + 'e'` ＋ 空白結算（如 `Silvae `），
+    /// 且緊接之首個中文音節可與 `'一'` 構成高頻雙字詞（權重 >= 600，如 `一起/一樣/一直/一下/一定/一個/一些/一點`），
+    /// 自動將 `'e '` 剝離還原為音節 `ㄧ` 併入中文組字流，使 `Silvae 起` 即時回彈為 `Silva一起`。
+    fn try_retro_peel_oov_latin_vowel_e_space_to_yi(&mut self) -> bool {
+        let Some((span_s, span_e, tok)) = self.last_oov_latin_space_span.take() else {
+            return false;
+        };
+        let p_chars: Vec<char> = self.pending_compose.chars().collect();
+        if self.pending_cursor != span_e || span_e > p_chars.len() || span_s >= span_e {
+            return false;
+        }
+        let expected = format!("{} ", tok);
+        let actual: String = p_chars[span_s..span_e].iter().collect();
+        if actual != expected {
+            return false;
+        }
+        let tok_low = tok.to_ascii_lowercase();
+        if !tok.ends_with('e') || tok.len() < 4 || tok_low == "chloe" {
+            return false;
+        }
+        let stem = &tok[..tok.len() - 1];
+        if stem.len() < 3 {
+            return false;
+        }
+        let stem_last = stem.as_bytes()[stem.len() - 1];
+        if !matches!(stem_last, b'a' | b'e' | b'o' | b'u') {
+            return false;
+        }
+        let Some(s0) = self.engine.fsm.syllables.first() else {
+            return false;
+        };
+        let s0_bpm = s0.bopomofo_display();
+        let mut has_hi_yi_compound = false;
+        for tone_yi in ["ㄧ", "ㄧˊ", "ㄧˋ"] {
+            let query = format!("{} {}", tone_yi, s0_bpm);
+            self.engine.lexicon.for_each_bopomofo_match(&query, true, |e| {
+                if !has_hi_yi_compound
+                    && e.word.chars().count() == 2
+                    && e.word.starts_with('一')
+                    && e.weight >= 600
+                {
+                    has_hi_yi_compound = true;
+                }
+            });
+            if has_hi_yi_compound {
+                break;
+            }
+        }
+        if !has_hi_yi_compound {
+            return false;
+        }
+        let Some(yi_syl) = HsuSyllable::from_bopomofo_display("ㄧ") else {
+            return false;
+        };
+
+        self.replace_pending_range(span_s, span_e, stem, None, false);
+        self.pending_cursor = span_s + stem.chars().count();
+        self.engine.western.unlearn_single_count_word(&tok_low);
+
+        self.engine.fsm.syllables.insert(0, yi_syl);
+        let shifted_pinned: std::collections::HashMap<usize, String> = self
+            .engine
+            .user_pinned
+            .drain()
+            .map(|(k, v)| (k + 1, v))
+            .collect();
+        self.engine.user_pinned = shifted_pinned;
+        let shifted_cuts: HashSet<usize> = self
+            .engine
+            .manual_cuts
+            .drain()
+            .map(|c| c + 1)
+            .collect();
+        self.engine.manual_cuts = shifted_cuts;
+        self.engine.fsm.raw_keys.insert(0, ' ');
+        self.engine.fsm.raw_keys.insert(0, 'e');
+        self.engine.update_sentence_composition();
+        self.engine.cursor_pos = self.engine.get_display_len();
+        true
     }
 
     pub fn paste_text(&mut self, raw_text: &str) -> RuhiSessionSnapshot {
@@ -5597,6 +5729,7 @@ impl RuhiSession {
         self.last_raw_ascii = None;
         self.pending_homocode_spans.clear();
         self.pending_split_awaiting_tail = None;
+        self.last_oov_latin_space_span = None;
         self.last_western_autocorrect = None;
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -8623,5 +8756,112 @@ pub(crate) mod tests {
             yuktesha_count, 1,
             "expected 'yuktesha' count == 1 across 4 clauses, got {yuktesha_count} | prefs={prefs_raw}"
         );
+    }
+
+    #[test]
+    fn test_indian_boy_amad_he_silva_yiqi_lai_taiwan_261220() {
+        let Some(data_dir) = repo_data_dir() else {
+            return;
+        };
+        let tmp_dir = new_temp_user_dir("indian_boy_amad_silva");
+        let cfg_json = format!(
+            r#"{{
+                "initial_keyboard_mode": "auto",
+                "enabled_keyboard_modes": ["auto", "english", "hsu"],
+                "western_languages": ["en", "sa_am"],
+                "enable_mixed_english": true,
+                "mixed_english_mode": "contextual_stream",
+                "mixed_english_min_len": 4,
+                "punctuation_commit_mode": "C",
+                "space_behavior": "space_only",
+                "user_data_dir": "{}"
+            }}"#,
+            tmp_dir.to_string_lossy().replace('\\', "\\\\")
+        );
+        let mut sess = RuhiSession::from_config_json(&data_dir, &cfg_json);
+        isolate_session_user_dir(&mut sess, &tmp_dir);
+
+        let type_keys = |s: &mut RuhiSession, seq: &str| {
+            for ch in seq.chars() {
+                let k = if ch == ' ' {
+                    "space".to_string()
+                } else {
+                    ch.to_string()
+                };
+                s.process_key_str(&k);
+            }
+        };
+        // 1. 印度籍男孩Amad和(ㄏㄢˋ)他的女朋友Silva一起來台灣。
+        type_keys(
+            &mut sess,
+            "enjdxjjednmdhidAmadhmjty dgsnufpldeofSilvae veflidtidxm .",
+        );
+        let state = sess.get_state();
+        assert!(
+            state.composed.starts_with("印度")
+                && state
+                    .composed
+                    .ends_with("男孩A沒和他的女朋友Silva一起來台灣。"),
+            "expected '印度[籍/及]男孩A沒和他的女朋友Silva一起來台灣。', got {:?}",
+            state.composed
+        );
+
+        // 2. Cursor to 'A' -> Down -> select 'Amad'
+        let a_idx = state
+            .composed
+            .chars()
+            .position(|c| c == 'A')
+            .expect("expected 'A' in composed sentence");
+        sess.set_cursor_position(a_idx);
+        let snap_down = sess.process_key_str("Down");
+        assert_eq!(
+            snap_down.candidates.first().map(|s| s.as_str()),
+            Some("Amad"),
+            "expected 'Amad' at index 0, got {:?}",
+            snap_down.candidates
+        );
+        let snap_amad = sess.select_candidate(0);
+        assert!(
+            snap_amad.composed.starts_with("印度")
+                && snap_amad
+                    .composed
+                    .ends_with("男孩Amad和他的女朋友Silva一起來台灣。"),
+            "expected Amad replacement, got {:?}",
+            snap_amad.composed
+        );
+
+        // 3. Ensure neither "silvae" nor "lvae" leaked into user_western_prefs.json
+        if let Ok(prefs_raw) = std::fs::read_to_string(tmp_dir.join("user_western_prefs.json")) {
+            let prefs_val: serde_json::Value = serde_json::from_str(&prefs_raw).unwrap();
+            if let Some(map) = prefs_val["entries"].as_object() {
+                assert!(
+                    !map.contains_key("silvae"),
+                    "silvae must not remain in prefs: {prefs_raw}"
+                );
+                assert!(
+                    !map.contains_key("lvae"),
+                    "lvae must not leak into prefs: {prefs_raw}"
+                );
+            }
+        }
+
+        // 4. Negative guards: -ie / -re / Chloe / Zoe stay intact; Juliee / Mikee peel 'e ' -> '一'
+        for (seq, expected) in [
+            ("Julie veflidlgs", "Julie 起來了"),
+            ("Claire veflidlgs", "Claire 起來了"),
+            ("Chloe veflidlgs", "Chloe 起來了"),
+            ("Zoe veflidlgs", "Zoe 起來了"),
+            ("Juliee vef", "Julie一起"),
+            ("Mikee vef", "Mike一起"),
+        ] {
+            let _ = sess.reset();
+            type_keys(&mut sess, seq);
+            let st = sess.get_state();
+            assert_eq!(
+                st.composed, expected,
+                "seq={seq:?} expected {expected:?}, got {:?}",
+                st.composed
+            );
+        }
     }
 }

@@ -1518,6 +1518,49 @@ impl TransitionEngine {
                 bonus += 34.0;
             }
         }
+        // 拓撲結構 III：單音節連詞 `和(ㄏㄢˋ)` vs `漢(ㄏㄢˋ)` 鞍點分岔
+        // 當 `ㄏㄢˋ` 後接人稱／領屬代詞、前非「漢」修飾詞且無跨界複合詞時，優先並列連詞 `和`
+        if matches!(curr_word, "和" | "漢")
+            && curr_bopomofo.starts_with("ㄏㄢˋ")
+            && end_idx >= 1
+        {
+            let han_idx = end_idx - 1;
+            let right_has_coord_pron = dag.get(&end_idx).is_some_and(|ns| {
+                ns.iter().any(|m| {
+                    matches!(
+                        m.word.as_str(),
+                        "他" | "她" | "它" | "牠" | "我" | "你" | "您"
+                            | "他們" | "她們" | "我們" | "你們"
+                            | "他的" | "她的" | "我的" | "你的" | "自己"
+                    )
+                })
+            });
+            let prev_is_han_modifier = prev_word
+                .chars()
+                .last()
+                .is_some_and(|c| {
+                    matches!(
+                        c,
+                        '大' | '老' | '好' | '醉' | '壯' | '莽' | '惡' | '彪' | '硬' | '癡'
+                            | '門' | '外' | '單' | '精' | '冷' | '鐵' | '秦' | '兩' | '東'
+                            | '西' | '前' | '後' | '蜀' | '羅' | '條' | '個' | '位' | '名' | '漢'
+                    )
+                });
+            let spans_left = han_idx >= 1
+                && dag
+                    .get(&(han_idx - 1))
+                    .is_some_and(|ns| ns.iter().any(|m| m.end_idx > han_idx && m.weight >= 300));
+            let spans_right = dag
+                .get(&han_idx)
+                .is_some_and(|ns| ns.iter().any(|m| m.length() >= 2 && m.weight >= 300));
+            if right_has_coord_pron && !prev_is_han_modifier && !spans_left && !spans_right {
+                if curr_word == "和" {
+                    bonus += 24.0;
+                } else {
+                    bonus -= 16.0;
+                }
+            }
+        }
         // 句末語氣助詞「了 + 呀」構式（僅於句末或標點前觸發，杜絕句中誤傷「了壓力」）
         if prev_word == "了" && matches!(curr_word, "呀" | "壓" | "鴉" | "押" | "鴨") {
             let is_sentence_end_or_punct = dag

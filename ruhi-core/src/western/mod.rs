@@ -461,6 +461,28 @@ impl WesternEngine {
         }
     }
 
+    /// 僅於該詞條剛自動寫入且 `candidates.len() == 1 && count <= 1` 時撤銷（供跨軌回溯剝離 `Silvae ` → `Silva`＋`一` 使用）。
+    pub fn unlearn_single_count_word(&self, word_lower: &str) {
+        let k = word_lower.trim().to_ascii_lowercase();
+        if k.is_empty() {
+            return;
+        }
+        let key = self.session_key();
+        if let Ok(mut map) = western_prefs_store().write() {
+            if let Some(st) = map.get_mut(&key) {
+                let should_remove = st
+                    .entries
+                    .get(&k)
+                    .is_some_and(|e| e.candidates.len() == 1 && e.candidates[0].count <= 1);
+                if should_remove {
+                    st.entries.remove(&k);
+                    st.dirty = true;
+                    st.flush_if_dirty();
+                }
+            }
+        }
+    }
+
     /// 記錄使用者針對特定輸入詞元之歐文候選選取偏好；若已綁定路徑則立即原子寫入磁碟。
     pub fn record_candidate_choice(&self, query_token: &str, chosen: &str) {
         let q = query_token.trim();

@@ -11032,16 +11032,17 @@ impl RuhiEngine {
                                     | "Pc" | "Nc"
                             ))))
                     && (self.raw_ascii_buffer.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '+')
-                        || matches!(
-                            self.raw_ascii_buffer.as_str(),
-                            "Ka" | "Ku" | "Ga" | "Ge" | "Si" | "Li" | "Na" | "Mg" | "Al" | "Ca"
-                                | "Ti" | "Cr" | "Mn" | "Fe" | "Co" | "Ni" | "Cu" | "Zn" | "Ag"
-                                | "Sn" | "Au" | "Pb"
-                        ) && matches!(
-                            key,
-                            'b' | 'c' | 'd' | 'f' | 'g' | 'h' | 'j' | 'k' | 'l' | 'm' | 'n'
-                                | 'p' | 'q' | 'r' | 's' | 't' | 'v' | 'x' | 'z'
-                        ));
+                        || (!self.western.lexicon.has_prefix(&next_buf)
+                            && matches!(
+                                self.raw_ascii_buffer.as_str(),
+                                "Ka" | "Ku" | "Ga" | "Ge" | "Si" | "Li" | "Na" | "Mg" | "Al" | "Ca"
+                                    | "Ti" | "Cr" | "Mn" | "Fe" | "Co" | "Ni" | "Cu" | "Zn" | "Ag"
+                                    | "Sn" | "Au" | "Pb"
+                            ) && matches!(
+                                key,
+                                'b' | 'c' | 'd' | 'f' | 'g' | 'h' | 'j' | 'k' | 'l' | 'm' | 'n'
+                                    | 'p' | 'q' | 'r' | 's' | 't' | 'v' | 'x' | 'z'
+                            )));
                 let next_buf_lower = next_buf.to_ascii_lowercase();
                 let suppress_learned_for_single_upper_hsu = !self.western.lexicon.has_prefix(&next_buf)
                     && crate::western::WesternEngine::is_single_upper_plus_explicit_hsu_tail(&next_buf);
@@ -11145,10 +11146,19 @@ impl RuhiEngine {
                         resp.committed_chunk = prior_commit;
                         return resp;
                     }
-                    let is_camel = is_code_id && (
-                        self.western.lexicon.contains(&self.raw_ascii_buffer)
-                        || self.western.score_string(&self.raw_ascii_buffer) >= 0.70
-                    );
+                    let is_post_latin_camel_bridge = self.fsm.syllables.is_empty()
+                        && self.fsm.has_pending()
+                        && (1..=2).contains(&self.raw_ascii_buffer.len())
+                        && self.raw_ascii_buffer.bytes().all(|b| b.is_ascii_lowercase())
+                        && self
+                            .last_committed_word
+                            .chars()
+                            .last()
+                            .is_some_and(|c| c.is_ascii_alphabetic());
+                    let is_camel = (is_code_id
+                        && (self.western.lexicon.contains(&self.raw_ascii_buffer)
+                            || self.western.score_string(&self.raw_ascii_buffer) >= 0.70))
+                        || is_post_latin_camel_bridge;
 
                     if is_camel {
                         // 駝峰標識符 (如 getElementById, camelCase)：保留前綴英文字，切入歐文模式
@@ -32810,5 +32820,86 @@ mod tests {
         engine.reset_buffer();
         let std_dec = engine.decode_homocode_keystream("su3cl3 Google", None);
         assert_eq!(std_dec.text, "你好 Google");
+    }
+
+    #[test]
+    fn test_chemical_prefix_guard_and_han4_he_vs_han_261220() {
+        let mut engine = RuhiEngine::new();
+        engine.set_keyboard_mode("auto");
+        engine.enable_mixed_english = true;
+        engine.mixed_english_mode = "contextual_stream".to_string();
+
+        // 1. Chemical element 2-letter prefixes must NOT chop known English/lexicon words
+        for tok in ["Silva ", "Linux ", "Gemini "] {
+            engine.reset_buffer();
+            engine.last_committed_word.clear();
+            let mut out = String::new();
+            for ch in tok.chars() {
+                out.push_str(&engine.process_key(ch).committed_chunk);
+            }
+            assert_eq!(
+                out, tok,
+                "token {tok:?} must stay intact without premature chemical split"
+            );
+        }
+        // `Si晶圓` still splits `Si`
+        engine.reset_buffer();
+        engine.last_committed_word.clear();
+        let mut out_si = String::new();
+        for ch in "Sijel umd\n".chars() {
+            out_si.push_str(&engine.process_key(ch).committed_chunk);
+        }
+        assert!(
+            out_si.starts_with("Si") && out_si.contains("晶圓"),
+            "expected Si晶圓, got {out_si:?}"
+        );
+
+        // 2. Topology III 和(ㄏㄢˋ) vs 漢(ㄏㄢˋ) — dual layout (Hsu + Standard)
+        let hsu_cases = [
+            ("Amadhmjty dgsnufpldeof\n", "A沒和他的女朋友"),
+            ("nmdhidhmjty dgsnufpldeof\n", "男孩和他的女朋友"),
+            ("xhfhmjty dgspldeof\n", "我和他的朋友"),
+            ("dyjhmjty \n", "大漢他"),
+            ("hmjzj\n", "漢字"),
+            ("hmjvwd\n", "漢朝"),
+        ];
+        engine.set_keyboard_mode("hsu");
+        for (seq, expected) in hsu_cases {
+            engine.reset_buffer();
+            engine.record_committed("\n\n");
+            engine.last_committed_word.clear();
+            engine.prior_was_english = false;
+            let mut out = String::new();
+            for ch in seq.chars() {
+                out.push_str(&engine.process_key(ch).committed_chunk);
+            }
+            assert_eq!(
+                out, expected,
+                "hsu seq={seq:?} expected {expected:?}, got {out:?}"
+            );
+        }
+
+        let std_cases = [
+            ("c04w8 2k7\n", "和他的"),
+            ("ji3c04w8 2k7\n", "我和他的"),
+            ("284c04w8 \n", "大漢他"),
+            ("c04y4\n", "漢字"),
+            ("c04tl6\n", "漢朝"),
+        ];
+        engine.set_keyboard_mode("standard");
+        for (seq, expected) in std_cases {
+            engine.reset_buffer();
+            engine.record_committed("\n\n");
+            engine.last_committed_word.clear();
+            engine.prior_was_english = false;
+            let mut out = String::new();
+            for ch in seq.chars() {
+                out.push_str(&engine.process_key(ch).committed_chunk);
+            }
+            assert_eq!(
+                out, expected,
+                "std seq={seq:?} expected {expected:?}, got {out:?}"
+            );
+        }
     }
 }
