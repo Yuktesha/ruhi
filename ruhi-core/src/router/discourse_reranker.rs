@@ -112,8 +112,8 @@ const AUX_ADVERB_SKIP: &[&str] = &[
 ];
 
 const COPULA_WORDS: &[&str] = &[
-    "是", "就是", "只是", "為", "成為", "將成為", "終將成為", "變成", "並非", "不是", "並不是",
-    "是個", "並非是",
+    "是", "就是", "只是", "都是", "為", "成為", "將成為", "終將成為", "變成",
+    "並非", "不是", "並不是", "是個", "並非是",
 ];
 
 const HUMAN_ROLE_CUES: &[&str] = &[
@@ -648,9 +648,9 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
         }
     }
 
-    // 彙整全句非領屬一般女性／男性／動物線索（動物線索記下節點索引，防止「他馬騎得很好」主詞誤判）
-    let mut has_general_female = false;
-    let mut has_male = false;
+    // 彙整全句非領屬一般女性／男性／動物線索（均記下節點索引，防止右側賓語性別反向覆寫主詞，亦防「他馬騎得很好」誤判）
+    let mut general_female_indices: Vec<usize> = Vec::new();
+    let mut male_cue_indices: Vec<usize> = Vec::new();
     let mut spouse_female_indices: Vec<usize> = Vec::new();
     let mut animal_cue_indices: Vec<usize> = Vec::new();
     for (idx, n) in nodes.iter().enumerate() {
@@ -666,7 +666,7 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
         if contains_any_substr(w, FEMALE_GENERAL_CUES)
             || pair_w.as_deref().is_some_and(|pw| contains_any_substr(pw, FEMALE_GENERAL_CUES))
         {
-            has_general_female = true;
+            general_female_indices.push(idx);
         }
         if contains_any_substr(w, FEMALE_SPOUSE_CUES)
             || pair_w.as_deref().is_some_and(|pw| contains_any_substr(pw, FEMALE_SPOUSE_CUES))
@@ -676,7 +676,7 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
         if contains_any_substr(w, MALE_CUES)
             || pair_w.as_deref().is_some_and(|pw| contains_any_substr(pw, MALE_CUES))
         {
-            has_male = true;
+            male_cue_indices.push(idx);
         }
         if contains_any_substr(w, ANIMAL_SUBSTR_CUES)
             || ANIMAL_EXACT_TOKENS.contains(&w)
@@ -721,7 +721,8 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
             let bonus = 1.6 * ((effective_coref_kinds.len() - 1).min(2) as f64);
             total_score += bonus;
         } else {
-            let any_female_cue = has_general_female || !spouse_female_indices.is_empty();
+            let any_female_cue =
+                !general_female_indices.is_empty() || !spouse_female_indices.is_empty();
             let has_human = effective_coref_kinds
                 .iter()
                 .any(|&k| matches!(k, PronounKind::He | PronounKind::She));
@@ -853,10 +854,15 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
             && !copula_human_np
             && contains_any_substr(&copula_window, INANIMATE_COMPLEMENT_NOUNS);
 
-        // 配偶名詞不對稱防護：僅當配偶名詞位於 p_idx 左側或為 p_idx 直接繫詞表語時才計入陰性指代
+        // 性別名詞不對稱防護：僅當女性／男性／配偶名詞位於 p_idx 左側或為 p_idx 直接繫詞表語時才計入主體性別，
+        // 避免右側賓語「小女孩／男孩」反向覆寫主詞代詞
+        let has_general_female_for_p = general_female_indices.iter().any(|&g_idx| g_idx < p_idx)
+            || (starts_copula && contains_any_substr(&copula_window, FEMALE_GENERAL_CUES));
         let has_spouse_female_for_p = spouse_female_indices.iter().any(|&s_idx| s_idx < p_idx)
             || (starts_copula && contains_any_substr(&copula_window, FEMALE_SPOUSE_CUES));
-        let has_female = has_general_female || has_spouse_female_for_p;
+        let has_female = has_general_female_for_p || has_spouse_female_for_p;
+        let has_male = male_cue_indices.iter().any(|&m_idx| m_idx < p_idx)
+            || (starts_copula && contains_any_substr(&copula_window, MALE_CUES));
 
         // 檢視緊鄰代詞左側之及物／處置／稱謂動詞
         let left1 = if p_idx >= 1 { nodes[p_idx - 1].word.as_str() } else { "" };
@@ -1020,11 +1026,17 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
                         }
                     }
                     PrefixAntecedent::Inanimate => {
+                        let is_human_interpersonal_obj = matches!(
+                            left1,
+                            "理" | "問" | "告訴" | "勸" | "幫" | "幫助" | "陪" | "陪伴" | "騙"
+                                | "罵" | "恨" | "疼"
+                        );
                         if !copula_human_np
                             && human_evidence < 0.5
                             && !has_left_inanimate_antecedent
                             && !is_animate_pred
                             && !is_de_poss
+                            && !is_human_interpersonal_obj
                         {
                             it_evidence += 2.0;
                         }
@@ -1070,10 +1082,11 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
                 continue;
             }
             let has_animal_for_f = animal_cue_indices.iter().any(|&a_idx| a_idx < f_idx);
-            let has_female_for_f = has_general_female
+            let has_female_for_f = general_female_indices.iter().any(|&g_idx| g_idx < f_idx)
                 || spouse_female_indices.iter().any(|&s_idx| s_idx < f_idx);
+            let has_male_for_f = male_cue_indices.iter().any(|&m_idx| m_idx < f_idx);
             if let Some(p_ant) = prefix_ant {
-                if !has_animal_for_f && !has_female_for_f && !has_male {
+                if !has_animal_for_f && !has_female_for_f && !has_male_for_f {
                     for &(_, _, fk, _) in &inner {
                         match p_ant {
                             PrefixAntecedent::Animal => match fk {
@@ -1562,6 +1575,67 @@ mod tests {
             score_discourse_sentence_with_prefix(&they_m_anim, p_paren_c5)
                 > score_discourse_sentence_with_prefix(&they_f_she, p_paren_c5),
             "Order B Clause 5 with inline (牠) must prefer 他們都愛牠 over 她們都愛她"
+        );
+    }
+
+    #[test]
+    fn test_object_gender_asymmetry_and_short_clause_coreference_261220() {
+        // 1. 右側賓語「小女孩」不得覆寫左側男性先行詞「男孩」
+        let p_boy = "有個印度男孩叫做A沒，";
+        let he_likes_girl = mk(&["他", "很", "喜歡", "一個", "台灣", "小", "女孩"]);
+        let she_likes_girl = mk(&["她", "很", "喜歡", "一個", "台灣", "小", "女孩"]);
+        let s_he_boy = score_discourse_sentence_with_prefix(&he_likes_girl, p_boy);
+        let s_she_boy = score_discourse_sentence_with_prefix(&she_likes_girl, p_boy);
+        assert!(
+            s_he_boy > s_she_boy,
+            "object 小女孩 must NOT flip male subject 他 to 她 (he={s_he_boy}, she={s_she_boy})"
+        );
+
+        // 2. 對稱防護：右側賓語「印度男孩」不得覆寫左側女性先行詞「小女孩」
+        let p_girl = "有個台灣小女孩，";
+        let she_likes_boy = mk(&["她", "很", "喜歡", "一個", "印度", "男孩"]);
+        let he_likes_boy = mk(&["他", "很", "喜歡", "一個", "印度", "男孩"]);
+        let s_she_girl = score_discourse_sentence_with_prefix(&she_likes_boy, p_girl);
+        let s_he_girl = score_discourse_sentence_with_prefix(&he_likes_boy, p_girl);
+        assert!(
+            s_she_girl > s_he_girl,
+            "object 印度男孩 must NOT flip female subject 她 to 他 (she={s_she_girl}, he={s_he_girl})"
+        );
+
+        // 3. 繫詞表語性別保留
+        let she_cop = mk(&["她", "是個", "台灣", "小", "女孩"]);
+        let he_cop_g = mk(&["他", "是個", "台灣", "小", "女孩"]);
+        assert!(score_discourse_sentence(&she_cop) > score_discourse_sentence(&he_cop_g));
+
+        let he_cop_b = mk(&["他", "是個", "印度", "男孩"]);
+        let she_cop_b = mk(&["她", "是個", "印度", "男孩"]);
+        assert!(score_discourse_sentence(&he_cop_b) > score_discourse_sentence(&she_cop_b));
+
+        let they_f_women = mk(&["她們", "都是", "女人"]);
+        let they_m_women = mk(&["他們", "都是", "女人"]);
+        assert!(score_discourse_sentence(&they_f_women) > score_discourse_sentence(&they_m_women));
+
+        // 4. 3 音節短子句跨句先行詞：「...一個台灣小女孩，」 -> 「她叫做」勝過「它叫做」與「他叫做」
+        let p_boy_girl = "有個印度男孩叫做A沒，他很喜歡一個台灣小女孩，";
+        let she_called = mk(&["她", "叫做"]);
+        let it_called = mk(&["它", "叫做"]);
+        let he_called = mk(&["他", "叫做"]);
+        let sc_she = score_discourse_sentence_with_prefix(&she_called, p_boy_girl);
+        let sc_it = score_discourse_sentence_with_prefix(&it_called, p_boy_girl);
+        let sc_he = score_discourse_sentence_with_prefix(&he_called, p_boy_girl);
+        assert!(
+            sc_she > sc_it && sc_she > sc_he,
+            "3-syl 她叫做 after 小女孩 must outscore 它叫做/他叫做 (she={sc_she}, it={sc_it}, he={sc_he})"
+        );
+
+        // 5. 人際互動受事防護：「別理他」不被前文無生「系統」翻成「別理它」
+        let p_sys = "這套系統設計得很爛，";
+        let bie_li_ta = mk(&["別", "理", "他"]);
+        let bie_li_it = mk(&["別", "理", "它"]);
+        assert!(
+            score_discourse_sentence_with_prefix(&bie_li_ta, p_sys)
+                >= score_discourse_sentence_with_prefix(&bie_li_it, p_sys),
+            "interpersonal object 別理他 must NOT be flipped to 別理它 by inanimate prefix"
         );
     }
 }

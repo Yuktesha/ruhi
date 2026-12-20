@@ -8864,4 +8864,94 @@ pub(crate) mod tests {
             );
         }
     }
+
+    #[test]
+    fn test_session_indian_boy_amad_likes_tw_girl_monyo_261220() {
+        let _guard = lock_test_runtime();
+        let Some(data_dir) = repo_data_dir() else {
+            return;
+        };
+        let tmp_dir = new_temp_user_dir("indian_boy_amad_monyo");
+        // Seed user-learned `Monyo` (matches live user_western_prefs.json where `mon` is in lexicon_english.tsv)
+        let _ = std::fs::write(
+            tmp_dir.join("user_western_prefs.json"),
+            r#"{"version":1,"entries":{"monyo":{"candidates":[{"surface":"Monyo","count":1,"updated_at":1797755869}],"updated_at":1797755869}}}"#,
+        );
+        let cfg_json = format!(
+            r#"{{
+                "initial_keyboard_mode": "auto",
+                "enabled_keyboard_modes": ["auto", "english", "hsu"],
+                "western_languages": ["en", "sa_am"],
+                "enable_mixed_english": true,
+                "mixed_english_mode": "contextual_stream",
+                "mixed_english_min_len": 4,
+                "punctuation_commit_mode": "C",
+                "space_behavior": "space_only",
+                "user_data_dir": "{}"
+            }}"#,
+            tmp_dir.to_string_lossy().replace('\\', "\\\\")
+        );
+        let mut sess = RuhiSession::from_config_json(&data_dir, &cfg_json);
+        isolate_session_user_dir(&mut sess, &tmp_dir);
+
+        let type_keys = |s: &mut RuhiSession, seq: &str| {
+            for ch in seq.chars() {
+                let k = if ch == ' ' {
+                    "space".to_string()
+                } else {
+                    ch.to_string()
+                };
+                s.process_key_str(&k);
+            }
+        };
+
+        // 1. 「有個印度男孩叫做A沒，」
+        type_keys(&mut sess, "eofggsenjdxjnmdhidjewjzxhjAmad");
+        let c1 = sess.insert_direct_text("，");
+        assert_eq!(
+            c1.composed, "有個印度男孩叫做A沒，",
+            "clause 1 failed: {:?}",
+            c1.composed
+        );
+
+        // 2. 「他很喜歡一個台灣小女孩，」
+        type_keys(&mut sess, "ty hnfcefhxm edggstidxm cewfnufhid");
+        let c2 = sess.insert_direct_text("，");
+        assert_eq!(
+            c2.composed, "有個印度男孩叫做A沒，他很喜歡一個台灣小女孩，",
+            "clause 2 failed: {:?}",
+            c2.composed
+        );
+
+        // 3. 「她叫做Monyo。」
+        type_keys(&mut sess, "ty jewjzxhjMonyo.");
+        let state = sess.get_state();
+        assert_eq!(
+            state.composed, "有個印度男孩叫做A沒，他很喜歡一個台灣小女孩，她叫做Monyo。",
+            "full sentence failed: {:?}",
+            state.composed
+        );
+
+        // 4. 游標移至 'A' -> Down -> 選取 Amad
+        let a_idx = state
+            .composed
+            .chars()
+            .position(|c| c == 'A')
+            .expect("expected 'A' in composed sentence");
+        sess.set_cursor_position(a_idx);
+        let snap_down = sess.process_key_str("Down");
+        assert_eq!(
+            snap_down.candidates.first().map(|s| s.as_str()),
+            Some("Amad"),
+            "expected 'Amad' at index 0, got {:?}",
+            snap_down.candidates
+        );
+        let snap_amad = sess.select_candidate(0);
+        assert_eq!(
+            snap_amad.composed,
+            "有個印度男孩叫做Amad，他很喜歡一個台灣小女孩，她叫做Monyo。",
+            "Amad replacement failed: {:?}",
+            snap_amad.composed
+        );
+    }
 }

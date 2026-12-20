@@ -32902,4 +32902,90 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn test_cross_clause_object_asymmetry_and_short_pronoun_span_std_hsu_261220() {
+        let mut engine = RuhiEngine::new();
+        let type_seq = |eng: &mut RuhiEngine, seq: &str| -> String {
+            let mut out = String::new();
+            for ch in seq.chars() {
+                out.push_str(&eng.process_key(ch).committed_chunk);
+            }
+            out
+        };
+
+        for (mode, c2_boy, c3_call, c3_short, c2_girl, c3_boy_call) in [
+            (
+                "hsu",
+                "ty hnfcefhxm edggstidxm cewfnufhid\n",
+                "ty jewjzxhj\n",
+                "ty jewj\n",
+                "ty hnfcefhxm edggsenjdxjnmdhid\n",
+                "ty jewjzxhj\n",
+            ),
+            (
+                "standard",
+                "w8 cp3vu3cj0 u6ek7w96j0 vul3sm3c96\n",
+                "w8 rul4yji4\n",
+                "w8 rul4\n",
+                "w8 cp3vu3cj0 u6ek7up42j4s06c96\n",
+                "w8 rul4yji4\n",
+            ),
+        ] {
+            engine.set_keyboard_mode(mode);
+
+            // 1. 「有個印度男孩叫做A沒，」 -> 「他很喜歡一個台灣小女孩」（右側賓語不得覆寫主詞性別）
+            engine.reset_buffer();
+            engine.record_committed("\n\n");
+            engine.last_committed_word.clear();
+            engine.record_committed("有個印度男孩叫做A沒，");
+            let out_c2_boy = type_seq(&mut engine, c2_boy);
+            assert_eq!(
+                out_c2_boy, "他很喜歡一個台灣小女孩",
+                "mode={mode} clause2 boy->girl failed: got {out_c2_boy:?}"
+            );
+
+            // 2. 「有個印度男孩叫做A沒，他很喜歡一個台灣小女孩，」 -> 3 音節「她叫做」與 2 音節「她叫」
+            engine.reset_buffer();
+            engine.record_committed("\n\n");
+            engine.last_committed_word.clear();
+            engine.record_committed("有個印度男孩叫做A沒，他很喜歡一個台灣小女孩，");
+            let out_c3_call = type_seq(&mut engine, c3_call);
+            assert_eq!(
+                out_c3_call, "她叫做",
+                "mode={mode} 3-syl 她叫做 failed: got {out_c3_call:?}"
+            );
+            engine.reset_buffer();
+            engine.record_committed("\n\n");
+            engine.last_committed_word.clear();
+            engine.record_committed("有個印度男孩叫做A沒，他很喜歡一個台灣小女孩，");
+            let out_c3_short = type_seq(&mut engine, c3_short);
+            assert_eq!(
+                out_c3_short, "她叫",
+                "mode={mode} 2-syl 她叫 failed: got {out_c3_short:?}"
+            );
+
+            // 3. 對稱防護：「有個台灣小女孩，」 -> 「她很喜歡一個印度男孩」
+            engine.reset_buffer();
+            engine.record_committed("\n\n");
+            engine.last_committed_word.clear();
+            engine.record_committed("有個台灣小女孩，");
+            let out_c2_girl = type_seq(&mut engine, c2_girl);
+            assert_eq!(
+                out_c2_girl, "她很喜歡一個印度男孩",
+                "mode={mode} clause2 girl->boy failed: got {out_c2_girl:?}"
+            );
+
+            // 4. 對稱 3 音節短子句：「有個台灣小女孩，她很喜歡一個印度男孩，」 -> 「他叫做」
+            engine.reset_buffer();
+            engine.record_committed("\n\n");
+            engine.last_committed_word.clear();
+            engine.record_committed("有個台灣小女孩，她很喜歡一個印度男孩，");
+            let out_c3_boy_call = type_seq(&mut engine, c3_boy_call);
+            assert_eq!(
+                out_c3_boy_call, "他叫做",
+                "mode={mode} 3-syl 他叫做 failed: got {out_c3_boy_call:?}"
+            );
+        }
+    }
 }

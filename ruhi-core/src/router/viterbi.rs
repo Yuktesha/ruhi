@@ -661,11 +661,28 @@ impl ViterbiRouter {
             ns.iter()
                 .any(|n| n.word.chars().any(|c| c.is_ascii_alphabetic()))
         });
-        let want_discourse = n_syllables >= 4
+        let dag_has_pronoun = super::discourse_reranker::dag_has_third_person_pronoun(dag);
+        let clean_prefix = prefix_word
+            .map(|p| p.rsplit_once('\t').map(|(_, w)| w).unwrap_or(p))
+            .filter(|w| !w.is_empty());
+        let ctx_prefix_opt = if dag_has_pronoun && n_syllables < 4 {
+            let p = super::neural_reranker::effective_context_prefix(clean_prefix);
+            let ends_with_clause_punct = p.trim_end().chars().last().is_some_and(|c| {
+                matches!(
+                    c,
+                    '，' | '、' | '。' | '！' | '？' | '；' | '：' | ',' | '.' | '!' | '?' | ';' | ':'
+                )
+            });
+            if ends_with_clause_punct { Some(p) } else { None }
+        } else {
+            None
+        };
+        let want_discourse = (n_syllables >= 4
+            || (n_syllables >= 1 && ctx_prefix_opt.is_some()))
+            && dag_has_pronoun
             && !transitions
                 .as_deref()
-                .is_some_and(|eng| eng.is_rule_disabled("discourse_reranker"))
-            && super::discourse_reranker::dag_has_third_person_pronoun(dag);
+                .is_some_and(|eng| eng.is_rule_disabled("discourse_reranker"));
         let dag_has_multi_pronoun = want_discourse
             && super::discourse_reranker::dag_third_person_pronoun_slot_count(dag) >= 2;
         let want_neural = n_syllables >= 4
@@ -704,10 +721,8 @@ impl ViterbiRouter {
                 .as_deref()
                 .filter(|eng| !eng.is_rule_disabled("topic_cache"))
                 .and_then(|eng| super::topic_cache::snapshot_if_non_empty(eng.cache_lm_key()));
-            let clean_prefix = prefix_word
-                .map(|p| p.rsplit_once('\t').map(|(_, w)| w).unwrap_or(p))
-                .filter(|w| !w.is_empty());
-            let ctx_prefix = super::neural_reranker::effective_context_prefix(clean_prefix);
+            let ctx_prefix = ctx_prefix_opt
+                .unwrap_or_else(|| super::neural_reranker::effective_context_prefix(clean_prefix));
 
             if want_neural {
                 let astar_k = if dag_has_multi_pronoun {
