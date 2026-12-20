@@ -330,7 +330,11 @@ struct PrefixDiscourseFrame {
     latest: Option<PrefixAntecedent>,
     clause_pair: Option<(PrefixAntecedent, PrefixAntecedent)>,
     prev_pron_pair: Option<(PrefixAntecedent, PrefixAntecedent)>,
+    prev_triple_subj_obj: Option<(PrefixAntecedent, PrefixAntecedent)>,
+    matrix_subject: Option<PrefixAntecedent>,
     has_animal_in_prefix: bool,
+    has_male_in_prefix: bool,
+    has_female_in_prefix: bool,
     has_human_in_prefix: bool,
     has_explicit_female_plural: bool,
     plural_human_is_mixed: bool,
@@ -446,8 +450,11 @@ fn extract_clause_mentions(
         {
             if let Some(&(_, cls)) = chars.get(i + 1) {
                 if matches!(cls, '隻' | '匹' | '頭' | '條') {
-                    for k in (i + 2)..chars.len().min(i + 6) {
+                    for k in (i + 2)..chars.len().min(i + 14) {
                         let (k_byte, k_ch) = chars[k];
+                        if k_ch.is_ascii_alphabetic() || matches!(k_ch, '\u{00C0}'..='\u{024F}') {
+                            continue;
+                        }
                         if !('\u{4E00}'..='\u{9FFF}').contains(&k_ch) {
                             break;
                         }
@@ -534,6 +541,11 @@ fn analyze_prefix_discourse_frame(prefix_text: &str) -> PrefixDiscourseFrame {
     let has_male_in_prefix = all_mentions
         .iter()
         .any(|&(_, k, _)| k == PrefixAntecedent::Male);
+    frame.has_male_in_prefix = has_male_in_prefix;
+    frame.has_female_in_prefix = all_mentions
+        .iter()
+        .any(|&(_, k, _)| k == PrefixAntecedent::Female);
+    frame.matrix_subject = all_mentions.first().map(|&(_, k, _)| k);
     frame.has_human_in_prefix = has_male_in_prefix
         || female_noun_count > 0
         || sent_scope.contains("個人")
@@ -551,7 +563,15 @@ fn analyze_prefix_discourse_frame(prefix_text: &str) -> PrefixDiscourseFrame {
 
     if let Some(&last_clause) = clauses.last() {
         let prons = extract_clause_mentions(last_clause, false);
-        if prons.len() >= 2 {
+        if prons.len() == 3 {
+            let p0 = prons[0].1;
+            let p1 = prons[1].1;
+            let p2 = prons[2].1;
+            if p0 != p1 && p0 != p2 && p1 != p2 {
+                let other_human = if p1 != PrefixAntecedent::Animal { p1 } else { p2 };
+                frame.prev_triple_subj_obj = Some((p0, other_human));
+            }
+        } else if prons.len() >= 2 {
             let p1 = prons[prons.len() - 2].1;
             let p2 = prons[prons.len() - 1].1;
             if p1 != p2 {
@@ -802,6 +822,70 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
                 && k1 == k2
                 && (k1 == PronounKind::Animal || frame.has_animal_in_prefix)
             {
+                return -4.5;
+            }
+        }
+    } else if surface_prons.len() == 3 {
+        let (_s1, e1, k1, pl1) = surface_prons[0];
+        let (s2, e2, k2, pl2) = surface_prons[1];
+        let (s3, e3, k3, pl3) = surface_prons[2];
+        let mid12 = &surface[e1..s2];
+        let mid23 = &surface[e2..s3];
+        let has_clause_or_subord = mid12.chars().any(|c| {
+            matches!(
+                c,
+                '，' | ',' | '。' | '！' | '？' | '；' | ';' | '\n' | '說' | '認' | '以' | '覺' | '知' | '希'
+            )
+        });
+        if !pl1
+            && !pl2
+            && !pl3
+            && !mid12.is_empty()
+            && mid12.chars().count() <= 6
+            && !mid12.starts_with('的')
+            && !surface[e3..].starts_with('的')
+            && !has_clause_or_subord
+            && contains_any_substr(mid12, TRANSITIVE_BINDING_B_VERBS)
+            && matches!(mid23, "和" | "與" | "跟" | "及")
+        {
+            let has_3_entities = frame.has_male_in_prefix
+                && frame.has_female_in_prefix
+                && frame.has_animal_in_prefix;
+            let all_distinct = k1 != k2 && k1 != k3 && k2 != k3;
+            let covers_3 = all_distinct
+                && [k1, k2, k3].contains(&PronounKind::He)
+                && [k1, k2, k3].contains(&PronounKind::She)
+                && [k1, k2, k3].contains(&PronounKind::Animal);
+            if has_3_entities {
+                let exp1 = if mid12.contains('也') {
+                    frame
+                        .prev_triple_subj_obj
+                        .map(|(_, other_h)| to_pronoun_kind(other_h))
+                } else {
+                    frame
+                        .matrix_subject
+                        .filter(|m| matches!(m, PrefixAntecedent::Male | PrefixAntecedent::Female))
+                        .map(to_pronoun_kind)
+                };
+                let score: f64 = if covers_3 {
+                    if exp1 == Some(k1) {
+                        if k3 == PronounKind::Animal {
+                            6.0
+                        } else {
+                            4.0
+                        }
+                    } else if exp1.is_some() {
+                        -1.5
+                    } else {
+                        4.5
+                    }
+                } else if k1 == k2 && k2 == k3 {
+                    -6.0
+                } else {
+                    -5.5
+                };
+                return score.clamp(-DISCOURSE_DELTA_CAP, DISCOURSE_DELTA_CAP);
+            } else if k2 == k3 {
                 return -4.5;
             }
         }

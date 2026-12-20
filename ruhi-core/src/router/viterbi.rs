@@ -683,8 +683,13 @@ impl ViterbiRouter {
             && !transitions
                 .as_deref()
                 .is_some_and(|eng| eng.is_rule_disabled("discourse_reranker"));
-        let dag_has_multi_pronoun = want_discourse
-            && super::discourse_reranker::dag_third_person_pronoun_slot_count(dag) >= 2;
+        let pronoun_slot_count = if want_discourse {
+            super::discourse_reranker::dag_third_person_pronoun_slot_count(dag)
+        } else {
+            0
+        };
+        let dag_has_multi_pronoun = pronoun_slot_count >= 2;
+        let dag_has_triple_pronoun = pronoun_slot_count >= 3;
         let neural_reranker_disabled = transitions
             .as_deref()
             .is_some_and(|eng| eng.is_rule_disabled("neural_reranker"));
@@ -731,14 +736,18 @@ impl ViterbiRouter {
                 .unwrap_or_else(|| super::neural_reranker::effective_context_prefix(clean_prefix));
 
             if want_neural {
-                let astar_k = if dag_has_multi_pronoun {
+                let astar_k = if dag_has_triple_pronoun {
+                    64
+                } else if dag_has_multi_pronoun {
                     32
                 } else if n_syllables >= 15 {
                     16
                 } else {
                     12
                 };
-                let total_k = if dag_has_multi_pronoun {
+                let total_k = if dag_has_triple_pronoun {
+                    80
+                } else if dag_has_multi_pronoun {
                     48
                 } else if n_syllables >= 15 {
                     40
@@ -906,7 +915,13 @@ impl ViterbiRouter {
                     }
                 }
             } else if want_discourse || want_user_sem {
-                let mut nbest = if dag_has_multi_pronoun {
+                let mut nbest = if dag_has_triple_pronoun {
+                    if want_user_sem || dag_has_bilingual {
+                        Self::extract_diverse_nbest_from_trellis(&trellis, n_syllables, 64, 80)
+                    } else {
+                        Self::extract_nbest_from_trellis(&trellis, n_syllables, 64)
+                    }
+                } else if dag_has_multi_pronoun {
                     if want_user_sem || dag_has_bilingual {
                         Self::extract_diverse_nbest_from_trellis(&trellis, n_syllables, 32, 48)
                     } else {
@@ -1499,8 +1514,25 @@ impl ViterbiRouter {
                     let variant_bonus = variant_prefs_snap
                         .as_ref()
                         .map_or(0.0, |vp| vp.score_word(&node.word));
-                    let self_score =
-                        freq_score + length_bonus + classical_node + topic_bonus + variant_bonus;
+                    let bos_bound_suffix_penalty = if i == 0 && node.word == "們" {
+                        let at_clause_start = initial_word.is_empty()
+                            || initial_word.trim_end().chars().last().is_some_and(|c| {
+                                matches!(
+                                    c,
+                                    '，' | '、' | '。' | '！' | '？' | '；' | '：'
+                                        | ',' | '.' | '!' | '?' | ';' | ':' | '「' | '『' | '（' | '('
+                                )
+                            });
+                        if at_clause_start { -3.5 } else { 0.0 }
+                    } else {
+                        0.0
+                    };
+                    let self_score = freq_score
+                        + length_bonus
+                        + classical_node
+                        + topic_bonus
+                        + variant_bonus
+                        + bos_bound_suffix_penalty;
 
                     let node_guards = compute_node_edge_guards(node, nodes, dag, &backward);
                     let (curr_lm_id, curr_lm_uni) = if need_word_ng {
