@@ -269,6 +269,20 @@ pub struct RuhiEngine {
     pub last_western_space_rollback: Option<WesternSpaceRollbackSnapshot>,
     /// 反斜線轉義前導待命旗標（內嵌於引擎實例，避免指標旁表跨實例與 ABA 污染）
     pub backslash_escape_pending: EscapePendingFlag,
+    /// 泛語言多軌同碼詞網格顯式軌道設定（空清單時自動由 `keyboard_mode` 與 `enable_mixed_english` 合成）
+    pub homocode_mixed_tracks: Vec<crate::router::homocode_lattice::TrackConfigEntry>,
+    /// 當前組字緩衝區內使用者於候選窗選取後之跨軌按鍵區間釘選紀錄
+    pub homocode_pins: Vec<crate::router::homocode_lattice::KeySpanPin>,
+    /// 當前候選窗中每個候選索引對應之跨語言同碼區間覆寫資訊
+    homocode_candidate_overrides: Vec<Option<HomocodeCandidateOverride>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HomocodeCandidateOverride {
+    target_range: (usize, usize),
+    track: crate::router::homocode_lattice::TrackId,
+    is_latin: bool,
+    key_span: (usize, usize),
 }
 
 static BACKSPACE_MODE_STORE: std::sync::OnceLock<
@@ -400,6 +414,9 @@ impl Default for RuhiEngine {
             shift_down_state: ShiftDownRuntimeState::default(),
             last_western_space_rollback: None,
             backslash_escape_pending: EscapePendingFlag::default(),
+            homocode_mixed_tracks: Vec::new(),
+            homocode_pins: Vec::new(),
+            homocode_candidate_overrides: Vec::new(),
         };
         engine
     }
@@ -872,6 +889,8 @@ impl RuhiEngine {
         self.is_latin_mode = false;
         self.manual_cuts.clear();
         self.candidate_target_range = None;
+        self.homocode_pins.clear();
+        self.homocode_candidate_overrides.clear();
         self.set_last_fused_longkan(None);
         self.set_shift_down_longkan_popup(false);
         self.set_shift_down_mode_picker(false);
@@ -4842,8 +4861,78 @@ impl RuhiEngine {
 
     /// 觸發 `↓` 下箭頭：同音字／同音詞／歐文重音變體（Allographs & Loanword Diacritics）查詢，
     /// 或於 `Shift + ←/→` 標記地址區間後展開為完整戶籍地址候選清單（縣市＋鄉鎮市區＋村里＋3+3郵遞區號）
+    /// 取得目前有效之泛語言多軌同碼軌道清單（嚴格維持未勾選軌道零侵入）。
+    pub fn effective_homocode_tracks(
+        &self,
+    ) -> Vec<crate::router::homocode_lattice::TrackConfigEntry> {
+        let langs = self.western_languages();
+        crate::router::homocode_lattice::resolve_homocode_tracks(
+            &self.keyboard_mode,
+            self.enable_mixed_english,
+            &langs,
+            &self.mixed_typing_modes,
+            &self.homocode_mixed_tracks,
+        )
+    }
+
+    /// 使用泛語言多軌同碼詞網格對原始按鍵序列執行 2-Best Viterbi 解碼。
+    pub fn decode_homocode_keystream(
+        &self,
+        raw_keys: &str,
+        left_ctx: Option<&str>,
+    ) -> crate::router::homocode_lattice::HomocodeDecodeResult {
+        let tracks = self.effective_homocode_tracks();
+        let keys = crate::router::homocode_lattice::KeyEventAtom::from_raw_str(raw_keys);
+        let ctx = crate::router::homocode_lattice::EmitterContext {
+            lexicon: &self.lexicon,
+            western: &self.western,
+            left_ctx,
+            prior_was_english: self.prior_was_english,
+        };
+        let lat = crate::router::homocode_lattice::build_homocode_lattice(
+            &keys,
+            &tracks,
+            &self.homocode_pins,
+            &[],
+            &ctx,
+        );
+        crate::router::homocode_lattice::solve_homocode_lattice(&lat, &ctx)
+    }
+
+    /// 查詢指定原始按鍵序列之跨語言同碼候選項目（去重並附非主軌徽章）。
+    pub fn query_homocode_candidates_for_raw(
+        &self,
+        raw_keys: &str,
+        left_ctx: Option<&str>,
+        limit: usize,
+    ) -> Vec<crate::router::homocode_lattice::HomocodeCandidateGroup> {
+        if raw_keys.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        let tracks = self.effective_homocode_tracks();
+        let keys = crate::router::homocode_lattice::KeyEventAtom::from_raw_str(raw_keys);
+        let n = keys.len();
+        let ctx = crate::router::homocode_lattice::EmitterContext {
+            lexicon: &self.lexicon,
+            western: &self.western,
+            left_ctx,
+            prior_was_english: self.prior_was_english,
+        };
+        let lat = crate::router::homocode_lattice::build_homocode_lattice(
+            &keys,
+            &tracks,
+            &[],
+            &[],
+            &ctx,
+        );
+        crate::router::homocode_lattice::collect_homocode_candidates_for_span(
+            &lat, &ctx, 0, n, limit,
+        )
+    }
+
     pub fn open_down_arrow_candidates(&mut self) -> EngineResponse {
         self.set_shift_down_longkan_popup(false);
+        self.homocode_candidate_overrides.clear();
         if let Some((sel_s, sel_e)) = self.get_selection_range() {
             if sel_e > sel_s {
                 let chars_vec: Vec<char> = self
@@ -4960,17 +5049,39 @@ impl RuhiEngine {
                 .sentence_chars
                 .get(active_idx)
                 .and_then(|s| s.chars().next());
-            let cands = self
+            let mut cands = self
                 .western
                 .lookup_word_down_candidates_at_offset(&self.composed_sentence, Some(active_idx), target_ch);
+            let mut overrides: Vec<Option<HomocodeCandidateOverride>> = vec![None; cands.len()];
+            let western_was_empty = cands.is_empty();
+            if self.is_mixed_english_active() && self.raw_ascii_buffer.len() >= 2 {
+                let left_ctx = (!self.last_committed_word.is_empty())
+                    .then_some(self.last_committed_word.as_str());
+                let hc_cands =
+                    self.query_homocode_candidates_for_raw(&self.raw_ascii_buffer, left_ctx, 8);
+                for hc in hc_cands {
+                    if !cands.contains(&hc.surface) && hc.surface != self.composed_sentence {
+                        cands.push(hc.surface);
+                        overrides.push(Some(HomocodeCandidateOverride {
+                            target_range: (0, self.sentence_chars.len()),
+                            track: hc.track,
+                            is_latin: !hc.track.is_cjk_zh(),
+                            key_span: hc.key_span,
+                        }));
+                    }
+                }
+            }
             if !cands.is_empty() {
                 let first_len = cands[0].chars().count();
-                if first_len > 1 && self.sentence_chars.len() > 1 {
+                if western_was_empty {
+                    self.candidate_target_range = Some((0, self.sentence_chars.len()));
+                } else if first_len > 1 && self.sentence_chars.len() > 1 {
                     self.candidate_target_range = Some((0, self.sentence_chars.len()));
                 } else if active_idx < self.sentence_chars.len() {
                     self.candidate_target_range = Some((active_idx, active_idx + 1));
                 }
                 self.current_candidates = cands;
+                self.homocode_candidate_overrides = overrides;
                 self.candidate_cycle_idx = 0;
                 self.mode = EngineMode::CandidatePopup;
                 return self.build_response("show_candidate_popup", "");
@@ -4994,6 +5105,49 @@ impl RuhiEngine {
                 self.candidate_target_range = Some((ds, de));
                 self.mode = EngineMode::CandidatePopup;
                 return self.build_response("show_candidate_popup", "");
+            }
+        }
+        if !self.is_latin_mode && self.is_mixed_english_active() && self.raw_ascii_buffer.len() >= 2 {
+            let left_ctx = (!self.last_committed_word.is_empty())
+                .then_some(self.last_committed_word.as_str());
+            let hc_cands =
+                self.query_homocode_candidates_for_raw(&self.raw_ascii_buffer, left_ctx, 8);
+            let mut overrides: Vec<Option<HomocodeCandidateOverride>> =
+                vec![None; self.current_candidates.len()];
+            let mut added_any = false;
+            let raw_first_upper = self
+                .raw_ascii_buffer
+                .chars()
+                .next()
+                .filter(|c| c.is_ascii_uppercase());
+            for hc in hc_cands {
+                if hc.track.is_latin_like() && !self.current_candidates.contains(&hc.surface) {
+                    let hc_range = if self.sentence_chars.len() <= 1 {
+                        (0, self.sentence_chars.len())
+                    } else if active_idx >= 1
+                        && active_idx < self.sentence_chars.len()
+                        && raw_first_upper.is_some()
+                        && hc.surface.chars().next() == raw_first_upper
+                        && self.sentence_chars[active_idx - 1].chars().next() == raw_first_upper
+                    {
+                        (active_idx - 1, active_idx + 1)
+                    } else if active_idx < self.sentence_chars.len() {
+                        (active_idx, active_idx + 1)
+                    } else {
+                        (self.sentence_chars.len().saturating_sub(1), self.sentence_chars.len())
+                    };
+                    self.current_candidates.push(hc.surface);
+                    overrides.push(Some(HomocodeCandidateOverride {
+                        target_range: hc_range,
+                        track: hc.track,
+                        is_latin: true,
+                        key_span: hc.key_span,
+                    }));
+                    added_any = true;
+                }
+            }
+            if added_any {
+                self.homocode_candidate_overrides = overrides;
             }
         }
         if active_idx < self.sentence_chars.len() {
@@ -6692,13 +6846,35 @@ impl RuhiEngine {
         let orig_len = self.sentence_chars.len();
         let chosen_char_len = chosen.chars().count();
         let active_idx_for_sel = self.get_active_char_index();
-        let (mut start, mut end) = self
-            .candidate_target_range
-            .unwrap_or_else(|| {
+        let homocode_ov = self
+            .homocode_candidate_overrides
+            .get(digit_idx)
+            .and_then(|o| o.clone());
+        self.homocode_candidate_overrides.clear();
+        let (mut start, mut end) = if let Some(ref ov) = homocode_ov {
+            (
+                ov.target_range.0.min(self.sentence_chars.len()),
+                ov.target_range.1.min(self.sentence_chars.len()),
+            )
+        } else {
+            self.candidate_target_range.unwrap_or_else(|| {
                 let idx = active_idx_for_sel;
                 (idx, (idx + 1).min(self.sentence_chars.len()))
-            });
-        if !self.is_latin_mode {
+            })
+        };
+        if let Some(ref ov) = homocode_ov {
+            if start == 0 && end == orig_len {
+                self.is_latin_mode = ov.is_latin;
+            }
+            self.homocode_pins
+                .push(crate::router::homocode_lattice::KeySpanPin {
+                    start_key: ov.key_span.0,
+                    end_key: ov.key_span.1,
+                    track: ov.track,
+                    surface: chosen.clone(),
+                });
+        }
+        if !self.is_latin_mode && homocode_ov.is_none() {
             if end.saturating_sub(start) == 4 && chosen_char_len == 1 && active_idx_for_sel < self.sentence_chars.len() {
                 start = active_idx_for_sel;
                 end = active_idx_for_sel + 1;
@@ -6713,20 +6889,52 @@ impl RuhiEngine {
                 }
             }
         }
-        let is_zero_len_insert = self
-            .candidate_target_range
-            .map_or(false, |(s, e)| s == e && s > 0);
+        let is_zero_len_insert = homocode_ov.is_none()
+            && self
+                .candidate_target_range
+                .map_or(false, |(s, e)| s == e && s > 0);
         if (!is_zero_len_insert && start >= end) || start > end || end > self.sentence_chars.len() {
             return None;
         }
 
         let rejected: String = self.sentence_chars[start..end].join("");
+        let has_cjk = |s: &str| {
+            s.chars().any(|c| {
+                matches!(
+                    c,
+                    '\u{3100}'..='\u{312F}'
+                        | '\u{3400}'..='\u{4DBF}'
+                        | '\u{4E00}'..='\u{9FFF}'
+                        | '\u{F900}'..='\u{FAFF}'
+                )
+            })
+        };
         if !rejected.is_empty() && rejected != chosen {
-            if self.is_latin_mode || self.is_english_keyboard_mode() {
-                if Self::is_western_learning_candidate(&chosen) {
+            let rejected_has_cjk = has_cjk(&rejected);
+            let chosen_has_cjk = has_cjk(&chosen);
+            if homocode_ov.is_some() {
+                // 防毒學習守衛：跨語言同碼手動改選嚴禁把跨軌結果寫入歐文偏好或中文單字錯誤紀錄。
+                if rejected_has_cjk && chosen_has_cjk {
+                    let bpm = self.get_syllable_at(start).unwrap_or_default();
+                    let prev_ctx = if start > 0 { self.sentence_chars[start - 1].clone() } else { String::new() };
+                    let next_ctx = if end < self.sentence_chars.len() { self.sentence_chars[end].clone() } else { String::new() };
+                    self.record_revision(&bpm, &rejected, &chosen, &prev_ctx, &next_ctx);
+                } else if !rejected_has_cjk
+                    && !chosen_has_cjk
+                    && Self::is_western_learning_candidate(&chosen)
+                    && !crate::western::WesternEngine::is_single_upper_plus_explicit_hsu_tail(&chosen)
+                {
                     self.western.record_candidate_choice(&rejected, &chosen);
                 }
-            } else {
+            } else if self.is_latin_mode || self.is_english_keyboard_mode() {
+                if !rejected_has_cjk
+                    && !chosen_has_cjk
+                    && Self::is_western_learning_candidate(&chosen)
+                    && !crate::western::WesternEngine::is_single_upper_plus_explicit_hsu_tail(&chosen)
+                {
+                    self.western.record_candidate_choice(&rejected, &chosen);
+                }
+            } else if rejected_has_cjk && chosen_has_cjk {
                 let bpm = self.get_syllable_at(start).unwrap_or_default();
                 let prev_ctx = if start > 0 { self.sentence_chars[start - 1].clone() } else { String::new() };
                 let next_ctx = if end < self.sentence_chars.len() { self.sentence_chars[end].clone() } else { String::new() };
@@ -32450,5 +32658,78 @@ mod tests {
             out.push_str(&r.committed_chunk);
             assert_eq!(out, expected, "mode=standard, prefix={prefix:?}, keys={keys:?}");
         }
+    }
+
+    #[test]
+    fn test_homocode_down_arrow_popup_dual_mode_261220() {
+        let mut engine = RuhiEngine::new();
+        for mode in ["hsu", "auto"] {
+            engine.set_keyboard_mode(mode);
+            engine.enable_mixed_english = true;
+            engine.mixed_english_mode = "contextual_stream".to_string();
+
+            // 1. Typing `mad` -> `沒`, pressing ↓ exposes `mad` as selectable homocode candidate
+            engine.reset_buffer();
+            engine.last_committed_word.clear();
+            engine.record_committed("他");
+            for ch in "mad".chars() {
+                engine.process_key(ch);
+            }
+            assert_eq!(engine.composed_sentence, "沒", "mode={mode}: mad after 他 -> 沒");
+            let down_resp = engine.open_down_arrow_candidates();
+            let mad_idx = down_resp
+                .candidates
+                .iter()
+                .position(|c| c == "mad")
+                .unwrap_or_else(|| {
+                    panic!(
+                        "mode={mode}: expected 'mad' in homocode ↓ candidates, got {:?}",
+                        down_resp.candidates
+                    )
+                });
+            let picked = engine.select_candidate(mad_idx);
+            assert_eq!(picked.as_deref(), Some("mad"));
+            assert_eq!(engine.composed_sentence, "mad");
+            assert!(engine.is_latin_mode);
+            assert!(
+                !engine.homocode_pins.is_empty(),
+                "mode={mode}: selecting homocode candidate must record KeySpanPin"
+            );
+
+            // 2. Typing `Fmad` -> `F沒`, decode_homocode_keystream returns `F沒` and Top-5 includes `mad`
+            engine.reset_buffer();
+            engine.last_committed_word.clear();
+            let dec = engine.decode_homocode_keystream("Fmad", Some("所以"));
+            assert_eq!(dec.text, "F沒", "mode={mode}: Fmad -> F沒");
+            assert!(
+                dec.top_candidates_at_end.iter().take(5).any(|c| c.surface == "mad"),
+                "mode={mode}: expected 'mad' in Fmad Top-5, got {:?}",
+                dec.top_candidates_at_end
+                    .iter()
+                    .map(|c| c.surface.as_str())
+                    .collect::<Vec<_>>()
+            );
+
+            // 3. Zero-Intrusion when enable_mixed_english == false: ↓ must NOT inject English `mad`
+            engine.enable_mixed_english = false;
+            engine.reset_buffer();
+            engine.last_committed_word.clear();
+            engine.record_committed("他");
+            for ch in "mad".chars() {
+                engine.process_key(ch);
+            }
+            let down_zh = engine.open_down_arrow_candidates();
+            assert!(
+                !down_zh.candidates.iter().any(|c| c == "mad"),
+                "mode={mode}: Zero-Intrusion violated: 'mad' appeared when mixed English is OFF"
+            );
+        }
+
+        // 4. Standard Daikien mode homocode decode check
+        engine.set_keyboard_mode("standard");
+        engine.enable_mixed_english = true;
+        engine.reset_buffer();
+        let std_dec = engine.decode_homocode_keystream("su3cl3 Google", None);
+        assert_eq!(std_dec.text, "你好 Google");
     }
 }

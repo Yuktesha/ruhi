@@ -212,6 +212,8 @@ pub struct RuhiSessionConfig {
     pub fullwidth_mode: bool,
     #[serde(default)]
     pub auto_live_headcode_candidates: bool,
+    #[serde(default)]
+    pub homocode_mixed_tracks: Vec<ruhi::router::homocode_lattice::TrackConfigEntry>,
 }
 
 pub type AndroidConfig = RuhiSessionConfig;
@@ -252,6 +254,7 @@ impl Default for RuhiSessionConfig {
             backspace_mode: default_backspace_mode(),
             fullwidth_mode: false,
             auto_live_headcode_candidates: false,
+            homocode_mixed_tracks: Vec::new(),
         }
     }
 }
@@ -323,6 +326,7 @@ pub struct RuhiSession {
     pending_cand_idx: usize,
     pending_cand_is_shift_down_lk: bool,
     pending_cand_is_tab_range: bool,
+    pending_cand_homocode_ranges: std::collections::HashMap<usize, (usize, usize)>,
     q_press_count: usize,
     q_last_char_idx: Option<usize>,
     undo_stack: VecDeque<SessionEditorSnapshot>,
@@ -550,6 +554,7 @@ impl RuhiSession {
             pending_cand_idx: 0,
             pending_cand_is_shift_down_lk: false,
             pending_cand_is_tab_range: false,
+            pending_cand_homocode_ranges: std::collections::HashMap::new(),
             q_press_count: 0,
             q_last_char_idx: None,
             undo_stack: VecDeque::new(),
@@ -642,6 +647,7 @@ impl RuhiSession {
         if config.mixed_english_min_len > 0 {
             self.engine.mixed_english_min_len = config.mixed_english_min_len;
         }
+        self.engine.homocode_mixed_tracks = config.homocode_mixed_tracks.clone();
         if !config.shift_down_mode.trim().is_empty() {
             self.engine.shift_down_mode = config.shift_down_mode.trim().to_string();
         }
@@ -866,6 +872,7 @@ impl RuhiSession {
         self.pending_cand_idx = 0;
         self.pending_cand_is_shift_down_lk = false;
         self.pending_cand_is_tab_range = false;
+        self.pending_cand_homocode_ranges.clear();
         self.engine.set_shift_down_longkan_popup(false);
         self.engine.set_shift_down_mode_picker(false);
     }
@@ -1263,7 +1270,7 @@ impl RuhiSession {
             }
         }
 
-        // Western track Down: diacritics & loanword variants
+        // Western track Down: diacritics & loanword variants (+ homocode cross-track candidates)
         if Self::is_western_char(ch) {
             let mut w_start = target_idx;
             while w_start > 0 && Self::is_western_char(chars[w_start - 1]) {
@@ -1274,21 +1281,24 @@ impl RuhiSession {
                 w_end += 1;
             }
             let span_word: String = chars[w_start..w_end].iter().collect();
-            if w_end - w_start >= 2 {
+            let mut loan_cands = if w_end - w_start >= 2 {
                 let focus_offset = target_idx.saturating_sub(w_start);
-                let loan_cands = self.engine.western.lookup_word_down_candidates_at_offset(
+                self.engine.western.lookup_word_down_candidates_at_offset(
                     &span_word,
                     Some(focus_offset),
                     Some(ch),
-                );
-                if !loan_cands.is_empty() {
-                    return (w_start, (w_start, w_end), loan_cands);
-                }
+                )
+            } else {
+                Vec::new()
+            };
+            if !loan_cands.is_empty() {
+                return (w_start, (w_start, w_end), loan_cands);
             }
             let ch_cands = self.engine.western.lookup_down_arrow_candidates(&ch.to_string(), Some(ch));
             if !ch_cands.is_empty() {
                 return (target_idx, (target_idx, target_idx + 1), ch_cands);
             }
+            let _ = &mut loan_cands;
         }
 
         // Diagonal pun construction check
@@ -1687,7 +1697,103 @@ impl RuhiSession {
     fn open_pending_candidates_down(&mut self) -> bool {
         self.sync_pending_syllables_len();
         let (target_idx, target_range, raw_cands) = self.detect_target_word_and_cands_in_pending();
-        let cands = self.filter_deleted_candidates(raw_cands);
+        let mut cands = self.filter_deleted_candidates(raw_cands);
+        let mut hc_ranges: std::collections::HashMap<usize, (usize, usize)> =
+            std::collections::HashMap::new();
+
+        // 泛語言多軌同碼候選注入（僅在啟用歐漢混打且非輔助形碼專用選單時生效）
+        if self.engine.is_mixed_english_active() {
+            let chars: Vec<char> = self.pending_compose.chars().collect();
+            if target_idx < chars.len() {
+                let ch = chars[target_idx];
+                if Self::is_western_char(ch) {
+                    let mut w_start = target_idx;
+                    while w_start > 0 && Self::is_western_char(chars[w_start - 1]) {
+                        w_start -= 1;
+                    }
+                    let mut w_end = target_idx + 1;
+                    while w_end < chars.len() && Self::is_western_char(chars[w_end]) {
+                        w_end += 1;
+                    }
+                    if w_end - w_start >= 2 {
+                        let span_word: String = chars[w_start..w_end].iter().collect();
+                        let left_ctx_owned: Option<String> = if w_start > 0 {
+                            let p0 = w_start.saturating_sub(2);
+                            Some(chars[p0..w_start].iter().collect())
+                        } else if !self.engine.last_committed_word.is_empty() {
+                            Some(self.engine.last_committed_word.clone())
+                        } else {
+                            None
+                        };
+                        let hc_cands = self.engine.query_homocode_candidates_for_raw(
+                            &span_word,
+                            left_ctx_owned.as_deref(),
+                            6,
+                        );
+                        for hc in hc_cands {
+                            if hc.track.is_cjk_zh()
+                                && hc.surface != span_word
+                                && !cands.contains(&hc.surface)
+                            {
+                                let idx = cands.len();
+                                cands.push(hc.surface);
+                                hc_ranges.insert(idx, (w_start, w_end));
+                            }
+                        }
+                    }
+                } else if let Some((raw_start, raw_end, ref raw_ascii)) = self.last_raw_ascii {
+                    if target_idx >= raw_start
+                        && target_idx < raw_end
+                        && raw_end <= chars.len()
+                        && raw_ascii.trim().len() >= 2
+                    {
+                        let clean_raw = raw_ascii.trim();
+                        let mut left_ctx_owned: Option<String> = if raw_start > 0 {
+                            let p0 = raw_start.saturating_sub(2);
+                            Some(chars[p0..raw_start].iter().collect())
+                        } else if !self.engine.last_committed_word.is_empty() {
+                            Some(self.engine.last_committed_word.clone())
+                        } else {
+                            None
+                        };
+                        let (mut eff_start, eff_end) = (raw_start, raw_end);
+                        if raw_end.saturating_sub(raw_start) > 1 {
+                            let dec_text = self
+                                .engine
+                                .decode_homocode_keystream(clean_raw, left_ctx_owned.as_deref())
+                                .text;
+                            let dec_len = dec_text.chars().count();
+                            if dec_len > 0 && dec_len < raw_end - raw_start {
+                                eff_start = raw_end - dec_len;
+                                left_ctx_owned = if eff_start > 0 {
+                                    let p0 = eff_start.saturating_sub(2);
+                                    Some(chars[p0..eff_start].iter().collect())
+                                } else {
+                                    None
+                                };
+                            } else if dec_len == 0 {
+                                eff_start = target_idx;
+                            }
+                        }
+                        if target_idx >= eff_start && target_idx < eff_end {
+                            let hc_cands = self.engine.query_homocode_candidates_for_raw(
+                                clean_raw,
+                                left_ctx_owned.as_deref(),
+                                6,
+                            );
+                            for hc in hc_cands {
+                                if hc.track.is_latin_like() && !cands.contains(&hc.surface) {
+                                    let idx = cands.len();
+                                    cands.push(hc.surface);
+                                    hc_ranges.insert(idx, (eff_start, eff_end));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if cands.is_empty() {
             return false;
         }
@@ -1696,6 +1802,7 @@ impl RuhiSession {
         self.pending_cand_target_idx = target_idx;
         self.pending_cand_range = target_range;
         self.pending_cand_list = cands;
+        self.pending_cand_homocode_ranges = hc_ranges;
         self.pending_cand_idx = 0;
         self.pending_cand_is_shift_down_lk = false;
         self.pending_cursor = target_idx;
@@ -1806,7 +1913,10 @@ impl RuhiSession {
             && chosen_len >= 1
             && target_idx + chosen_len <= chars.len();
 
-        let (replace_start, replace_end) = if is_zero_len_assoc {
+        let homocode_range_override = self.pending_cand_homocode_ranges.get(&idx).copied();
+        let (replace_start, replace_end) = if let Some((hs, he)) = homocode_range_override {
+            (hs.min(chars.len()), he.min(chars.len()))
+        } else if is_zero_len_assoc {
             (target_range.0, target_range.1)
         } else if is_cjk_rightward_exact {
             (target_idx, target_idx + chosen_len)
@@ -1888,11 +1998,12 @@ impl RuhiSession {
         let eff_char_syl = if treat_as_sym { None } else { char_syl };
         let bpm_str = eff_char_syl.clone().unwrap_or_default();
 
-        if !treat_as_sym && !rejected.is_empty() && rejected != chosen {
+        if !treat_as_sym && homocode_range_override.is_none() && !rejected.is_empty() && rejected != chosen {
             self.engine.record_revision(&bpm_str, &rejected, &chosen, &prev_context, &next_context);
         }
         if !is_sym_cand
             && !is_wrap_pair
+            && homocode_range_override.is_none()
             && !rejected.is_empty()
             && rejected != chosen
             && rejected.chars().any(|c| ruhi::western::WesternEngine::strip_char_diacritic(c).is_ascii_alphabetic())
@@ -7897,6 +8008,82 @@ pub(crate) mod tests {
             committed2,
             "有A沒有B，有C沒有D，有E沒有F，有看沒有懂。",
             "legacy poisoned Amad pref must not block A沒 split"
+        );
+    }
+
+    #[test]
+    fn test_homocode_config_backward_compat_261220() {
+        let legacy_json = r#"{
+            "chinese_keyboard_mode": "hsu",
+            "initial_keyboard_mode": "hsu",
+            "enable_mixed_english": true,
+            "western_languages": ["en"]
+        }"#;
+        let cfg: RuhiSessionConfig =
+            serde_json::from_str(legacy_json).expect("legacy config JSON must deserialize");
+        assert!(cfg.homocode_mixed_tracks.is_empty());
+
+        let Some(data_dir) = repo_data_dir() else {
+            return;
+        };
+        let sess = RuhiSession::new(&data_dir, cfg);
+        let tracks = sess.engine.effective_homocode_tracks();
+        assert!(tracks
+            .iter()
+            .any(|t| t.track == ruhi::router::homocode_lattice::TrackId::ZhHsu));
+        assert!(tracks
+            .iter()
+            .any(|t| t.track == ruhi::router::homocode_lattice::TrackId::En));
+        assert!(tracks
+            .iter()
+            .any(|t| t.track == ruhi::router::homocode_lattice::TrackId::LatinIdent));
+        assert!(tracks
+            .iter()
+            .any(|t| t.track == ruhi::router::homocode_lattice::TrackId::Numeric));
+    }
+
+    #[test]
+    fn test_homocode_down_arrow_popup_in_session_261220() {
+        let Some(data_dir) = repo_data_dir() else {
+            return;
+        };
+        let tmp_dir = new_temp_user_dir("homocode_session_down_arrow");
+        let mut cfg = RuhiSessionConfig::default();
+        cfg.chinese_keyboard_mode = "hsu".to_string();
+        cfg.initial_keyboard_mode = "hsu".to_string();
+        cfg.enable_mixed_english = true;
+        cfg.mixed_english_mode = "contextual_stream".to_string();
+        cfg.user_data_dir = tmp_dir.to_string_lossy().to_string();
+        let mut sess = RuhiSession::new(&data_dir, cfg);
+        isolate_session_user_dir(&mut sess, &tmp_dir);
+
+        // Type `他` (`ty `) + `沒` (`mad`) inside pending compose
+        for ch in "ty mad".chars() {
+            sess.process_key_str(&if ch == ' ' { "space".to_string() } else { ch.to_string() });
+        }
+        // Check `↓` popup on `沒` exposes `mad` as a selectable cross-track homocode candidate
+        // and selecting it replaces ONLY `沒` (producing `他mad`, not clobbering `他`).
+        let snap_down = sess.process_key_str("Down");
+        assert!(
+            snap_down.composed.contains('沒'),
+            "expected pending compose to contain '沒', got {:?}",
+            snap_down.composed
+        );
+        let mad_idx = snap_down
+            .candidates
+            .iter()
+            .position(|c| c == "mad")
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected 'mad' in session ↓ homocode candidates, got {:?}",
+                    snap_down.candidates
+                )
+            });
+        let snap_sel = sess.select_candidate(mad_idx);
+        assert_eq!(
+            snap_sel.composed, "他mad",
+            "selecting 'mad' must replace only '沒' -> '他mad', got {:?}",
+            snap_sel.composed
         );
     }
 }

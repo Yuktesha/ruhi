@@ -529,21 +529,33 @@ pub fn parse_hsu_fuzzy_slots(raw: &str) -> FuzzyKeyParse {
     }
 }
 
-/// 將原始 ASCII 鍵序依標準大千注音佈局拆解為音節槽位。
-pub fn parse_standard_fuzzy_slots(raw: &str) -> FuzzyKeyParse {
+/// 將原始 ASCII 鍵序依標準大千注音佈局拆解為具原始鍵區間之音節槽位。
+pub fn parse_standard_fuzzy_slots_with_raw(
+    raw: &str,
+) -> (Vec<FuzzySlotWithRaw>, Option<FuzzySlotWithRaw>, usize, usize, usize) {
     let mut committed_slots = Vec::new();
     let mut cur_initial = String::new();
     let mut cur_medial = String::new();
     let mut cur_final = String::new();
+    let mut cur_start: Option<usize> = None;
     let mut explicit_tones = 0usize;
     let mut implicit_flushes = 0usize;
     let mut invalid_keys = 0usize;
 
+    let chars: Vec<(usize, char)> = raw.char_indices().collect();
+    let char_offsets: Vec<usize> = raw.char_indices().map(|(b, _)| b).collect();
+    let char_len = char_offsets.len();
+    let byte_to_char = |byte_pos: usize| -> usize {
+        char_offsets.binary_search(&byte_pos).unwrap_or(char_len)
+    };
+
     let flush_std = |init: &mut String,
                      med: &mut String,
                      fin: &mut String,
+                     start_opt: &mut Option<usize>,
+                     end_char: usize,
                      explicit_opt: Option<char>,
-                     out: &mut Vec<PinyinSlot>,
+                     out: &mut Vec<FuzzySlotWithRaw>,
                      exp_cnt: &mut usize,
                      imp_cnt: &mut usize| {
         let tone = explicit_opt.unwrap_or('1');
@@ -556,10 +568,23 @@ pub fn parse_standard_fuzzy_slots(raw: &str) -> FuzzyKeyParse {
         init.clear();
         med.clear();
         fin.clear();
-        out.push(slot_from_syllable(syl, explicit_opt));
+        let raw_start = start_opt.take().unwrap_or(end_char);
+        let raw_end = end_char.max(raw_start);
+        let span_str: String = raw
+            .chars()
+            .skip(raw_start)
+            .take(raw_end.saturating_sub(raw_start))
+            .collect();
+        out.push(FuzzySlotWithRaw {
+            slot: slot_from_syllable(syl, explicit_opt),
+            raw_start,
+            raw_end,
+            raw_span: span_str,
+        });
     };
 
-    for ch in raw.chars() {
+    for (c_idx, &(b_idx, ch)) in chars.iter().enumerate() {
+        let _ = byte_to_char(b_idx);
         let k = ch.to_ascii_lowercase();
         let tone = match k {
             ' ' => Some('1'),
@@ -575,6 +600,8 @@ pub fn parse_standard_fuzzy_slots(raw: &str) -> FuzzyKeyParse {
                     &mut cur_initial,
                     &mut cur_medial,
                     &mut cur_final,
+                    &mut cur_start,
+                    c_idx + 1,
                     Some(t),
                     &mut committed_slots,
                     &mut explicit_tones,
@@ -612,11 +639,16 @@ pub fn parse_standard_fuzzy_slots(raw: &str) -> FuzzyKeyParse {
                     &mut cur_initial,
                     &mut cur_medial,
                     &mut cur_final,
+                    &mut cur_start,
+                    c_idx,
                     None,
                     &mut committed_slots,
                     &mut explicit_tones,
                     &mut implicit_flushes,
                 );
+            }
+            if cur_start.is_none() {
+                cur_start = Some(c_idx);
             }
             cur_initial = iv.to_string();
             continue;
@@ -627,11 +659,16 @@ pub fn parse_standard_fuzzy_slots(raw: &str) -> FuzzyKeyParse {
                     &mut cur_initial,
                     &mut cur_medial,
                     &mut cur_final,
+                    &mut cur_start,
+                    c_idx,
                     None,
                     &mut committed_slots,
                     &mut explicit_tones,
                     &mut implicit_flushes,
                 );
+            }
+            if cur_start.is_none() {
+                cur_start = Some(c_idx);
             }
             cur_medial = mv.to_string();
             continue;
@@ -642,11 +679,16 @@ pub fn parse_standard_fuzzy_slots(raw: &str) -> FuzzyKeyParse {
                     &mut cur_initial,
                     &mut cur_medial,
                     &mut cur_final,
+                    &mut cur_start,
+                    c_idx,
                     None,
                     &mut committed_slots,
                     &mut explicit_tones,
                     &mut implicit_flushes,
                 );
+            }
+            if cur_start.is_none() {
+                cur_start = Some(c_idx);
             }
             cur_final = fv.to_string();
             continue;
@@ -657,14 +699,39 @@ pub fn parse_standard_fuzzy_slots(raw: &str) -> FuzzyKeyParse {
     let pending_slot = if !cur_initial.is_empty() || !cur_medial.is_empty() || !cur_final.is_empty() {
         implicit_flushes += 1;
         let syl = HsuSyllable::new(&cur_initial, &cur_medial, &cur_final, '1');
-        Some(slot_from_syllable(syl, None))
+        let raw_start = cur_start.unwrap_or(char_len);
+        let raw_end = char_len.max(raw_start);
+        let span_str: String = raw
+            .chars()
+            .skip(raw_start)
+            .take(raw_end.saturating_sub(raw_start))
+            .collect();
+        Some(FuzzySlotWithRaw {
+            slot: slot_from_syllable(syl, None),
+            raw_start,
+            raw_end,
+            raw_span: span_str,
+        })
     } else {
         None
     };
 
-    FuzzyKeyParse {
+    (
         committed_slots,
         pending_slot,
+        explicit_tones,
+        implicit_flushes,
+        invalid_keys,
+    )
+}
+
+/// 將原始 ASCII 鍵序依標準大千注音佈局拆解為音節槽位。
+pub fn parse_standard_fuzzy_slots(raw: &str) -> FuzzyKeyParse {
+    let (committed_with_raw, pending_with_raw, explicit_tones, implicit_flushes, invalid_keys) =
+        parse_standard_fuzzy_slots_with_raw(raw);
+    FuzzyKeyParse {
+        committed_slots: committed_with_raw.into_iter().map(|s| s.slot).collect(),
+        pending_slot: pending_with_raw.map(|s| s.slot),
         explicit_tones,
         implicit_flushes,
         invalid_keys,

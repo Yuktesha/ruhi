@@ -34,6 +34,7 @@ pub mod generated_gold_transformer_lm;
 pub mod generated_gold_transformer_v2;
 pub mod gold_tensor_lm;
 pub mod gold_universal;
+pub mod homocode_lattice;
 
 pub use lattice::{LatticeDAG, LatticeNode};
 pub use viterbi::{LatticeBackwardProfile, MultiCharBonusPolicy, ViterbiRouter};
@@ -47,5 +48,10 @@ pub use gold_lm::{
 };
 pub use gold_tensor_lm::{AutoRouteDecision, GoldAutoRoutedSystem, GoldTensorPackFile};
 pub use gold_universal::{FuzzyKeyParse, UniversalArbitrationResult, UniversalTrack};
+pub use homocode_lattice::{
+    EdgeFlags, EmitterContext, EntityClass, HomocodeCandidateGroup, HomocodeDecodeResult,
+    HomocodeEdge, KeyEventAtom, KeySpanLattice, KeySpanPin, TrackConfigEntry, TrackEmitter,
+    TrackId, TrackRole,
+};
 
 
