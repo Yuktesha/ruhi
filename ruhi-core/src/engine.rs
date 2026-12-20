@@ -275,6 +275,8 @@ pub struct RuhiEngine {
     pub homocode_pins: Vec<crate::router::homocode_lattice::KeySpanPin>,
     /// 當前候選窗中每個候選索引對應之跨語言同碼區間覆寫資訊
     homocode_candidate_overrides: Vec<Option<HomocodeCandidateOverride>>,
+    /// 最近一次單一大寫前綴切出至中文音節（如 `Amad` → `A` + `沒`）之原始鍵序來源 `(full_raw, prefix_len, tail_len)`
+    last_single_upper_split: Option<(String, usize, usize)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -417,6 +419,7 @@ impl Default for RuhiEngine {
             homocode_mixed_tracks: Vec::new(),
             homocode_pins: Vec::new(),
             homocode_candidate_overrides: Vec::new(),
+            last_single_upper_split: None,
         };
         engine
     }
@@ -891,6 +894,7 @@ impl RuhiEngine {
         self.candidate_target_range = None;
         self.homocode_pins.clear();
         self.homocode_candidate_overrides.clear();
+        self.last_single_upper_split = None;
         self.set_last_fused_longkan(None);
         self.set_shift_down_longkan_popup(false);
         self.set_shift_down_mode_picker(false);
@@ -4861,6 +4865,11 @@ impl RuhiEngine {
 
     /// 觸發 `↓` 下箭頭：同音字／同音詞／歐文重音變體（Allographs & Loanword Diacritics）查詢，
     /// 或於 `Shift + ←/→` 標記地址區間後展開為完整戶籍地址候選清單（縣市＋鄉鎮市區＋村里＋3+3郵遞區號）
+    /// 取出並清除最近一次單一大寫前綴切出至中文音節之原始鍵序來源 `(full_raw, prefix_len, tail_len)`。
+    pub fn take_last_single_upper_split(&mut self) -> Option<(String, usize, usize)> {
+        self.last_single_upper_split.take()
+    }
+
     /// 取得目前有效之泛語言多軌同碼軌道清單（嚴格維持未勾選軌道零侵入）。
     pub fn effective_homocode_tracks(
         &self,
@@ -8405,6 +8414,11 @@ impl RuhiEngine {
         self.manual_cuts.clear();
         self.update_sentence_composition();
         self.cursor_pos = self.get_display_len();
+        self.last_single_upper_split = Some((
+            next_buf.to_string(),
+            prior_upper.chars().count(),
+            probe_fsm.syllables.len(),
+        ));
         Some(prior_upper)
     }
 

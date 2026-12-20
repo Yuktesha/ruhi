@@ -269,6 +269,7 @@ struct SessionEditorSnapshot {
     pinned: HashSet<usize>,
     manual_cuts: HashSet<usize>,
     last_raw_ascii: Option<(usize, usize, String)>,
+    homocode_spans: Vec<(usize, usize, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -327,6 +328,8 @@ pub struct RuhiSession {
     pending_cand_is_shift_down_lk: bool,
     pending_cand_is_tab_range: bool,
     pending_cand_homocode_ranges: std::collections::HashMap<usize, (usize, usize)>,
+    pending_homocode_spans: Vec<(usize, usize, String)>,
+    pending_split_awaiting_tail: Option<(usize, usize, usize, String)>,
     q_press_count: usize,
     q_last_char_idx: Option<usize>,
     undo_stack: VecDeque<SessionEditorSnapshot>,
@@ -555,6 +558,8 @@ impl RuhiSession {
             pending_cand_is_shift_down_lk: false,
             pending_cand_is_tab_range: false,
             pending_cand_homocode_ranges: std::collections::HashMap::new(),
+            pending_homocode_spans: Vec::new(),
+            pending_split_awaiting_tail: None,
             q_press_count: 0,
             q_last_char_idx: None,
             undo_stack: VecDeque::new(),
@@ -831,6 +836,29 @@ impl RuhiSession {
             }
         }
         self.pending_segments = next;
+        if !self.pending_homocode_spans.is_empty() {
+            let mut next_hc = Vec::with_capacity(self.pending_homocode_spans.len());
+            for (s, e, raw) in &self.pending_homocode_spans {
+                if *e <= at {
+                    next_hc.push((*s, *e, raw.clone()));
+                } else if *s >= end_removed {
+                    let ns = *s - removed + inserted;
+                    let ne = *e - removed + inserted;
+                    if ne > ns {
+                        next_hc.push((ns, ne, raw.clone()));
+                    }
+                }
+            }
+            self.pending_homocode_spans = next_hc;
+        }
+        if let Some((p_start, p_len, t_len, raw)) = self.pending_split_awaiting_tail.take() {
+            if p_start >= end_removed {
+                self.pending_split_awaiting_tail =
+                    Some((p_start - removed + inserted, p_len, t_len, raw));
+            } else if p_start + p_len <= at {
+                self.pending_split_awaiting_tail = Some((p_start, p_len, t_len, raw));
+            }
+        }
         if !self.pending_pinned.is_empty() {
             let diff = inserted as isize - removed as isize;
             self.pending_pinned = self
@@ -887,6 +915,7 @@ impl RuhiSession {
             pinned: self.pending_pinned.clone(),
             manual_cuts: self.pending_manual_cuts.clone(),
             last_raw_ascii: self.last_raw_ascii.clone(),
+            homocode_spans: self.pending_homocode_spans.clone(),
         }
     }
 
@@ -899,6 +928,8 @@ impl RuhiSession {
         self.pending_pinned = snap.pinned;
         self.pending_manual_cuts = snap.manual_cuts;
         self.last_raw_ascii = snap.last_raw_ascii;
+        self.pending_homocode_spans = snap.homocode_spans;
+        self.pending_split_awaiting_tail = None;
         self.clear_pending_candidates();
         self.engine.reset_buffer();
         self.engine.mode = EngineMode::Normal;
@@ -1706,7 +1737,99 @@ impl RuhiSession {
             let chars: Vec<char> = self.pending_compose.chars().collect();
             if target_idx < chars.len() {
                 let ch = chars[target_idx];
-                if Self::is_western_char(ch) {
+                let persisted_span = self
+                    .pending_homocode_spans
+                    .iter()
+                    .rev()
+                    .find(|&&(hs, he, _)| target_idx >= hs && target_idx < he && he <= chars.len())
+                    .cloned();
+                if let Some((hs, he, raw_str)) = persisted_span {
+                    let left_ctx_owned: Option<String> = if hs > 0 {
+                        let p0 = hs.saturating_sub(2);
+                        Some(chars[p0..hs].iter().collect())
+                    } else if !self.engine.last_committed_word.is_empty() {
+                        Some(self.engine.last_committed_word.clone())
+                    } else {
+                        None
+                    };
+                    let span_surface: String = chars[hs..he].iter().collect();
+                    let is_single_upper_lead = raw_str.len() >= 3
+                        && raw_str.as_bytes()[0].is_ascii_uppercase()
+                        && ch.is_ascii_uppercase()
+                        && target_idx == hs
+                        && he > hs + 1
+                        && span_surface != raw_str;
+                    if is_single_upper_lead {
+                        // Case A: 游標停在 `A沒` 的 `A` — 置頂 `Amad`（置換 A沒 -> Amad），保留 `Á, À, Â...` 於後方（單字變音替換）
+                        if !cands.contains(&raw_str) {
+                            let mut shifted =
+                                std::collections::HashMap::with_capacity(hc_ranges.len() + 1);
+                            for (k, v) in hc_ranges {
+                                shifted.insert(k + 1, v);
+                            }
+                            shifted.insert(0, (hs, he));
+                            hc_ranges = shifted;
+                            cands.insert(0, raw_str);
+                        } else if let Some(pos) = cands.iter().position(|c| c == &raw_str) {
+                            hc_ranges.insert(pos, (hs, he));
+                        }
+                    } else if target_idx > hs
+                        && target_idx < he
+                        && raw_str.len() >= 3
+                        && raw_str.as_bytes()[0].is_ascii_uppercase()
+                        && !Self::is_western_char(ch)
+                    {
+                        // Case B: 游標停在 `A沒` 的 `沒` — 保留中文同音字優先，補上 `Amad`（全區間）與 `mad`（僅尾巴）
+                        if !cands.contains(&raw_str) {
+                            let idx = cands.len();
+                            cands.push(raw_str.clone());
+                            hc_ranges.insert(idx, (hs, he));
+                        }
+                        let tail = raw_str[1..].to_string();
+                        if tail.len() >= 2 && !cands.contains(&tail) {
+                            let idx2 = cands.len();
+                            cands.push(tail);
+                            hc_ranges.insert(idx2, (hs + 1, he));
+                        }
+                    } else {
+                        // Case C: 其他持久同碼區間（如句中 `mad` <-> `沒` 或選取 `Amad` 後再切回 `A沒`）
+                        let cur_is_western = Self::is_western_char(ch);
+                        let hc_cands = self.engine.query_homocode_candidates_for_raw(
+                            &raw_str,
+                            left_ctx_owned.as_deref(),
+                            6,
+                        );
+                        for hc in hc_cands {
+                            let want = if cur_is_western {
+                                hc.track.is_cjk_zh()
+                            } else {
+                                hc.track.is_latin_like()
+                            };
+                            if want && hc.surface != span_surface && !cands.contains(&hc.surface) {
+                                let idx = cands.len();
+                                cands.push(hc.surface);
+                                hc_ranges.insert(idx, (hs, he));
+                            }
+                        }
+                        if cur_is_western
+                            && raw_str.len() >= 3
+                            && raw_str.as_bytes()[0].is_ascii_uppercase()
+                        {
+                            let split_dec = self
+                                .engine
+                                .decode_homocode_keystream(&raw_str, left_ctx_owned.as_deref())
+                                .text;
+                            if !split_dec.is_empty()
+                                && split_dec != span_surface
+                                && !cands.contains(&split_dec)
+                            {
+                                let idx = cands.len();
+                                cands.push(split_dec);
+                                hc_ranges.insert(idx, (hs, he));
+                            }
+                        }
+                    }
+                } else if Self::is_western_char(ch) {
                     let mut w_start = target_idx;
                     while w_start > 0 && Self::is_western_char(chars[w_start - 1]) {
                         w_start -= 1;
@@ -2065,10 +2188,25 @@ impl RuhiSession {
         } else {
             None
         };
+        let preserved_homocode_raw: Option<String> = homocode_range_override.and_then(|(hs, he)| {
+            self.pending_homocode_spans
+                .iter()
+                .rev()
+                .find(|&&(s, e, _)| s == hs && e == he)
+                .map(|(_, _, r)| r.clone())
+        });
         if has_active_shape_buf && target_range.0 == target_range.1 {
             self.engine.reset_buffer();
         }
         self.replace_pending_range(replace_start, replace_end, &chosen, None, true);
+        if let Some(raw_kept) = preserved_homocode_raw {
+            let new_end = replace_start + chosen_len;
+            self.pending_homocode_spans
+                .retain(|&(s, e, _)| !(s == replace_start && e == new_end));
+            self.pending_homocode_spans
+                .push((replace_start, new_end, raw_kept));
+            self.pending_homocode_spans.sort_by_key(|s| s.0);
+        }
         self.sync_pending_syllables_len();
         let chosen_bpm_parts: Vec<String> = chosen_syls
             .iter()
@@ -2281,6 +2419,16 @@ impl RuhiSession {
         let eb = Self::char_to_byte_idx(&self.pending_compose, clamped_cur + overwrite_len);
         self.pending_compose.replace_range(sb..eb, chunk);
         self.shift_pending_segments(clamped_cur, overwrite_len, ins_len);
+        if let Some((p_start, p_len, t_len, full_raw)) = self.pending_split_awaiting_tail.clone() {
+            if clamped_cur == p_start + p_len && ins_len >= t_len {
+                self.pending_split_awaiting_tail = None;
+                let he = p_start + p_len + t_len;
+                self.pending_homocode_spans
+                    .retain(|&(s, e, _)| !(s == p_start && e == he));
+                self.pending_homocode_spans.push((p_start, he, full_raw));
+                self.pending_homocode_spans.sort_by_key(|s| s.0);
+            }
+        }
         self.shift_pending_syllables(clamped_cur, overwrite_len, ins_len);
         self.pending_cursor = clamped_cur + ins_len;
         self.pending_sel_anchor = None;
@@ -2527,7 +2675,81 @@ impl RuhiSession {
                 }
             }
             if !raw_ascii.is_empty() {
-                self.last_raw_ascii = Some((insert_at, insert_at + seg_len, raw_ascii));
+                let raw_trim = raw_ascii.trim();
+                let seg_end = insert_at + seg_len;
+                if self.engine.is_mixed_english_active()
+                    && raw_trim.len() >= 2
+                    && raw_trim.bytes().all(|b| b.is_ascii_alphanumeric())
+                {
+                    let (mut eff_start, eff_end) = (insert_at, seg_end);
+                    if seg_len > 1 {
+                        // 以注音音節槽位數精準推算尾端 ASCII 鍵序實際產出之漢字數（不依賴英文語境猜測）
+                        let last_ch_is_cjk = segment.chars().last().map_or(false, |c| {
+                            matches!(
+                                c,
+                                '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}'
+                            )
+                        });
+                        let raw_lower = raw_trim.to_ascii_lowercase();
+                        let syl_cnt = if last_ch_is_cjk {
+                            if self.engine.keyboard_mode == "standard" {
+                                let (c, p, _, _, inv) =
+                                    ruhi::router::gold_universal::parse_standard_fuzzy_slots_with_raw(
+                                        &raw_lower,
+                                    );
+                                if inv == 0 {
+                                    c.len() + usize::from(p.is_some())
+                                } else {
+                                    0
+                                }
+                            } else {
+                                let (c, p, _, _, inv) =
+                                    ruhi::router::gold_universal::parse_hsu_fuzzy_slots_with_raw(
+                                        &raw_lower,
+                                    );
+                                if inv == 0 {
+                                    c.len() + usize::from(p.is_some())
+                                } else {
+                                    0
+                                }
+                            }
+                        } else {
+                            0
+                        };
+                        if syl_cnt > 0 && syl_cnt < seg_len {
+                            eff_start = seg_end - syl_cnt;
+                        } else {
+                            let p_chars: Vec<char> = self.pending_compose.chars().collect();
+                            let lctx: Option<String> = if insert_at > 0 {
+                                let p0 = insert_at.saturating_sub(2);
+                                Some(p_chars[p0..insert_at].iter().collect())
+                            } else {
+                                None
+                            };
+                            let dec_len = self
+                                .engine
+                                .decode_homocode_keystream(raw_trim, lctx.as_deref())
+                                .text
+                                .chars()
+                                .count();
+                            if dec_len > 0 && dec_len < seg_len {
+                                eff_start = seg_end - dec_len;
+                            }
+                        }
+                    }
+                    let already_covered = self
+                        .pending_homocode_spans
+                        .iter()
+                        .any(|&(s, e, _)| s <= eff_start && e >= eff_end);
+                    if !already_covered {
+                        self.pending_homocode_spans
+                            .retain(|&(s, e, _)| !(s == eff_start && e == eff_end));
+                        self.pending_homocode_spans
+                            .push((eff_start, eff_end, raw_trim.to_string()));
+                        self.pending_homocode_spans.sort_by_key(|s| s.0);
+                    }
+                }
+                self.last_raw_ascii = Some((insert_at, seg_end, raw_ascii));
             }
             self.pending_cursor = (insert_at + eng_cur).min(self.pending_char_len());
             self.engine.flush_user_cache_lm();
@@ -2559,6 +2781,8 @@ impl RuhiSession {
         self.pending_pinned.clear();
         self.pending_manual_cuts.clear();
         self.last_raw_ascii = None;
+        self.pending_homocode_spans.clear();
+        self.pending_split_awaiting_tail = None;
         self.last_western_autocorrect = None;
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -2636,7 +2860,12 @@ impl RuhiSession {
                 resp.action = "update_preedit".to_string();
             }
         } else if !resp.committed_chunk.is_empty() {
+            let split_info = self.engine.take_last_single_upper_split();
+            let insert_at = self.pending_cursor.min(self.pending_char_len());
             self.splice_into_pending(&resp.committed_chunk);
+            if let Some((full_raw, p_len, t_len)) = split_info {
+                self.pending_split_awaiting_tail = Some((insert_at, p_len, t_len, full_raw));
+            }
             resp.committed_chunk.clear();
             resp.action = "update_preedit".to_string();
         }
@@ -4077,6 +4306,8 @@ impl RuhiSession {
             self.pending_pinned.clone(),
             self.pending_manual_cuts.clone(),
             self.last_raw_ascii.clone(),
+            self.pending_homocode_spans.clone(),
+            self.pending_split_awaiting_tail.clone(),
         );
         self.splice_into_pending_with_undo(rescued_eng, false);
         self.sync_pending_syllables_len();
@@ -4101,6 +4332,8 @@ impl RuhiSession {
         self.pending_pinned = saved_engine_state.5;
         self.pending_manual_cuts = saved_engine_state.6;
         self.last_raw_ascii = saved_engine_state.7;
+        self.pending_homocode_spans = saved_engine_state.8;
+        self.pending_split_awaiting_tail = saved_engine_state.9;
         snap
     }
 
@@ -5334,6 +5567,8 @@ impl RuhiSession {
         self.pending_pinned.clear();
         self.pending_manual_cuts.clear();
         self.last_raw_ascii = None;
+        self.pending_homocode_spans.clear();
+        self.pending_split_awaiting_tail = None;
         self.last_western_autocorrect = None;
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -8084,6 +8319,135 @@ pub(crate) mod tests {
             snap_sel.composed, "他mad",
             "selecting 'mad' must replace only '沒' -> '他mad', got {:?}",
             snap_sel.composed
+        );
+    }
+
+    #[test]
+    fn test_homocode_amad_full_sentence_cursor_back_down_arrow_261220() {
+        let Some(data_dir) = repo_data_dir() else {
+            return;
+        };
+        let tmp_dir = new_temp_user_dir("homocode_amad_full_sentence");
+        let mut cfg = RuhiSessionConfig::default();
+        cfg.chinese_keyboard_mode = "auto".to_string();
+        cfg.initial_keyboard_mode = "auto".to_string();
+        cfg.enable_mixed_english = true;
+        cfg.mixed_english_mode = "contextual_stream".to_string();
+        cfg.user_data_dir = tmp_dir.to_string_lossy().to_string();
+
+        let type_sentence = |sess: &mut RuhiSession| {
+            let keys = "agjcj:Amadcjggjeofxaddgso jo vel nemd,ty madeoflidgxhjtidxm .";
+            for ch in keys.chars() {
+                let k = if ch == ' ' {
+                    "space".to_string()
+                } else {
+                    ch.to_string()
+                };
+                sess.process_key_str(&k);
+            }
+        };
+
+        // 1. Cursor back to 'A' (index 3) -> Down -> candidates[0] == "Amad", select "Amad" -> round-trip back to "A沒"
+        let mut sess = RuhiSession::new(&data_dir, cfg.clone());
+        isolate_session_user_dir(&mut sess, &tmp_dir);
+        type_sentence(&mut sess);
+        let state = sess.get_state();
+        let a_idx = state
+            .composed
+            .chars()
+            .position(|c| c == 'A')
+            .expect("expected 'A' in composed sentence");
+        assert!(
+            state.composed.contains("A沒"),
+            "expected 'A沒' in composed sentence, got {:?}",
+            state.composed
+        );
+        sess.set_cursor_position(a_idx);
+        let snap_down_a = sess.process_key_str("Down");
+        assert_eq!(
+            snap_down_a.candidates.first().map(|s| s.as_str()),
+            Some("Amad"),
+            "expected 'Amad' at index 0 when pressing ↓ on 'A' of 'A沒', got {:?} | composed={:?} a_idx={} spans={:?} awaiting={:?}",
+            snap_down_a.candidates,
+            state.composed,
+            a_idx,
+            sess.pending_homocode_spans,
+            sess.pending_split_awaiting_tail
+        );
+        assert!(
+            snap_down_a.candidates.contains(&"Á".to_string()),
+            "expected diacritic 'Á' preserved in ↓ candidates, got {:?}",
+            snap_down_a.candidates
+        );
+        let expected_before = state.composed.clone();
+        let expected_amad = expected_before.replacen("A沒", "Amad", 1);
+        let snap_amad = sess.select_candidate(0);
+        assert_eq!(snap_amad.composed, expected_amad);
+
+        // Round-trip: press ↓ on 'Amad' -> exposes 'A沒' -> restores original sentence
+        sess.set_cursor_position(a_idx);
+        let snap_down_amad = sess.process_key_str("Down");
+        let a_mei_idx = snap_down_amad
+            .candidates
+            .iter()
+            .position(|c| c == "A沒")
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected 'A沒' on round-trip ↓ over 'Amad', got {:?}",
+                    snap_down_amad.candidates
+                )
+            });
+        let snap_restored = sess.select_candidate(a_mei_idx);
+        assert_eq!(snap_restored.composed, expected_before);
+
+        // 2. Selecting 'Á' on 'A' still replaces only 'A' -> 'Á沒...'
+        let mut sess2 = RuhiSession::new(&data_dir, cfg.clone());
+        isolate_session_user_dir(&mut sess2, &tmp_dir);
+        type_sentence(&mut sess2);
+        sess2.set_cursor_position(a_idx);
+        let snap_down_a2 = sess2.process_key_str("Down");
+        let acute_idx = snap_down_a2
+            .candidates
+            .iter()
+            .position(|c| c == "Á")
+            .expect("expected 'Á' in candidates");
+        let snap_acute = sess2.select_candidate(acute_idx);
+        assert_eq!(snap_acute.composed, expected_before.replacen("A沒", "Á沒", 1));
+
+        // 3. Pressing ↓ on '沒' (index a_idx + 1) exposes 'Amad' (and 'mad')
+        let mut sess3 = RuhiSession::new(&data_dir, cfg.clone());
+        isolate_session_user_dir(&mut sess3, &tmp_dir);
+        type_sentence(&mut sess3);
+        sess3.set_cursor_position(a_idx + 1);
+        let snap_down_mei = sess3.process_key_str("Down");
+        let amad_idx = snap_down_mei
+            .candidates
+            .iter()
+            .position(|c| c == "Amad")
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected 'Amad' when pressing ↓ on '沒' of 'A沒', got {:?}",
+                    snap_down_mei.candidates
+                )
+            });
+        assert!(
+            snap_down_mei.candidates.contains(&"mad".to_string()),
+            "expected 'mad' when pressing ↓ on '沒' of 'A沒', got {:?}",
+            snap_down_mei.candidates
+        );
+        let snap_amad3 = sess3.select_candidate(amad_idx);
+        assert_eq!(snap_amad3.composed, expected_amad);
+
+        // 4. Poison-proof check: selecting 'Amad' must NOT pollute `有A沒有B`
+        let _ = sess.reset();
+        for ch in "eofAmadeofB".chars() {
+            sess.process_key_str(&ch.to_string());
+        }
+        let s_end = sess.process_key_str("Enter");
+        assert!(
+            s_end.committed_chunk.contains("有A沒有B"),
+            "Amad homocode selection must never poison '有A沒有B', got {:?}",
+            s_end.committed_chunk
         );
     }
 }
