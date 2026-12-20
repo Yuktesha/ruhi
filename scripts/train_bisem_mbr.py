@@ -53,10 +53,38 @@ from train_neural_reranker import (  # noqa: E402
     char_levenshtein,
 )
 
+from audit_glms_v3_ac_diff import SHORT_CROSS_PRONOUN_CASES  # noqa: E402
+
 import torch  # noqa: E402
 import torch.nn.functional as F  # noqa: E402
 
 PRONOUN_CHARS = ("他", "她", "牠", "它")
+
+
+def encode_text_with_span(text: str, c2i: dict[str, int], span_id: int) -> list[int]:
+    """將含字面 `[SPAN]` 標記的字串編碼為 token id 序列。"""
+    if "[SPAN]" not in text:
+        return [c2i.get(ch, UNK_ID) for ch in text]
+    parts = text.split("[SPAN]")
+    ids: list[int] = []
+    for idx, part in enumerate(parts):
+        if idx > 0:
+            ids.append(span_id)
+        for ch in part:
+            ids.append(c2i.get(ch, UNK_ID))
+    return ids
+
+
+def load_jsonl_rows(path: Path | None) -> list[dict[str, Any]]:
+    if path is None or not path.is_file():
+        return []
+    rows: list[dict[str, Any]] = []
+    with path.open("r", encoding="utf-8") as f:
+        for line in f:
+            s = line.strip()
+            if s:
+                rows.append(json.loads(s))
+    return rows
 
 
 def compute_char_error(cand: str, gold: str) -> float:
@@ -95,10 +123,12 @@ def load_train_nbest_groups(
     eval_hashes: set[str],
     c2i: dict[str, int],
     max_seq_len: int,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]:
-    """載入實戰訓練 N-Best 群組，零盲測洩漏過濾並依 sha256(gold) 確定性切分 95/5。"""
+    split_mode: str = "hash95",
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, int], set[str]]:
+    """載入實戰訓練 N-Best 群組，零盲測洩漏過濾。split_mode: 'hash95' | 'all_train' | 'all_val'。"""
     train_items: list[dict[str, Any]] = []
     val_items: list[dict[str, Any]] = []
+    gold_hashes: set[str] = set()
     stats = {"total": 0, "eval_overlap": 0, "skipped": 0}
 
     with jsonl_path.open("r", encoding="utf-8") as f:
@@ -144,12 +174,17 @@ def load_train_nbest_groups(
                 "gold_idx": new_gold,
                 "gold_len": float(len(gold_text)),
             }
-            if int(ghash[:8], 16) % 20 == 0:
+            gold_hashes.add(ghash)
+            if split_mode == "all_train":
+                train_items.append(item)
+            elif split_mode == "all_val":
+                val_items.append(item)
+            elif int(ghash[:8], 16) % 20 == 0:
                 val_items.append(item)
             else:
                 train_items.append(item)
 
-    return train_items, val_items, stats
+    return train_items, val_items, stats, gold_hashes
 
 
 def load_dev_nbest_groups(
@@ -189,58 +224,75 @@ def load_dev_nbest_groups(
     return groups, base_errs, tot_chars
 
 
-def build_pronoun_clause_index(dl: BiSemDataLoader) -> tuple[dict[int, list[tuple[int, int, int]]], list[int]]:
-    """從 Stage 1 `train_clauses` 建立依代詞（他/她/牠/它）分桶之平衡跨句索引（掃描最多 600 萬句）。"""
+def build_pronoun_clause_index(
+    dl: BiSemDataLoader,
+) -> tuple[dict[str, Any], list[int]]:
+    """從 Stage 1 `train_clauses` 建立依代詞分桶之短句／標準句／雙代詞跨句索引。"""
     pid_list = [dl.c2i.get(ch, -1) for ch in PRONOUN_CHARS]
     pid_set = {x for x in pid_list if x > 3}
-    buckets: dict[int, list[tuple[int, int, int]]] = {p: [] for p in pid_set}
+    short_b: dict[int, list[tuple[int, int, int]]] = {p: [] for p in pid_set}
+    normal_b: dict[int, list[tuple[int, int, int]]] = {p: [] for p in pid_set}
+    dual_b: list[tuple[int, list[tuple[int, int]]]] = []
     if len(pid_set) < 2:
-        return buckets, pid_list
+        return {"short": short_b, "normal": normal_b, "dual": dual_b}, pid_list
 
     tr_cls = dl.tr_cls
     tr_off = dl.tr_off
     tr_blk = dl.tr_blk
     step = max(1, dl.n_tr // 6_000_000)
-    per_bucket_cap = 60_000
+    short_cap = 30_000
+    normal_cap = 45_000
+    dual_cap = 30_000
     for ci in range(1, dl.n_tr, step):
         if int(tr_blk[ci]) != int(tr_blk[ci - 1]):
             continue
         s0, s1 = int(tr_off[ci]), int(tr_off[ci + 1])
         L = s1 - s0
-        if L < 4 or L > 48:
+        if L < 2 or L > 48:
             continue
         seg = tr_cls[s0:s1]
-        found_pos = -1
-        found_id = -1
-        n_found = 0
+        hits: list[tuple[int, int]] = []
         for rel, tok in enumerate(seg.tolist()):
             if tok in pid_set:
-                found_pos = rel
-                found_id = tok
-                n_found += 1
-                if n_found > 1:
+                hits.append((rel, tok))
+                if len(hits) > 2:
                     break
-        if n_found == 1:
-            b = buckets[found_id]
-            if len(b) < per_bucket_cap:
-                b.append((ci, found_pos, found_id))
-    return buckets, pid_list
+        if len(hits) == 1:
+            rel_p, tok_id = hits[0]
+            if L <= 4:
+                b = short_b[tok_id]
+                if len(b) < short_cap:
+                    b.append((ci, rel_p, tok_id))
+            else:
+                b = normal_b[tok_id]
+                if len(b) < normal_cap:
+                    b.append((ci, rel_p, tok_id))
+        elif len(hits) == 2 and hits[0][1] != hits[1][1]:
+            if len(dual_b) < dual_cap:
+                dual_b.append((ci, hits))
+    return {"short": short_b, "normal": normal_b, "dual": dual_b}, pid_list
 
 
 def sample_pronoun_pairs(
     dl: BiSemDataLoader,
-    buckets: dict[int, list[tuple[int, int, int]]],
+    buckets: dict[str, Any],
     pid_list: list[int],
     batch_size: int,
+    v3_pron_items: list[dict[str, Any]] | None = None,
 ) -> tuple[list[list[int]], list[list[int]], list[tuple[int, int]]]:
     good_seqs: list[list[int]] = []
     bad_seqs: list[list[int]] = []
     spans: list[tuple[int, int]] = []
-    valid_buckets = [(p, hits) for p, hits in buckets.items() if hits]
-    if len(valid_buckets) < 2:
+
+    short_b: dict[int, list[tuple[int, int, int]]] = buckets.get("short", {})
+    normal_b: dict[int, list[tuple[int, int, int]]] = buckets.get("normal", {})
+    dual_b: list[tuple[int, list[tuple[int, int]]]] = buckets.get("dual", [])
+
+    valid_short = [(p, hits) for p, hits in short_b.items() if hits]
+    valid_normal = [(p, hits) for p, hits in normal_b.items() if hits]
+    if len(valid_normal) < 2 and not v3_pron_items:
         return good_seqs, bad_seqs, spans
 
-    # Realistically confusable pronoun swaps (matching Rust typing errors & probe suite)
     id_to_ch = {pid: ch for pid, ch in zip(pid_list, PRONOUN_CHARS) if pid > 3}
     ch_to_id = {ch: pid for pid, ch in id_to_ch.items()}
     confusables = {
@@ -249,21 +301,65 @@ def sample_pronoun_pairs(
         "它": ["他", "牠", "她"],
         "牠": ["他", "它", "她"],
     }
-    valid_pids = [p for p, _ in valid_buckets]
+    all_valid_pids = [p for p in id_to_ch.keys()]
+
+    has_v3 = bool(v3_pron_items)
+    # 明確加權 [他, 她, 牠, 它] = [0.32, 0.24, 0.22, 0.22] 以抵銷 Viterbi-hard 反「他」偏差
+    pron_weight_map = {"他": 0.32, "她": 0.24, "牠": 0.22, "它": 0.22}
+
+    def pick_weighted_bucket(bucket_list: list[tuple[int, list[tuple[int, int, int]]]]) -> tuple[int, list[tuple[int, int, int]]]:
+        weights = [pron_weight_map.get(id_to_ch.get(p, ""), 0.25) for p, _ in bucket_list]
+        return dl.py_rng.choices(bucket_list, weights=weights, k=1)[0]
 
     attempts = 0
-    max_attempts = batch_size * 4
+    max_attempts = batch_size * 5
     while len(good_seqs) < batch_size and attempts < max_attempts:
         attempts += 1
-        # Uniformly pick one of the 4 pronoun buckets (25% each)
-        gold_p, hits = valid_buckets[dl.py_rng.randrange(len(valid_buckets))]
-        ci, rel_p, _ = hits[dl.py_rng.randrange(len(hits))]
-        tgt = dl._get_clause(dl.tr_cls, dl.tr_off, ci)
+        u = dl.py_rng.random()
+
+        # 當提供 v3_pron_items：45% v3 / 20% corpus short / 25% corpus normal / 10% corpus dual
+        # 未提供時：30% corpus short / 60% corpus normal / 10% corpus dual
+        if has_v3 and u < 0.45:
+            row = v3_pron_items[dl.py_rng.randrange(len(v3_pron_items))]
+            pfx_ids = [dl.c2i.get(c, UNK_ID) for c in row["prefix"]]
+            g_ids = [dl.c2i.get(c, UNK_ID) for c in row["good"]]
+            b_ids = [dl.c2i.get(c, UNK_ID) for c in row["bad"]]
+            max_t = dl.max_seq_len - 2
+            if len(pfx_ids) + max(len(g_ids), len(b_ids)) > max_t:
+                pfx_ids = pfx_ids[-(max(0, max_t - max(len(g_ids), len(b_ids)))):]
+            sg = ([BOS_ID] + pfx_ids + g_ids + [EOS_ID])[: dl.max_seq_len]
+            sb = ([BOS_ID] + pfx_ids + b_ids + [EOS_ID])[: dl.max_seq_len]
+            st = 1 + len(pfx_ids)
+            ed = min(len(sg) - 1, st + len(g_ids))
+            if ed <= st or len(sg) != len(sb):
+                continue
+            good_seqs.append(sg)
+            bad_seqs.append(sb)
+            spans.append((st, ed))
+            continue
+
+        use_dual = (u >= 0.90) and bool(dual_b)
+        use_short = ((has_v3 and 0.45 <= u < 0.65) or (not has_v3 and u < 0.30)) and len(valid_short) >= 2
+
+        if use_dual:
+            ci, hits = dual_b[dl.py_rng.randrange(len(dual_b))]
+            tgt = dl._get_clause(dl.tr_cls, dl.tr_off, ci)
+            rel_p, gold_p = hits[dl.py_rng.randrange(2)]
+        elif use_short:
+            gold_p, hits = pick_weighted_bucket(valid_short)
+            ci, rel_p, _ = hits[dl.py_rng.randrange(len(hits))]
+            tgt = dl._get_clause(dl.tr_cls, dl.tr_off, ci)
+        elif len(valid_normal) >= 2:
+            gold_p, hits = pick_weighted_bucket(valid_normal)
+            ci, rel_p, _ = hits[dl.py_rng.randrange(len(hits))]
+            tgt = dl._get_clause(dl.tr_cls, dl.tr_off, ci)
+        else:
+            continue
 
         gold_ch = id_to_ch.get(gold_p, "")
-        c_opts = [ch_to_id[c] for c in confusables.get(gold_ch, []) if c in ch_to_id and ch_to_id[c] in valid_pids]
+        c_opts = [ch_to_id[c] for c in confusables.get(gold_ch, []) if c in ch_to_id]
         if not c_opts:
-            c_opts = [p for p in valid_pids if p != gold_p]
+            c_opts = [p for p in all_valid_pids if p != gold_p]
         bad_p = dl.py_rng.choice(c_opts)
         bad_tgt = list(tgt)
         bad_tgt[rel_p] = bad_p
@@ -271,8 +367,8 @@ def sample_pronoun_pairs(
         prefix = dl._get_prefix_tokens(dl.tr_cls, dl.tr_off, dl.tr_blk, ci, max_prev=2, max_chars=96)
         if not prefix:
             continue
-        # 70% period boundary `。` + 30% comma boundary `，` to match cross-sentence typing
-        if dl.py_rng.random() < 0.70 and dl.period_id > 3:
+        # 55% 逗號邊界（短跨句常見）+ 45% 句號邊界
+        if dl.py_rng.random() < 0.45 and dl.period_id > 3:
             prefix = prefix + [dl.period_id]
         elif dl.comma_id > 3:
             prefix = prefix + [dl.comma_id]
@@ -289,6 +385,82 @@ def sample_pronoun_pairs(
         bad_seqs.append(sb)
         spans.append((st, ed))
     return good_seqs, bad_seqs, spans
+
+
+def sample_span_pos_aug_batch(
+    dl: BiSemDataLoader,
+    items: list[dict[str, Any]],
+    bsz: int,
+) -> tuple[list[list[int]], list[int], list[int], list[int]]:
+    seqs: list[list[int]] = []
+    span_pos: list[int] = []
+    c_ys: list[int] = []
+    r_ys: list[int] = []
+    if not items or bsz <= 0:
+        return seqs, span_pos, c_ys, r_ys
+    max_inner = dl.max_seq_len - 2
+    for _ in range(bsz):
+        r = items[dl.py_rng.randrange(len(items))]
+        l_ids = [dl.c2i.get(ch, UNK_ID) for ch in (r.get("prefix", "") + r.get("left", ""))]
+        r_ids = [dl.c2i.get(ch, UNK_ID) for ch in r.get("right", "")]
+        max_r = max(1, max_inner // 2)
+        if len(r_ids) > max_r:
+            r_ids = r_ids[:max_r]
+        l_budget = max(0, max_inner - 1 - len(r_ids))
+        if len(l_ids) > l_budget:
+            l_ids = l_ids[-l_budget:] if l_budget > 0 else []
+        seq = [BOS_ID] + l_ids + [dl.span_id] + r_ids + [EOS_ID]
+        seqs.append(seq)
+        span_pos.append(1 + len(l_ids))
+        c_ys.append(int(r["coarse_pos"]))
+        r_ys.append(int(r["role_mask"]))
+    return seqs, span_pos, c_ys, r_ys
+
+
+def sample_span_critic_pairs(
+    dl: BiSemDataLoader,
+    items: list[dict[str, Any]],
+    batch_size: int,
+    ent_items: list[dict[str, Any]] | None = None,
+    spl_items: list[dict[str, Any]] | None = None,
+) -> tuple[list[list[int]], list[list[int]], list[tuple[int, int]], list[tuple[int, int]]]:
+    g_seqs: list[list[int]] = []
+    b_seqs: list[list[int]] = []
+    g_spans: list[tuple[int, int]] = []
+    b_spans: list[tuple[int, int]] = []
+    if not items or batch_size <= 0:
+        return g_seqs, b_seqs, g_spans, b_spans
+    if ent_items is None:
+        ent_items = [r for r in items if r.get("label") == "entity"]
+    if spl_items is None:
+        spl_items = [r for r in items if r.get("label") == "split"]
+    max_t = dl.max_seq_len - 2
+    for bi in range(batch_size):
+        if ent_items and spl_items:
+            pool = ent_items if (bi % 2 == 0) else spl_items
+            row = pool[dl.py_rng.randrange(len(pool))]
+        else:
+            row = items[dl.py_rng.randrange(len(items))]
+        pfx_ids = [dl.c2i.get(ch, UNK_ID) for ch in row.get("prefix", "")]
+        g_ids = encode_text_with_span(row["good_cand"], dl.c2i, dl.span_id)
+        b_ids = encode_text_with_span(row["bad_cand"], dl.c2i, dl.span_id)
+        need = max(len(g_ids), len(b_ids))
+        if need < 1 or need >= max_t:
+            continue
+        if len(pfx_ids) + need > max_t:
+            pfx_ids = pfx_ids[-(max_t - need):]
+        sg = ([BOS_ID] + pfx_ids + g_ids + [EOS_ID])[: dl.max_seq_len]
+        sb = ([BOS_ID] + pfx_ids + b_ids + [EOS_ID])[: dl.max_seq_len]
+        st = 1 + len(pfx_ids)
+        eg = min(len(sg) - 1, st + len(g_ids))
+        eb = min(len(sb) - 1, st + len(b_ids))
+        if eg <= st or eb <= st:
+            continue
+        g_seqs.append(sg)
+        b_seqs.append(sb)
+        g_spans.append((st, eg))
+        b_spans.append((st, eb))
+    return g_seqs, b_seqs, g_spans, b_spans
 
 
 def pack_padded(seqs: list[list[int]], device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
@@ -697,16 +869,147 @@ def run_self_test() -> int:
     return 0
 
 
+@torch.no_grad()
+def evaluate_v3_blind_probes(
+    model: RuhIBiSemEncoder,
+    dl: BiSemDataLoader,
+    bilingual_probe_path: Path | None,
+    device: torch.device,
+    amp_dtype: torch.dtype,
+) -> dict[str, Any]:
+    """純報告用途（絕不參與 best checkpoint 挑選）：評估 12 題短跨句代詞與 20 題零清單中歐 [SPAN]。"""
+    was_training = model.training
+    model.eval()
+    out: dict[str, Any] = {}
+
+    # 1. 12 題短跨句／主賓切換代詞（raw critic_logits[st:ed].sum()，完全對齊 GlmbModel::score_critic）
+    sp_wins = 0
+    sp_fails: list[str] = []
+    for case in SHORT_CROSS_PRONOUN_CASES:
+        pids = [dl.c2i.get(c, UNK_ID) for c in case["prefix"]]
+        gids = [dl.c2i.get(c, UNK_ID) for c in case["good"]]
+        cands = [case["good"]] + list(case["bad"])
+        seqs: list[list[int]] = []
+        spans: list[tuple[int, int]] = []
+        for cand in cands:
+            cids = [dl.c2i.get(c, UNK_ID) for c in cand]
+            sq = ([BOS_ID] + pids + cids + [EOS_ID])[: dl.max_seq_len]
+            st = 1 + len(pids)
+            ed = min(len(sq) - 1, st + len(cids))
+            seqs.append(sq)
+            spans.append((st, ed))
+        tok_ids, _ = pack_padded(seqs, device)
+        with torch.amp.autocast("cuda", dtype=amp_dtype):
+            clog = model.critic_logits(model.encode(tok_ids, has_pad=True)).float()
+        scores = [float(clog[i, st:ed].sum().item()) for i, (st, ed) in enumerate(spans)]
+        if scores[0] > max(scores[1:]):
+            sp_wins += 1
+        else:
+            sp_fails.append(f"{case['id']}:{case['good']}({scores[0]:.2f} vs {max(scores[1:]):.2f})")
+    out["v3_short_pronoun_acc"] = round(sp_wins / max(1, len(SHORT_CROSS_PRONOUN_CASES)), 4)
+    out["v3_short_pronoun_passed"] = f"{sp_wins}/{len(SHORT_CROSS_PRONOUN_CASES)}"
+    out["v3_short_pronoun_fails"] = sp_fails
+
+    # 2. 20 題零清單中歐同碼 [SPAN]（SpanPOS + Critic + Combined）
+    if bilingual_probe_path is not None and bilingual_probe_path.is_file():
+        bp = json.loads(bilingual_probe_path.read_text(encoding="utf-8"))
+        cases = bp.get("cases", [])
+        pos_ent_hits = 0
+        pos_ent_tot = 0
+        pos_all_hits = 0
+        crit_hits = 0
+        comb_hits = 0
+        bi_fails: list[str] = []
+        for r in cases:
+            is_ent = r["label"] == "entity"
+            left = r["left"]
+            right = r["right"]
+
+            # SpanPOS
+            l_ids = [dl.c2i.get(c, UNK_ID) for c in left]
+            r_ids = [dl.c2i.get(c, UNK_ID) for c in right]
+            p_seq = ([BOS_ID] + l_ids + [dl.span_id] + r_ids + [EOS_ID])[: dl.max_seq_len]
+            sp_idx = 1 + len(l_ids)
+            p_tok, _ = pack_padded([p_seq], device)
+            with torch.amp.autocast("cuda", dtype=amp_dtype):
+                hp = model.encode(p_tok, has_pad=True)
+                sp_log = model.span_logits(hp[0:1, sp_idx]).float()
+            pos_probs = F.softmax(sp_log[0, :6], dim=-1).cpu().tolist()
+            top_pos = max(range(6), key=lambda k: pos_probs[k])
+            p_ent = float(sum(pos_probs[:3]))
+            pred_pos_ent = top_pos in (0, 1, 2)
+            if is_ent:
+                pos_ent_tot += 1
+                if pred_pos_ent:
+                    pos_ent_hits += 1
+            if pred_pos_ent == is_ent:
+                pos_all_hits += 1
+
+            # Critic: Entity vs Split
+            if is_ent:
+                ent_cand = "[SPAN]" + right
+                spl_cand = "[SPAN]沒" + right
+            else:
+                spl_cand = "[SPAN]" + right
+                ent_cand = "[SPAN]" + (right[1:] if right.startswith("沒") else right)
+            e_ids = encode_text_with_span(ent_cand, dl.c2i, dl.span_id)
+            s_ids = encode_text_with_span(spl_cand, dl.c2i, dl.span_id)
+            se = ([BOS_ID] + l_ids + e_ids + [EOS_ID])[: dl.max_seq_len]
+            ss = ([BOS_ID] + l_ids + s_ids + [EOS_ID])[: dl.max_seq_len]
+            st = 1 + len(l_ids)
+            ee = min(len(se) - 1, st + len(e_ids))
+            es = min(len(ss) - 1, st + len(s_ids))
+            c_tok, _ = pack_padded([se, ss], device)
+            with torch.amp.autocast("cuda", dtype=amp_dtype):
+                clog = model.critic_logits(model.encode(c_tok, has_pad=True)).float()
+            sc_ent = float(clog[0, st:ee].sum().item())
+            sc_spl = float(clog[1, st:es].sum().item())
+            margin_ent = sc_ent - sc_spl
+            crit_pred_ent = margin_ent > 0.0
+            if crit_pred_ent == is_ent:
+                crit_hits += 1
+            comb_score = margin_ent + 2.0 * (p_ent - 0.5)
+            comb_pred_ent = comb_score > 0.0
+            if comb_pred_ent == is_ent:
+                comb_hits += 1
+            else:
+                bi_fails.append(
+                    f"{r['id']}({r['label']}):p_ent={p_ent:.2f},cm={margin_ent:+.2f},cs={comb_score:+.2f}"
+                )
+
+        n_c = max(1, len(cases))
+        out["v3_span_pos_entity_acc"] = round(pos_ent_hits / max(1, pos_ent_tot), 4)
+        out["v3_span_pos_entity_passed"] = f"{pos_ent_hits}/{pos_ent_tot}"
+        out["v3_span_pos_all_acc"] = round(pos_all_hits / n_c, 4)
+        out["v3_span_critic_acc"] = round(crit_hits / n_c, 4)
+        out["v3_span_critic_passed"] = f"{crit_hits}/{len(cases)}"
+        out["v3_span_combined_acc"] = round(comb_hits / n_c, 4)
+        out["v3_span_combined_passed"] = f"{comb_hits}/{len(cases)}"
+        out["v3_span_combined_fails"] = bi_fails
+
+    if was_training:
+        model.train()
+    return out
+
+
 def parse_args() -> argparse.Namespace:
-    ap = argparse.ArgumentParser(description="如喜 Stage 3 RuhI-BiSem-70M 實戰 N-Best 對齊微調")
+    ap = argparse.ArgumentParser(description="如喜 Stage 3 / 3.5 RuhI-BiSem-70M 實戰 N-Best 對齊微調")
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--ckpt", type=Path, default=REPO_ROOT / "eval_reports/local/bisem_70m_run/ckpt_bisem70m.pt")
+    ap.add_argument("--ref-ckpt", type=Path, default=None, help="凍結老師權重（預設同 --ckpt）")
     ap.add_argument("--nbest", type=Path, default=REPO_ROOT / "eval_reports/local/c9_mbr_work/train_nbest_hard_c9.jsonl")
+    ap.add_argument("--val-nbest", type=Path, default=None, help="顯式無偏驗證集 JSONL（提供時不再對 --nbest 做 95/5 切分）")
+    ap.add_argument("--skip-step0-best", action="store_true", help="step 0 僅記錄基準，不覆寫 best checkpoint")
     ap.add_argument("--data-dir", type=Path, default=REPO_ROOT / "eval_reports/local/bisem_70m_data")
     ap.add_argument("--dev-nbest", type=Path, default=REPO_ROOT / "eval_reports/local/phase2_deep/dev_nbest_current.jsonl")
     ap.add_argument("--eval-hashes", type=Path, default=REPO_ROOT / "eval_reports/local/eval_hashes.txt")
     ap.add_argument("--probe-path", type=Path, default=REPO_ROOT / "ruhi_lexicon/eval/bisem_probe_suite.json")
+    ap.add_argument("--v3-pronoun-jsonl", type=Path, default=None)
+    ap.add_argument("--v3-span-pos-jsonl", type=Path, default=None)
+    ap.add_argument("--v3-span-critic-jsonl", type=Path, default=None)
+    ap.add_argument("--v3-bilingual-probe", type=Path, default=None)
     ap.add_argument("--out-dir", type=Path, default=REPO_ROOT / "eval_reports/local/bisem_70m_mbr")
+    ap.add_argument("--export-prefix", type=str, default="bisem70m_mbr")
     ap.add_argument("--epochs", type=int, default=2)
     ap.add_argument("--batch-size", type=int, default=32)
     ap.add_argument("--lr", type=float, default=8e-5)
@@ -721,6 +1024,7 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--beta-pronoun", type=float, default=0.40)
     ap.add_argument("--beta-pos", type=float, default=0.30)
     ap.add_argument("--beta-mlm-kl", type=float, default=0.15)
+    ap.add_argument("--beta-span-critic", type=float, default=0.35)
     ap.add_argument("--eval-every", type=int, default=1500)
     ap.add_argument("--log-every", type=int, default=250)
     ap.add_argument("--export-weights", action="store_true")
@@ -751,10 +1055,22 @@ def main() -> int:
     assert dl.vocab == vocab, "vocab mismatch between ckpt and data_dir"
 
     eval_hashes = load_eval_hashes(args.eval_hashes)
-    print(f"[stage3] loading N-Best from {args.nbest} (eval_hashes={len(eval_hashes)})...", flush=True)
-    train_items, val_items, load_stats = load_train_nbest_groups(
-        args.nbest, eval_hashes, dl.c2i, max_seq_len=max_seq_len
-    )
+    if args.val_nbest is not None:
+        print(f"[stage3] loading train N-Best from {args.nbest} and val N-Best from {args.val_nbest}...", flush=True)
+        train_items, _, tr_stats, tr_hashes = load_train_nbest_groups(
+            args.nbest, eval_hashes, dl.c2i, max_seq_len=max_seq_len, split_mode="all_train"
+        )
+        _, val_items, va_stats, va_hashes = load_train_nbest_groups(
+            args.val_nbest, eval_hashes, dl.c2i, max_seq_len=max_seq_len, split_mode="all_val"
+        )
+        tv_overlap = len(tr_hashes & va_hashes)
+        load_stats = {"train": tr_stats, "val": va_stats, "eval_overlap": tr_stats["eval_overlap"] + va_stats["eval_overlap"], "train_val_overlap": tv_overlap}
+        assert tv_overlap == 0, f"Train/Val overlap detected: {tv_overlap}"
+    else:
+        print(f"[stage3] loading N-Best from {args.nbest} (eval_hashes={len(eval_hashes)})...", flush=True)
+        train_items, val_items, load_stats, _ = load_train_nbest_groups(
+            args.nbest, eval_hashes, dl.c2i, max_seq_len=max_seq_len, split_mode="hash95"
+        )
     print(
         f"[stage3] N-Best loaded: train={len(train_items):,}, internal_val={len(val_items):,}, "
         f"stats={load_stats}",
@@ -772,15 +1088,35 @@ def main() -> int:
         )
 
     pron_buckets, pron_pids = build_pronoun_clause_index(dl)
-    pron_summary = {ch: len(pron_buckets.get(pid, [])) for ch, pid in zip(PRONOUN_CHARS, pron_pids)}
+    pron_summary = {
+        "short": {ch: len(pron_buckets["short"].get(pid, [])) for ch, pid in zip(PRONOUN_CHARS, pron_pids)},
+        "normal": {ch: len(pron_buckets["normal"].get(pid, [])) for ch, pid in zip(PRONOUN_CHARS, pron_pids)},
+        "dual": len(pron_buckets["dual"]),
+    }
     print(f"[stage3] indexed balanced cross-sentence pronoun buckets: {pron_summary}", flush=True)
+
+    v3_pron_items = load_jsonl_rows(args.v3_pronoun_jsonl)
+    v3_spos_items = load_jsonl_rows(args.v3_span_pos_jsonl)
+    v3_scrit_items = load_jsonl_rows(args.v3_span_critic_jsonl)
+    v3_scrit_ent = [r for r in v3_scrit_items if r.get("label") == "entity"]
+    v3_scrit_spl = [r for r in v3_scrit_items if r.get("label") == "split"]
+    if v3_pron_items or v3_spos_items or v3_scrit_items:
+        print(
+            f"[stage3.5] loaded v3 augmentations: pronoun={len(v3_pron_items):,}, "
+            f"span_pos={len(v3_spos_items):,}, span_critic={len(v3_scrit_items):,} "
+            f"(ent={len(v3_scrit_ent):,}, spl={len(v3_scrit_spl):,})",
+            flush=True,
+        )
 
     model = RuhIBiSemEncoder(cfg).to(device)
     model.load_state_dict(ckpt["model"])
 
-    # 凍結 Stage 2 老師作為 POS / MLM KL 錨定，防止遺忘
+    # 凍結老師作為 POS / MLM KL 錨定（Stage 3.5 可透過 --ref-ckpt 指定 Stage 2 老師防止累積偏移）
+    ref_ckpt_path = args.ref_ckpt if args.ref_ckpt is not None else args.ckpt
+    ref_ckpt = ckpt if ref_ckpt_path == args.ckpt else torch.load(ref_ckpt_path, map_location="cpu", weights_only=False)
+    print(f"[stage3] student ckpt={args.ckpt} | frozen ref teacher={ref_ckpt_path}", flush=True)
     ref_model = RuhIBiSemEncoder(cfg).to(device=device, dtype=amp_dtype)
-    ref_model.load_state_dict(ckpt["model"])
+    ref_model.load_state_dict(ref_ckpt["model"])
     ref_model.eval()
     for p in ref_model.parameters():
         p.requires_grad_(False)
@@ -803,12 +1139,14 @@ def main() -> int:
         val_m = evaluate_internal_val(model, val_items, device, amp_dtype, eff_lambda=args.eff_lambda)
         probe_m = evaluate_all(model, dl, args.probe_path, device, amp_dtype, n_val_batches=16)
         probe_raw_m = evaluate_raw_critic_probe(model, dl, args.probe_path, device, amp_dtype)
+        v3_blind_m = evaluate_v3_blind_probes(model, dl, args.v3_bilingual_probe, device, amp_dtype)
         dev_m = evaluate_dev_nbest(model, dev_groups, device, amp_dtype) if dev_groups else {}
         rep = {
             "step": step_num,
             "internal_val": val_m,
             "probe": probe_m.get("probe", {}),
             "probe_raw_critic": probe_raw_m,
+            "v3_blind_diag": v3_blind_m,
             "val_oov_pos_acc": probe_m.get("val_oov_pos_acc"),
             "val_oov_role_f1": probe_m.get("val_oov_role_f1"),
             "val_phone_mlm_acc": probe_m.get("val_phone_mlm_acc"),
@@ -836,7 +1174,7 @@ def main() -> int:
         f"total_steps={total_steps}, batch_size={args.batch_size}, lr={args.lr}",
         flush=True,
     )
-    run_eval_checkpoint(0, save_if_best=True)
+    run_eval_checkpoint(0, save_if_best=(not args.skip_step0_best))
 
     global_step = 0
     acc_loss = 0.0
@@ -846,6 +1184,7 @@ def main() -> int:
     acc_pron = 0.0
     acc_pos = 0.0
     acc_mlm = 0.0
+    acc_scrit = 0.0
     acc_cnt = 0
     t_log = time.time()
 
@@ -879,10 +1218,13 @@ def main() -> int:
             l_pron_v = 0.0
             l_pos_v = 0.0
             l_mlm_v = 0.0
+            l_scrit_v = 0.0
 
             if global_step % 2 == 0:
-                # 1. 跨句代詞對比損失（平衡四代詞桶）
-                g_seqs, b_seqs, p_spans = sample_pronoun_pairs(dl, pron_buckets, pron_pids, batch_size=16)
+                # 1. 跨句代詞對比損失（平衡四代詞桶 ＋ 短跨句 ＋ v3 對比集）
+                g_seqs, b_seqs, p_spans = sample_pronoun_pairs(
+                    dl, pron_buckets, pron_pids, batch_size=16, v3_pron_items=v3_pron_items or None
+                )
                 if g_seqs:
                     ig, mg = pack_padded(g_seqs, device)
                     ib, mb = pack_padded(b_seqs, device)
@@ -896,8 +1238,14 @@ def main() -> int:
                     tot_loss = tot_loss + args.beta_pronoun * loss_pron
                     l_pron_v = float(loss_pron.item())
 
-                # 2. POS / Ontology + 老師 KL 防遺忘
-                p_seqs, p_sp, p_cy, p_ry = dl.sample_pos_batch(32)
+                # 2. POS / Ontology + 老師 KL 防遺忘（v3 時混入 25% [SPAN] 增強樣本，僅對真實樣本計算 KL）
+                n_aug = 8 if v3_spos_items else 0
+                n_real = 32 - n_aug
+                p_seqs, p_sp, p_cy, p_ry = dl.sample_pos_batch(n_real)
+                if n_aug > 0:
+                    a_seqs, a_sp, a_cy, a_ry = sample_span_pos_aug_batch(dl, v3_spos_items, n_aug)
+                else:
+                    a_seqs, a_sp, a_cy, a_ry = [], [], [], []
                 if p_seqs:
                     inp_p = dl.pack_seqs(p_seqs, device)
                     sp_t = torch.tensor(p_sp, dtype=torch.long, device=device)
@@ -923,6 +1271,23 @@ def main() -> int:
                         reduction="batchmean",
                     )
                     loss_pos = loss_pos_ce + 0.5 * kl_pos
+                    if a_seqs:
+                        inp_a = dl.pack_seqs(a_seqs, device)
+                        asp_t = torch.tensor(a_sp, dtype=torch.long, device=device)
+                        ab_t = torch.arange(len(a_seqs), device=device)
+                        acy_t = torch.tensor(a_cy, dtype=torch.long, device=device)
+                        ary_t = torch.zeros((len(a_seqs), 10), dtype=torch.float32, device=device)
+                        for bi, mask_val in enumerate(a_ry):
+                            for b in range(10):
+                                if (mask_val >> b) & 1:
+                                    ary_t[bi, b] = 1.0
+                        with torch.amp.autocast("cuda", dtype=amp_dtype):
+                            h_a = model.encode(inp_a, has_pad=True)
+                            asp_out = model.span_logits(h_a[ab_t, asp_t]).float()
+                        loss_aug_pos = F.cross_entropy(asp_out[:, :6], acy_t) + F.binary_cross_entropy_with_logits(
+                            asp_out[:, 6:], ary_t
+                        )
+                        loss_pos = loss_pos + 0.65 * loss_aug_pos
                     tot_loss = tot_loss + args.beta_pos * loss_pos
                     l_pos_v = float(loss_pos.item())
 
@@ -951,6 +1316,23 @@ def main() -> int:
                         )
                         tot_loss = tot_loss + args.beta_mlm_kl * loss_mlm_kl
                         l_mlm_v = float(loss_mlm_kl.item())
+            elif v3_scrit_items and args.beta_span_critic > 0.0:
+                # 奇數步：[SPAN] 實體 vs 中文拆字雙向 Critic 對比損失（錯開偶數步，控制 VRAM <= 11 GB）
+                sg_seqs, sb_seqs, sg_spans, sb_spans = sample_span_critic_pairs(
+                    dl, v3_scrit_items, batch_size=16, ent_items=v3_scrit_ent, spl_items=v3_scrit_spl
+                )
+                if sg_seqs:
+                    ig, _ = pack_padded(sg_seqs, device)
+                    ib, _ = pack_padded(sb_seqs, device)
+                    with torch.amp.autocast("cuda", dtype=amp_dtype):
+                        cg = model.critic_logits(model.encode(ig, has_pad=True)).float()
+                        cb = model.critic_logits(model.encode(ib, has_pad=True)).float()
+                    diffs = []
+                    for bi, ((gs, ge), (bs, be)) in enumerate(zip(sg_spans, sb_spans)):
+                        diffs.append(cg[bi, gs:ge].sum() - cb[bi, bs:be].sum())
+                    loss_scrit = F.softplus(2.0 - torch.stack(diffs)).mean()
+                    tot_loss = tot_loss + args.beta_span_critic * loss_scrit
+                    l_scrit_v = float(loss_scrit.item())
 
             tot_loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -964,6 +1346,7 @@ def main() -> int:
             acc_pron += l_pron_v
             acc_pos += l_pos_v
             acc_mlm += l_mlm_v
+            acc_scrit += l_scrit_v
             acc_cnt += 1
 
             if global_step % args.log_every == 0:
@@ -973,10 +1356,10 @@ def main() -> int:
                     f"[step {global_step:5d}/{total_steps}] ep={ep+1} tot={acc_loss/acc_cnt:.4f} "
                     f"list={acc_list/acc_cnt:.4f} mbr={acc_mbr/acc_cnt:.4f} pure={acc_pure/acc_cnt:.4f} "
                     f"pron={acc_pron/acc_cnt:.4f} pos={acc_pos/acc_cnt:.4f} kl={acc_mlm/acc_cnt:.4f} "
-                    f"lr={cur_lr:.2e} | {acc_cnt/dt:.2f} step/s vram={vram} MiB",
+                    f"scrit={acc_scrit/acc_cnt:.4f} lr={cur_lr:.2e} | {acc_cnt/dt:.2f} step/s vram={vram} MiB",
                     flush=True,
                 )
-                acc_loss = acc_list = acc_mbr = acc_pure = acc_pron = acc_pos = acc_mlm = 0.0
+                acc_loss = acc_list = acc_mbr = acc_pure = acc_pron = acc_pos = acc_mlm = acc_scrit = 0.0
                 acc_cnt = 0
                 t_log = time.time()
 
@@ -984,15 +1367,20 @@ def main() -> int:
                 run_eval_checkpoint(global_step, save_if_best=True)
 
     run_eval_checkpoint(global_step, save_if_best=True)
-    print(f"[stage3] finished in {time.time()-t_start:.1f}s | best_step={best_step} val_cer={100*best_val_cer:.3f}%", flush=True)
+    last_ckpt_path = args.out_dir / "last_ckpt_bisem70m_mbr.pt"
+    torch.save(
+        {"step": global_step, "cfg": cfg, "vocab": vocab, "model": model.state_dict()},
+        last_ckpt_path,
+    )
+    print(f"[stage3] finished in {time.time()-t_start:.1f}s | best_step={best_step} val_cer={100*best_val_cer:.3f}% | saved {last_ckpt_path.name}", flush=True)
 
     if args.export_weights and best_ckpt_path.is_file():
         best_ck = torch.load(best_ckpt_path, map_location="cpu", weights_only=False)
         model.load_state_dict(best_ck["model"])
         model.eval()
         tensors = model.export_numpy_tensors()
-        q8_path = args.out_dir / "bisem70m_mbr_q8.glmb"
-        q4_path = args.out_dir / "bisem70m_mbr_q4k.glmb"
+        q8_path = args.out_dir / f"{args.export_prefix}_q8.glmb"
+        q4_path = args.out_dir / f"{args.export_prefix}_q4k.glmb"
         m_q8 = write_glmb0001(q8_path, vocab, cfg, tensors, quant_kind="q8")
         m_q4 = write_glmb0001(q4_path, vocab, cfg, tensors, quant_kind="q4k")
         print(f"[export] Q8={m_q8} | Q4K={m_q4}", flush=True)
@@ -1001,15 +1389,18 @@ def main() -> int:
         if dev_groups:
             fp32_dev = evaluate_dev_nbest(model, dev_groups, device, amp_dtype)
             fp32_raw_probe = evaluate_raw_critic_probe(model, dl, args.probe_path, device, amp_dtype)
+            fp32_v3_diag = evaluate_v3_blind_probes(model, dl, args.v3_bilingual_probe, device, amp_dtype)
             q8_mod = load_glmb_into_model(q8_path, device)
             q8_dev = evaluate_dev_nbest(q8_mod, dev_groups, device, amp_dtype)
             q8_probe = evaluate_all(q8_mod, dl, args.probe_path, device, amp_dtype, n_val_batches=8).get("probe", {})
             q8_raw_probe = evaluate_raw_critic_probe(q8_mod, dl, args.probe_path, device, amp_dtype)
+            q8_v3_diag = evaluate_v3_blind_probes(q8_mod, dl, args.v3_bilingual_probe, device, amp_dtype)
             del q8_mod
             q4_mod = load_glmb_into_model(q4_path, device)
             q4_dev = evaluate_dev_nbest(q4_mod, dev_groups, device, amp_dtype)
             q4_probe = evaluate_all(q4_mod, dl, args.probe_path, device, amp_dtype, n_val_batches=8).get("probe", {})
             q4_raw_probe = evaluate_raw_critic_probe(q4_mod, dl, args.probe_path, device, amp_dtype)
+            q4_v3_diag = evaluate_v3_blind_probes(q4_mod, dl, args.v3_bilingual_probe, device, amp_dtype)
             del q4_mod
             audit = {
                 "best_step": best_step,
@@ -1021,6 +1412,9 @@ def main() -> int:
                 "fp32_probe_raw_critic": fp32_raw_probe,
                 "q8_probe_raw_critic": q8_raw_probe,
                 "q4k_probe_raw_critic": q4_raw_probe,
+                "fp32_v3_blind_diag": fp32_v3_diag,
+                "q8_v3_blind_diag": q8_v3_diag,
+                "q4k_v3_blind_diag": q4_v3_diag,
                 "q4k_vs_fp32_lam1_cer_diff_pct": round(q4_dev["lam1_cer_pct"] - fp32_dev["lam1_cer_pct"], 4),
             }
             (args.out_dir / "stage3_quant_audit.json").write_text(

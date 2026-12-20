@@ -209,6 +209,7 @@ def main() -> int:
     ap.add_argument("--deep-r2l", type=Path, default=REPO_ROOT / "eval_reports/local/phase2_deep_xl/deep_xl_mbr_r2l_q8.glmh")
     ap.add_argument("--bisem-v1", type=Path, default=REPO_ROOT / "eval_reports/local/bisem_70m_mbr/bisem70m_mbr_q8.glmb")
     ap.add_argument("--bisem-v2", type=Path, default=REPO_ROOT / "eval_reports/local/bisem_70m_mbr_v2/bisem70m_mbr_q8.glmb")
+    ap.add_argument("--bisem-v3", type=Path, default=None)
     ap.add_argument("--neural-lambda", type=float, default=5.0)
     ap.add_argument("--out", type=Path, default=REPO_ROOT / "eval_reports/local/bisem_70m_mbr_v2/ensemble_audit.json")
     args = ap.parse_args()
@@ -278,7 +279,7 @@ def main() -> int:
     deep_only_rep, base_errs_per_sent = eval_ensemble(groups, deep_scores, zero_bi, 0.0, None)
     print(f"[audit] Deep-XL L2R+R2L alone: {deep_only_rep['total_errs']} errs ({deep_only_rep['cer_pct']:.4f}%), exact={deep_only_rep['exact_match']}", flush=True)
 
-    weights = [0.00, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.40, 0.50, 0.70]
+    weights = [0.00, 0.05, 0.08, 0.10, 0.12, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.50]
     results: dict[str, Any] = {
         "neural_lambda": args.neural_lambda,
         "dev_nbest": str(args.dev_nbest),
@@ -286,7 +287,11 @@ def main() -> int:
         "models": {},
     }
 
-    for tag, mpath in [("v1", args.bisem_v1), ("v2", args.bisem_v2)]:
+    candidates = [("v1", args.bisem_v1), ("v2", args.bisem_v2)]
+    if args.bisem_v3 is not None:
+        candidates.append(("v3", args.bisem_v3))
+
+    for tag, mpath in candidates:
         if not mpath.is_file():
             print(f"[warn] missing {mpath}, skipping {tag}", flush=True)
             continue
