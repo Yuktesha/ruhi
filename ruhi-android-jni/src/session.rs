@@ -74,6 +74,9 @@ mod tests {
         let back_std = sess.toggle_mode();
         assert_eq!(back_std.keyboard_mode, "standard");
 
+        let _ = sess.set_surrounding_prefix("前一段無關文字\n\n我的太太吳玟蓉，");
+        let _ = sess.set_surrounding_prefix("");
+
         drop(sess);
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

@@ -3479,6 +3479,17 @@ impl ITfKeyEventSink_Impl for RuhiTextService_Impl {
                 return Ok(BOOL::from(true));
             }
 
+            // 跨句語境同步：無組字緩衝區且非修飾快捷鍵／非歐文模式時，探測游標前至多 96 字元同步至引擎（若宿主不支援或回傳空，保留既有 push_committed_context）
+            if !has_buffer && !is_ctrl && !is_alt && !is_win && !is_english_mode {
+                if let Some(prefix) = self.probe_surrounding_prefix(ctx) {
+                    if !prefix.is_empty() {
+                        if let Ok(mut eng) = self.engine.lock() {
+                            eng.set_surrounding_context(&prefix);
+                        }
+                    }
+                }
+            }
+
             let quick_mode = self.effective_quick_key_mode();
 
             // 1. 處理 Ctrl 組合鍵與編輯器操作 (Ctrl+A, Ctrl+C, Ctrl+Insert, Ctrl+V, Ctrl+X, Ctrl+Z, Ctrl+Y/R, Ctrl+Home/End/Delete 等；必須優先於歐文與各輸入模式！)
@@ -10650,6 +10661,28 @@ impl RuhiTextService_Impl {
             let _ = ctx.RequestEditSession(client_id, &edit_session, TF_ES_SYNC | TF_ES_READ);
         }
         is_pwd.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// 透過同步只讀 EditSession 探測當前游標前至多 96 字元（不修改 `RuhiTextService` COM ABI 結構；不支援 TSF 文字讀取之宿主回傳 `None`）
+    fn probe_surrounding_prefix(&self, ctx: &ITfContext) -> Option<String> {
+        let client_id = *self.client_id.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(sink) = self.to_object().cast::<ITfCompositionSink>() else {
+            return None;
+        };
+        let out_prefix: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let edit_session: ITfEditSession = RuhiEditSession::new(
+            ctx.clone(),
+            EditSessionAction::ProbeSurroundingPrefix {
+                out_prefix: out_prefix.clone(),
+            },
+            self.composition.clone(),
+            sink,
+        )
+        .into();
+        unsafe {
+            let _ = ctx.RequestEditSession(client_id, &edit_session, TF_ES_SYNC | TF_ES_READ);
+        }
+        out_prefix.lock().ok().and_then(|mut slot| slot.take())
     }
 
     fn is_complex_layout_editor() -> bool {

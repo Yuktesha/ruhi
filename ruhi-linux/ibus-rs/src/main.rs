@@ -76,6 +76,21 @@ pub fn log_warn(msg: &str) {
     write_log("WARN", msg);
 }
 
+fn extract_surrounding_prefix_utf8(
+    full_text: &str,
+    cursor_pos: u32,
+    anchor_pos: u32,
+    max_chars: usize,
+) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let end = cursor_pos.min(anchor_pos) as usize;
+    let prefix: Vec<char> = full_text.chars().take(end).collect();
+    let start = prefix.len().saturating_sub(max_chars);
+    prefix[start..].iter().collect()
+}
+
 fn cstr(s: &str) -> CString {
     CString::new(s).unwrap_or_else(|_| CString::new("").unwrap())
 }
@@ -251,6 +266,8 @@ struct SharedRuntime {
     main_loop: *mut c_void,
     use_floating_desk: Cell<bool>,
     active_engine: RefCell<Option<Weak<RefCell<EngineInstance>>>>,
+    last_focused_engine: Cell<usize>,
+    last_surrounding_prefix: RefCell<Option<String>>,
 }
 
 impl SharedRuntime {
@@ -337,6 +354,8 @@ struct EngineInstance {
     shift_press_at: Option<Instant>,
     shift_keyval: Option<u32>,
     shift_tainted: bool,
+    surrounding_supported: bool,
+    cached_surrounding_prefix: Option<String>,
 
     prop_list: *mut c_void,
     mode_prop: *mut c_void,
@@ -455,6 +474,8 @@ impl EngineInstance {
                 shift_press_at: None,
                 shift_keyval: None,
                 shift_tainted: false,
+                surrounding_supported: false,
+                cached_surrounding_prefix: None,
                 prop_list,
                 mode_prop,
                 cycle_prop,
@@ -470,6 +491,61 @@ impl EngineInstance {
 
     fn mark_active(&self) {
         *self.rt.active_engine.borrow_mut() = Some(self.self_weak.clone());
+    }
+
+    fn sync_surrounding_prefix_if_changed(&self, prefix: &str) {
+        let changed = self
+            .rt
+            .last_surrounding_prefix
+            .borrow()
+            .as_deref()
+            != Some(prefix);
+        if !changed {
+            return;
+        }
+        let _ = self
+            .rt
+            .bridge
+            .borrow_mut()
+            .session
+            .set_surrounding_prefix(prefix);
+        *self.rt.last_surrounding_prefix.borrow_mut() = Some(prefix.to_string());
+    }
+
+    fn poll_surrounding_text(&mut self) {
+        let mut text_ptr: *mut c_void = ptr::null_mut();
+        let mut cursor_pos: u32 = 0;
+        let mut anchor_pos: u32 = 0;
+        // Per IBus API docs, returned IBusText* is borrowed and must NOT be unref'd.
+        unsafe {
+            (self.rt.ibus.ibus_engine_get_surrounding_text)(
+                self.engine_ptr,
+                &mut text_ptr,
+                &mut cursor_pos,
+                &mut anchor_pos,
+            );
+            if text_ptr.is_null() {
+                return;
+            }
+            let c_txt = (self.rt.ibus.ibus_text_get_text)(text_ptr);
+            if c_txt.is_null() {
+                return;
+            }
+            let Ok(full_text) = CStr::from_ptr(c_txt).to_str() else {
+                return;
+            };
+            if !full_text.is_empty() {
+                self.surrounding_supported = true;
+                self.cached_surrounding_prefix = Some(extract_surrounding_prefix_utf8(
+                    full_text,
+                    cursor_pos,
+                    anchor_pos,
+                    192,
+                ));
+            } else if self.surrounding_supported {
+                self.cached_surrounding_prefix = Some(String::new());
+            }
+        }
     }
 
     fn sync_cached_state(&mut self, snap: &RuhiSessionSnapshot) {
@@ -931,6 +1007,15 @@ impl EngineInstance {
             return false;
         };
 
+        if !self.has_buffer {
+            self.poll_surrounding_text();
+            if self.surrounding_supported {
+                if let Some(prefix) = self.cached_surrounding_prefix.clone() {
+                    self.sync_surrounding_prefix_if_changed(&prefix);
+                }
+            }
+        }
+
         let snap = self
             .rt
             .bridge
@@ -1077,6 +1162,10 @@ unsafe extern "C" fn on_create_engine(
 
     connect_weak("process-key-event", on_process_key_event as *const c_void);
     connect_weak("set-cursor-location", on_set_cursor_location as *const c_void);
+    connect_weak(
+        "set-surrounding-text",
+        on_set_surrounding_text as *const c_void,
+    );
     connect_weak("enable", on_enable as *const c_void);
     connect_weak("disable", on_disable as *const c_void);
     connect_weak("focus-in", on_focus_in as *const c_void);
@@ -1142,6 +1231,36 @@ unsafe extern "C" fn on_set_cursor_location(
     }
 }
 
+unsafe extern "C" fn on_set_surrounding_text(
+    _engine: *mut c_void,
+    text: *mut c_void,
+    cursor_pos: u32,
+    anchor_pos: u32,
+    data: *mut c_void,
+) {
+    if data.is_null() || text.is_null() {
+        return;
+    }
+    let weak = &*(data as *const Weak<RefCell<EngineInstance>>);
+    let Some(rc) = weak.upgrade() else {
+        return;
+    };
+    let mut eng = rc.borrow_mut();
+    let c_txt = (eng.rt.ibus.ibus_text_get_text)(text);
+    if c_txt.is_null() {
+        return;
+    }
+    let Ok(full_text) = CStr::from_ptr(c_txt).to_str() else {
+        return;
+    };
+    let prefix = extract_surrounding_prefix_utf8(full_text, cursor_pos, anchor_pos, 192);
+    eng.surrounding_supported = true;
+    eng.cached_surrounding_prefix = Some(prefix.clone());
+    if eng.is_focused && !eng.has_buffer {
+        eng.sync_surrounding_prefix_if_changed(&prefix);
+    }
+}
+
 unsafe extern "C" fn on_enable(_engine: *mut c_void, data: *mut c_void) {
     if data.is_null() {
         return;
@@ -1181,6 +1300,22 @@ unsafe extern "C" fn on_focus_in(_engine: *mut c_void, data: *mut c_void) {
         eng.is_focused = true;
         eng.mark_active();
         eng.maybe_reload_config(true);
+        let cur_eng_id = eng.engine_ptr as usize;
+        if eng.rt.last_focused_engine.get() != cur_eng_id {
+            eng.rt.last_focused_engine.set(cur_eng_id);
+            *eng.rt.last_surrounding_prefix.borrow_mut() = None;
+            if !eng.has_buffer {
+                eng.sync_surrounding_prefix_if_changed("");
+            }
+        }
+        eng.surrounding_supported = false;
+        eng.cached_surrounding_prefix = None;
+        eng.poll_surrounding_text();
+        if !eng.has_buffer && eng.surrounding_supported {
+            if let Some(prefix) = eng.cached_surrounding_prefix.clone() {
+                eng.sync_surrounding_prefix_if_changed(&prefix);
+            }
+        }
         (eng.rt.ibus.ibus_engine_register_properties)(eng.engine_ptr, eng.prop_list);
         let snap = eng.rt.bridge.borrow().session.get_state();
         if snap.has_buffer {
@@ -1460,6 +1595,8 @@ fn run_daemon(exec_by_ibus: bool, no_gui: bool) -> i32 {
             main_loop,
             use_floating_desk: Cell::new(use_floating),
             active_engine: RefCell::new(None),
+            last_focused_engine: Cell::new(0),
+            last_surrounding_prefix: RefCell::new(None),
         });
 
         // Wire desk callbacks back into active engine / SharedRuntime
@@ -1540,7 +1677,7 @@ fn run_daemon(exec_by_ibus: bool, no_gui: bool) -> i32 {
         } else {
             let c_comp_name = cstr("org.freedesktop.IBus.RuhI");
             let c_comp_desc = cstr("RuhI (如喜) Universal Chinese Input Method");
-            let c_ver = cstr("0.9.26.12.18");
+            let c_ver = cstr("0.9.261221");
             let c_lic = cstr("Apache-2.0");
             let c_auth = cstr("RuhOS Community");
             let c_url = cstr("https://github.com/Yuktesha/ruhi");
@@ -1610,4 +1747,38 @@ fn main() {
     let exec_by_ibus = args.iter().any(|a| a == "--ibus");
     let no_gui = args.iter().any(|a| a == "--no-gui");
     std::process::exit(run_daemon(exec_by_ibus, no_gui));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_surrounding_prefix_utf8;
+
+    #[test]
+    fn test_extract_surrounding_prefix_utf8_cjk_and_selection() {
+        let text = "我的太太吳玟蓉，她很愛我。";
+        // Cursor at index 8 (right after '，'), no selection
+        assert_eq!(
+            extract_surrounding_prefix_utf8(text, 8, 8, 192),
+            "我的太太吳玟蓉，"
+        );
+        // Active selection cursor > anchor: prefix stops at min(cursor, anchor)
+        assert_eq!(
+            extract_surrounding_prefix_utf8(text, 10, 4, 192),
+            "我的太太"
+        );
+        // Active selection anchor > cursor
+        assert_eq!(
+            extract_surrounding_prefix_utf8(text, 4, 10, 192),
+            "我的太太"
+        );
+        // Out-of-bounds cursor clamps safely to string end
+        assert_eq!(extract_surrounding_prefix_utf8(text, 999, 999, 192), text);
+        // Max chars keeps trailing suffix of the prefix
+        assert_eq!(
+            extract_surrounding_prefix_utf8(text, 8, 8, 4),
+            "吳玟蓉，"
+        );
+        assert_eq!(extract_surrounding_prefix_utf8(text, 0, 0, 192), "");
+        assert_eq!(extract_surrounding_prefix_utf8(text, 8, 8, 0), "");
+    }
 }

@@ -16,6 +16,9 @@ pub enum EditSessionAction {
     ProbeInputScope {
         is_password: Arc<std::sync::atomic::AtomicBool>,
     },
+    ProbeSurroundingPrefix {
+        out_prefix: Arc<Mutex<Option<String>>>,
+    },
     EndComposition,
 }
 
@@ -507,6 +510,84 @@ impl RuhiEditSession {
                                                     windows::Win32::System::Com::CoTaskMemFree(Some(p_scopes as *const core::ffi::c_void));
                                                 }
                                                 ((*scope_vtbl).release)(scope_iface);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            EditSessionAction::ProbeSurroundingPrefix { out_prefix } => {
+                // 純只讀探測游標前文字（透過原始 ITfRangeVtbl::GetText 避免不同 windows-rs 版本簽名差異）
+                let mut selections = [TF_SELECTION::default(); 1];
+                let mut fetched = 0u32;
+                unsafe {
+                    if self
+                        .context
+                        .GetSelection(ec, TF_DEFAULT_SELECTION, &mut selections, &mut fetched)
+                        .is_ok()
+                        && fetched > 0
+                    {
+                        let range_opt = (*selections[0].range).clone();
+                        std::mem::ManuallyDrop::drop(&mut selections[0].range);
+                        if let Some(range) = range_opt {
+                            if let Ok(probe_range) = range.Clone() {
+                                if probe_range.Collapse(ec, TF_ANCHOR_START).is_ok() {
+                                    let mut shifted = 0i32;
+                                    let _ = probe_range.ShiftStart(
+                                        ec,
+                                        -96,
+                                        &mut shifted,
+                                        std::ptr::null(),
+                                    );
+                                    if shifted < 0 {
+                                        #[repr(C)]
+                                        struct ITfRangeGetTextVtbl {
+                                            query_interface: unsafe extern "system" fn(
+                                                *mut core::ffi::c_void,
+                                                *const GUID,
+                                                *mut *mut core::ffi::c_void,
+                                            ) -> HRESULT,
+                                            add_ref: unsafe extern "system" fn(
+                                                *mut core::ffi::c_void,
+                                            ) -> u32,
+                                            release: unsafe extern "system" fn(
+                                                *mut core::ffi::c_void,
+                                            ) -> u32,
+                                            get_text: unsafe extern "system" fn(
+                                                *mut core::ffi::c_void,
+                                                u32,
+                                                u32,
+                                                *mut u16,
+                                                u32,
+                                                *mut u32,
+                                            ) -> HRESULT,
+                                        }
+                                        let range_raw =
+                                            windows_core::Interface::as_raw(&probe_range)
+                                                as *mut core::ffi::c_void;
+                                        if !range_raw.is_null() {
+                                            let vtbl =
+                                                *(range_raw as *const *const ITfRangeGetTextVtbl);
+                                            let mut buf = [0u16; 192];
+                                            let mut fetched_chars = 0u32;
+                                            let hr = ((*vtbl).get_text)(
+                                                range_raw,
+                                                ec,
+                                                0,
+                                                buf.as_mut_ptr(),
+                                                buf.len() as u32,
+                                                &mut fetched_chars,
+                                            );
+                                            if hr.is_ok() && fetched_chars > 0 {
+                                                let take =
+                                                    (fetched_chars as usize).min(buf.len());
+                                                let text = String::from_utf16_lossy(&buf[..take]);
+                                                if let Ok(mut slot) = out_prefix.lock() {
+                                                    *slot = Some(text);
+                                                }
                                             }
                                         }
                                     }

@@ -475,15 +475,29 @@ pub fn push_committed_context(engine_id: usize, text: &str) {
     *entry = merged;
 }
 
-/// 直接設定 `engine_id` 的跨句前文快照（供 macOS IMK 等宿主端讀取游標前文字後同步；空白時移除）
+/// 正規化宿主端回傳之游標前文字：統一換行、僅保留最後一個空白行（段落分隔）之後的內容、去除控制字元與 Tab，並裁切至最後 `MAX_CROSS_SENTENCE_PREFIX_CHARS` 字元。
+pub fn normalize_surrounding_prefix_text(text: &str) -> String {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    let start_idx = lines
+        .iter()
+        .rposition(|line| line.trim().is_empty())
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let after_para = lines[start_idx..].join("");
+    let clean: String = after_para
+        .chars()
+        .filter(|&c| !c.is_control() && c != '\t')
+        .collect();
+    trim_last_chars(&clean, MAX_CROSS_SENTENCE_PREFIX_CHARS)
+}
+
+/// 直接設定 `engine_id` 的跨句前文快照（供 Windows TSF、Linux IBus／Fcitx5 與 Android IME 等宿主端讀取游標前文字後同步；空白或段落分隔後無內容時移除）
 pub fn set_committed_context(engine_id: usize, text: &str) {
     let Ok(mut map) = context_map().write() else {
         return;
     };
-    let clean: String = text
-        .chars()
-        .filter(|&c| !c.is_control() && c != '\t')
-        .collect();
+    let clean = normalize_surrounding_prefix_text(text);
     if clean.trim().is_empty() {
         map.remove(&engine_id);
         return;
@@ -491,7 +505,7 @@ pub fn set_committed_context(engine_id: usize, text: &str) {
     if !map.contains_key(&engine_id) && map.len() >= MAX_TRACKED_CONTEXT_ENGINES {
         map.clear();
     }
-    map.insert(engine_id, trim_last_chars(&clean, MAX_CROSS_SENTENCE_PREFIX_CHARS));
+    map.insert(engine_id, clean);
 }
 
 pub fn clear_committed_context(engine_id: usize) {

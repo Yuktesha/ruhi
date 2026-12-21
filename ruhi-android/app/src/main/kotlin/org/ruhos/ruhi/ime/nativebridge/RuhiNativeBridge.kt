@@ -29,5 +29,7 @@ object RuhiNativeBridge {
 
   external fun nativeSetCursorPos(handle: Long, pos: Int): String?
 
+  external fun nativeSetSurroundingPrefix(handle: Long, prefix: String): String?
+
   external fun nativeGetState(handle: Long): String?
 }

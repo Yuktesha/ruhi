@@ -219,7 +219,10 @@ pub struct IBusApi {
     pub ibus_engine_hide_lookup_table: unsafe extern "C" fn(*mut c_void),
     pub ibus_engine_register_properties: unsafe extern "C" fn(*mut c_void, *mut c_void),
     pub ibus_engine_update_property: unsafe extern "C" fn(*mut c_void, *mut c_void),
+    pub ibus_engine_get_surrounding_text:
+        unsafe extern "C" fn(*mut c_void, *mut *mut c_void, *mut u32, *mut u32),
     pub ibus_text_new_from_string: unsafe extern "C" fn(*const c_char) -> *mut c_void,
+    pub ibus_text_get_text: unsafe extern "C" fn(*mut c_void) -> *const c_char,
     pub ibus_text_set_attributes: unsafe extern "C" fn(*mut c_void, *mut c_void),
     pub ibus_attr_list_new: unsafe extern "C" fn() -> *mut c_void,
     pub ibus_attr_list_append: unsafe extern "C" fn(*mut c_void, *mut c_void),
@@ -326,7 +329,12 @@ impl IBusApi {
                     "ibus_engine_register_properties",
                 )?,
                 ibus_engine_update_property: load_sym(ibus, "ibus_engine_update_property")?,
+                ibus_engine_get_surrounding_text: load_sym(
+                    ibus,
+                    "ibus_engine_get_surrounding_text",
+                )?,
                 ibus_text_new_from_string: load_sym(ibus, "ibus_text_new_from_string")?,
+                ibus_text_get_text: load_sym(ibus, "ibus_text_get_text")?,
                 ibus_text_set_attributes: load_sym(ibus, "ibus_text_set_attributes")?,
                 ibus_attr_list_new: load_sym(ibus, "ibus_attr_list_new")?,
                 ibus_attr_list_append: load_sym(ibus, "ibus_attr_list_append")?,

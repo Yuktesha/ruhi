@@ -208,3 +208,17 @@ pub extern "system" fn Java_org_ruhos_ruhi_ime_nativebridge_RuhiNativeBridge_nat
     let target_pos = pos.max(0) as usize;
     with_session(&mut env, handle, |sess| sess.set_cursor_position(target_pos))
 }
+
+#[no_mangle]
+pub extern "system" fn Java_org_ruhos_ruhi_ime_nativebridge_RuhiNativeBridge_nativeSetSurroundingPrefix(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    prefix_str: JString<'_>,
+) -> jstring {
+    let prefix: String = match env.get_string(&prefix_str) {
+        Ok(s) => s.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    with_session(&mut env, handle, |sess| sess.set_surrounding_prefix(&prefix))
+}

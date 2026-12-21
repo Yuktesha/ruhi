@@ -183,6 +183,8 @@ class RuhiInputMethodService : InputMethodService() {
   private var currentTargetPackage: String = ""
   private var currentInputOptions: Int = 0
   private var currentInputType: Int = 0
+  private var fieldSupportsSurroundingText: Boolean = false
+  private var lastSyncedSurroundingPrefix: String? = null
 
   private var dragStartRawX = 0f
   private var dragStartRawY = 0f
@@ -475,6 +477,9 @@ class RuhiInputMethodService : InputMethodService() {
     if (engineReady && engineHandle != 0L && latestHasBuffer && !preserveBuffer) {
       runEngineSync { RuhiNativeBridge.nativeReset(it) }
     }
+    if (!restarting && engineReady && engineHandle != 0L) {
+      syncSurroundingPrefixFromIc(resetField = true)
+    }
     requestCursorTracking()
     mainHandler.post {
       syncLayoutModeAndEngine(forceSyncEngine = false)
@@ -734,8 +739,16 @@ class RuhiInputMethodService : InputMethodService() {
           pasteClipboardIntoDesk()
           null
         }
-        is TranslatedKeyAction.SendKeyStr ->
-          runEngineSync { RuhiNativeBridge.nativeProcessKeyStr(it, action.key) }
+        is TranslatedKeyAction.SendKeyStr -> {
+          val prefixToSync =
+            if (!latestHasBuffer) prepareSurroundingPrefixForSync(resetField = false) else null
+          runEngineSync {
+            if (prefixToSync != null) {
+              RuhiNativeBridge.nativeSetSurroundingPrefix(it, prefixToSync)
+            }
+            RuhiNativeBridge.nativeProcessKeyStr(it, action.key)
+          }
+        }
         TranslatedKeyAction.PassThrough -> null
       }
 
@@ -1169,7 +1182,14 @@ class RuhiInputMethodService : InputMethodService() {
       SoftKeyActionKind.TOGGLE_MODE -> dispatchEngineOp { RuhiNativeBridge.nativeToggleMode(it) }
       SoftKeyActionKind.DIRECT_TEXT -> {
         if (payload.isNotEmpty()) {
-          dispatchEngineOp { RuhiNativeBridge.nativeInsertDirectText(it, payload) }
+          val prefixToSync =
+            if (!latestHasBuffer) prepareSurroundingPrefixForSync(resetField = false) else null
+          dispatchEngineOp {
+            if (prefixToSync != null) {
+              RuhiNativeBridge.nativeSetSurroundingPrefix(it, prefixToSync)
+            }
+            RuhiNativeBridge.nativeInsertDirectText(it, payload)
+          }
         }
       }
       SoftKeyActionKind.ENGINE_KEY -> {
@@ -1180,7 +1200,14 @@ class RuhiInputMethodService : InputMethodService() {
             whenEmpty = { currentInputConnection?.commitText(" ", 1) },
           )
         } else if (payload.isNotEmpty()) {
-          dispatchEngineOp { RuhiNativeBridge.nativeProcessKeyStr(it, payload) }
+          val prefixToSync =
+            if (!latestHasBuffer) prepareSurroundingPrefixForSync(resetField = false) else null
+          dispatchEngineOp {
+            if (prefixToSync != null) {
+              RuhiNativeBridge.nativeSetSurroundingPrefix(it, prefixToSync)
+            }
+            RuhiNativeBridge.nativeProcessKeyStr(it, payload)
+          }
         }
       }
       SoftKeyActionKind.BACKSPACE ->
@@ -1331,6 +1358,46 @@ class RuhiInputMethodService : InputMethodService() {
       SoftKeyActionKind.SWITCH_TO_CLIPBOARD,
       SoftKeyActionKind.SWITCH_TO_EMOJI,
       SoftKeyActionKind.SHIFT -> {}
+    }
+  }
+
+  private fun captureSurroundingPrefixForSync(resetField: Boolean): String? {
+    if (isPasswordField) {
+      if (resetField) {
+        fieldSupportsSurroundingText = false
+        return ""
+      }
+      return null
+    }
+    val raw =
+      runCatching { currentInputConnection?.getTextBeforeCursor(96, 0)?.toString() }.getOrNull()
+    if (resetField) {
+      fieldSupportsSurroundingText = !raw.isNullOrEmpty()
+      return raw ?: ""
+    }
+    if (raw == null) return null
+    if (raw.isNotEmpty()) {
+      fieldSupportsSurroundingText = true
+      return raw
+    }
+    return if (fieldSupportsSurroundingText) "" else null
+  }
+
+  private fun prepareSurroundingPrefixForSync(resetField: Boolean): String? {
+    val captured = captureSurroundingPrefixForSync(resetField) ?: return null
+    if (captured == lastSyncedSurroundingPrefix) return null
+    lastSyncedSurroundingPrefix = captured
+    return captured
+  }
+
+  private fun syncSurroundingPrefixFromIc(resetField: Boolean) {
+    val prefix = prepareSurroundingPrefixForSync(resetField) ?: return
+    if (!engineReady || engineHandle == 0L) return
+    engineExecutor.execute {
+      val h = engineHandle
+      if (h != 0L) {
+        RuhiNativeBridge.nativeSetSurroundingPrefix(h, prefix)
+      }
     }
   }
 

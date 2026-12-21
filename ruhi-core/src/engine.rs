@@ -33723,12 +33723,27 @@ mod tests {
         assert!(snap_on.is_some(), "re-enabled recent cache must record entries");
         let _ = std::fs::remove_file(&tmp_path);
 
-        // 驗證 set_surrounding_context 可直接覆寫／清除前文
+        // 驗證 set_surrounding_context 可直接覆寫、依空白行段落邊界裁切及清除前文
         engine.set_surrounding_context("我的太太吳玟蓉，");
         let eng_id = &engine as *const RuhiEngine as usize;
         assert_eq!(
             crate::router::neural_reranker::get_committed_context(eng_id).as_deref(),
             Some("我的太太吳玟蓉，")
+        );
+        engine.set_surrounding_context("前一段無關文字\n\n我的太太吳玟蓉，");
+        assert_eq!(
+            crate::router::neural_reranker::get_committed_context(eng_id).as_deref(),
+            Some("我的太太吳玟蓉，")
+        );
+        engine.set_surrounding_context("我的太太吳玟蓉。\n她");
+        assert_eq!(
+            crate::router::neural_reranker::get_committed_context(eng_id).as_deref(),
+            Some("我的太太吳玟蓉。她")
+        );
+        engine.set_surrounding_context("我的太太吳玟蓉，\r\n\r\n");
+        assert_eq!(
+            crate::router::neural_reranker::get_committed_context(eng_id),
+            None
         );
         engine.set_surrounding_context("");
         assert_eq!(

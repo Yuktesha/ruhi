@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "ruhi_fcitx5.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <utility>
+#include <vector>
 
 #include <fcitx-utils/capabilityflags.h>
 #include <fcitx-utils/keysym.h>
@@ -47,6 +49,39 @@ std::string readEnvNonEmpty(const char *name) {
 bool isValidDataDir(const fs::path &dir) {
     std::error_code ec;
     return fs::is_regular_file(dir / "lexicon_core.tsv", ec);
+}
+
+std::string extractSurroundingPrefixUtf8(const std::string &fullText,
+                                         std::size_t cursorPos,
+                                         std::size_t anchorPos,
+                                         std::size_t maxChars) {
+    if (fullText.empty() || maxChars == 0) {
+        return {};
+    }
+    const std::size_t endChars = std::min(cursorPos, anchorPos);
+    std::vector<std::size_t> charStarts;
+    charStarts.reserve(std::min<std::size_t>(fullText.size(), endChars + 1));
+    std::size_t pos = 0;
+    while (pos < fullText.size() && charStarts.size() < endChars) {
+        charStarts.push_back(pos);
+        const unsigned char b = static_cast<unsigned char>(fullText[pos]);
+        std::size_t step = 1;
+        if ((b & 0xE0) == 0xC0) {
+            step = 2;
+        } else if ((b & 0xF0) == 0xE0) {
+            step = 3;
+        } else if ((b & 0xF8) == 0xF0) {
+            step = 4;
+        }
+        pos = std::min(fullText.size(), pos + step);
+    }
+    if (charStarts.empty()) {
+        return {};
+    }
+    const std::size_t keepFromIdx =
+        charStarts.size() > maxChars ? (charStarts.size() - maxChars) : 0;
+    const std::size_t startByte = charStarts[keepFromIdx];
+    return fullText.substr(startByte, pos - startByte);
 }
 
 } // namespace
@@ -682,6 +717,18 @@ void RuhiFcitx5Engine::keyEvent(const fcitx::InputMethodEntry &entry,
         mapKeyToRuhiString(key, state->hasBuffer(), state->fullwidthMode());
     if (ruhiKey.empty()) {
         return;
+    }
+
+    if (!state->hasBuffer() &&
+        ic->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText) &&
+        ic->surroundingText().isValid()) {
+        const auto &st = ic->surroundingText();
+        const std::string prefix = extractSurroundingPrefixUtf8(
+            st.text(), st.cursor(), st.anchor(), 192);
+        if (!prefix.empty()) {
+            takeRuhiString(
+                ruhi_session_set_surrounding_prefix(session, prefix.c_str()));
+        }
     }
 
     const std::string snap =

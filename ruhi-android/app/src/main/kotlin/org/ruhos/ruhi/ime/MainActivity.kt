@@ -2,6 +2,8 @@ package org.ruhos.ruhi.ime
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
@@ -160,8 +162,9 @@ private fun RuhiSettingsScreen() {
         fontWeight = FontWeight.Bold,
       )
     }
+    val appVersion = remember(context) { resolveAppVersionName(context) }
     Text(
-      text = "Android 預發佈版 (v0.9.10.12.4) · 自適應軟硬鍵盤 × 即時頭碼與歐文縮略碼展開",
+      text = "Android 版 (v$appVersion) · 自適應軟硬鍵盤 × 即時頭碼與歐文縮略碼展開",
       style = MaterialTheme.typography.bodyMedium,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -1216,3 +1219,18 @@ private fun RuhiSettingsScreen() {
     Spacer(modifier = Modifier.height(16.dp))
   }
 }
+
+private fun resolveAppVersionName(context: Context): String =
+  runCatching {
+    val pkgInfo =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        context.packageManager.getPackageInfo(
+          context.packageName,
+          PackageManager.PackageInfoFlags.of(0),
+        )
+      } else {
+        @Suppress("DEPRECATION")
+        context.packageManager.getPackageInfo(context.packageName, 0)
+      }
+    pkgInfo.versionName?.takeIf { it.isNotBlank() } ?: "0.9.261221"
+  }.getOrDefault("0.9.261221")
