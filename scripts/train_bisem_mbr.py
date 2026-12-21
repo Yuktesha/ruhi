@@ -59,6 +59,7 @@ import torch  # noqa: E402
 import torch.nn.functional as F  # noqa: E402
 
 PRONOUN_CHARS = ("他", "她", "牠", "它")
+PROD_EFF_LAMBDA = 5.0 * (2.3024 / 2.25)
 
 
 def encode_text_with_span(text: str, c2i: dict[str, int], span_id: int) -> list[int]:
@@ -149,8 +150,11 @@ def load_train_nbest_groups(
                 stats["eval_overlap"] += 1
                 continue
 
+            raw_deep = row.get("deep_scores")
+            has_deep = isinstance(raw_deep, list) and len(raw_deep) == len(raw_cands)
             seqs: list[list[int]] = []
             nn_sc: list[float] = []
+            deep_sc: list[float] = []
             errs: list[float] = []
             new_gold = -1
             for idx, (txt, sc) in enumerate(raw_cands):
@@ -161,19 +165,24 @@ def load_train_nbest_groups(
                 ids = [BOS_ID] + [c2i.get(ch, UNK_ID) for ch in txt] + [EOS_ID]
                 seqs.append(ids)
                 nn_sc.append(float(sc))
+                if has_deep:
+                    deep_sc.append(float(raw_deep[idx]))
                 errs.append(compute_char_error(txt, gold_text))
 
             if new_gold < 0 or len(seqs) < 2:
                 stats["skipped"] += 1
                 continue
 
-            item = {
+            item: dict[str, Any] = {
                 "seqs": seqs,
                 "nn_scores": nn_sc,
                 "char_errs": errs,
                 "gold_idx": new_gold,
                 "gold_len": float(len(gold_text)),
             }
+            if has_deep and len(deep_sc) == len(seqs):
+                item["deep_scores"] = deep_sc
+                item["deep_hard"] = bool(row.get("deep_hard", max(range(len(deep_sc)), key=lambda k: deep_sc[k]) != new_gold))
             gold_hashes.add(ghash)
             if split_mode == "all_train":
                 train_items.append(item)
@@ -279,6 +288,7 @@ def sample_pronoun_pairs(
     pid_list: list[int],
     batch_size: int,
     v3_pron_items: list[dict[str, Any]] | None = None,
+    long_pronoun_ctx: bool = False,
 ) -> tuple[list[list[int]], list[list[int]], list[tuple[int, int]]]:
     good_seqs: list[list[int]] = []
     bad_seqs: list[list[int]] = []
@@ -364,7 +374,10 @@ def sample_pronoun_pairs(
         bad_tgt = list(tgt)
         bad_tgt[rel_p] = bad_p
 
-        prefix = dl._get_prefix_tokens(dl.tr_cls, dl.tr_off, dl.tr_blk, ci, max_prev=2, max_chars=96)
+        if long_pronoun_ctx and dl.py_rng.random() < 0.50:
+            prefix = dl._get_prefix_tokens(dl.tr_cls, dl.tr_off, dl.tr_blk, ci, max_prev=4, max_chars=160)
+        else:
+            prefix = dl._get_prefix_tokens(dl.tr_cls, dl.tr_off, dl.tr_blk, ci, max_prev=2, max_chars=96)
         if not prefix:
             continue
         # 55% 逗號邊界（短跨句常見）+ 45% 句號邊界
@@ -491,6 +504,9 @@ def score_nbest_batch(
     gamma_pure: float,
     reg_w: float,
     hard_weight: float = 1.0,
+    alpha_ens_mbr: float = 0.0,
+    ens_bisem_w: float = 0.50,
+    deep_hard_weight: float = 2.5,
 ) -> tuple[torch.Tensor, dict[str, float]]:
     flat_seqs: list[list[int]] = []
     slices: list[tuple[int, int, dict[str, Any]]] = []
@@ -511,6 +527,9 @@ def score_nbest_batch(
     mbr_losses = []
     pure_losses = []
     sample_weights = []
+    ens_list_losses = []
+    ens_mbr_losses = []
+    ens_weights = []
     hits = 0
     pure_hits = 0
     pred_errs = 0.0
@@ -540,6 +559,16 @@ def score_nbest_batch(
         mbr_losses.append((probs * err_t).sum())
         pure_losses.append(F.cross_entropy((s_bi / tau).unsqueeze(0), g_t))
 
+        if alpha_ens_mbr > 0.0 and "deep_scores" in it:
+            deep_t = torch.tensor(it["deep_scores"], device=device, dtype=torch.float32)
+            # 嚴格對齊 ruhi_reranker.rs::apply_bisem_bonus_with（以 top-0 為錨點之相對差）
+            ens_sc = deep_t + ens_bisem_w * (s_bi - s_bi[0])
+            z_ens = ens_sc / tau
+            ens_list_losses.append(F.cross_entropy(z_ens.unsqueeze(0), g_t))
+            ens_probs = F.softmax(z_ens, dim=0)
+            ens_mbr_losses.append((ens_probs * err_t).sum())
+            ens_weights.append(deep_hard_weight if it.get("deep_hard") else 1.0)
+
     w_t = torch.tensor(sample_weights, device=device, dtype=torch.float32)
     w_sum = w_t.sum().clamp(min=1e-6)
     l_list = (torch.stack(list_losses) * w_t).sum() / w_sum
@@ -547,11 +576,26 @@ def score_nbest_batch(
     l_pure = torch.stack(pure_losses).mean()
     l_reg = ((masked_clog ** 2).sum() / tgt_mask.sum().clamp(min=1.0))
 
-    total = l_list + alpha_mbr * l_mbr + gamma_pure * l_pure + reg_w * l_reg
+    if ens_list_losses:
+        ew_t = torch.tensor(ens_weights, device=device, dtype=torch.float32)
+        ew_sum = ew_t.sum().clamp(min=1e-6)
+        l_ens_list = (torch.stack(ens_list_losses) * ew_t).sum() / ew_sum
+        l_ens_mbr = (torch.stack(ens_mbr_losses) * ew_t).sum() / ew_sum
+        total = (
+            l_list + alpha_mbr * l_mbr
+            + alpha_ens_mbr * (l_ens_list + l_ens_mbr)
+            + gamma_pure * l_pure
+            + reg_w * l_reg
+        )
+        l_ens_v = float((l_ens_list + l_ens_mbr).item())
+    else:
+        total = l_list + alpha_mbr * l_mbr + gamma_pure * l_pure + reg_w * l_reg
+        l_ens_v = 0.0
     metrics = {
         "l_list": float(l_list.item()),
         "l_mbr": float(l_mbr.item()),
         "l_pure": float(l_pure.item()),
+        "l_ens": l_ens_v,
         "hits": float(hits),
         "pure_hits": float(pure_hits),
         "n_sent": float(len(slices)),
@@ -569,13 +613,17 @@ def evaluate_internal_val(
     amp_dtype: torch.dtype,
     eff_lambda: float,
     batch_size: int = 48,
-) -> dict[str, float]:
+    ens_grid: tuple[float, ...] = (0.00, 0.25, 0.35, 0.45, 0.55, 0.65, 0.80),
+) -> dict[str, Any]:
     model.eval()
     hits = 0
     pure_hits = 0
     tot_sents = 0
     tot_errs = 0.0
     tot_chars = 0.0
+    has_ens = bool(val_items) and all("deep_scores" in it for it in val_items)
+    ens_errs: dict[float, float] = {w: 0.0 for w in ens_grid} if has_ens else {}
+    ens_hits: dict[float, int] = {w: 0 for w in ens_grid} if has_ens else {}
     for i in range(0, len(val_items), batch_size):
         chunk = val_items[i : i + batch_size]
         flat_seqs: list[list[int]] = []
@@ -600,8 +648,16 @@ def evaluate_internal_val(
             tot_errs += it["char_errs"][best_i]
             tot_chars += it["gold_len"]
             tot_sents += 1
+            if has_ens:
+                d_arr = it["deep_scores"]
+                b0 = bi_arr[0]
+                for w in ens_grid:
+                    e_i = max(range(len(d_arr)), key=lambda k: d_arr[k] + (w * (bi_arr[k] - b0) if w > 0.0 else 0.0))
+                    ens_errs[w] += it["char_errs"][e_i]
+                    if e_i == it["gold_idx"]:
+                        ens_hits[w] += 1
     model.train()
-    return {
+    res: dict[str, Any] = {
         "val_cer": round(tot_errs / max(1.0, tot_chars), 6),
         "val_cer_pct": round(100.0 * tot_errs / max(1.0, tot_chars), 4),
         "val_errs": int(round(tot_errs)),
@@ -609,6 +665,27 @@ def evaluate_internal_val(
         "val_top1_acc": round(hits / max(1, tot_sents), 4),
         "val_pure_acc": round(pure_hits / max(1, tot_sents), 4),
     }
+    if has_ens:
+        deep_only_errs = ens_errs[0.00]
+        best_w = min(ens_grid, key=lambda w: (ens_errs[w], w))
+        best_e = ens_errs[best_w]
+        res["val_ens_deep_only_errs"] = int(round(deep_only_errs))
+        res["val_ens_best_w_eff"] = best_w
+        res["val_ens_best_prod_bisem_w"] = round(best_w / PROD_EFF_LAMBDA, 4)
+        res["val_ens_best_errs"] = int(round(best_e))
+        res["val_ens_best_cer"] = round(best_e / max(1.0, tot_chars), 6)
+        res["val_ens_best_cer_pct"] = round(100.0 * best_e / max(1.0, tot_chars), 4)
+        res["val_ens_delta_vs_deep"] = int(round(best_e - deep_only_errs))
+        res["val_ens_grid"] = {
+            f"{w:.2f}": {
+                "prod_w": round(w / PROD_EFF_LAMBDA, 4),
+                "errs": int(round(ens_errs[w])),
+                "cer_pct": round(100.0 * ens_errs[w] / max(1.0, tot_chars), 4),
+                "top1_acc": round(ens_hits[w] / max(1, tot_sents), 4),
+            }
+            for w in ens_grid
+        }
+    return res
 
 
 @torch.no_grad()
@@ -1021,6 +1098,10 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--gamma-pure", type=float, default=0.25)
     ap.add_argument("--reg-w", type=float, default=0.0005)
     ap.add_argument("--hard-weight", type=float, default=1.0)
+    ap.add_argument("--alpha-ens-mbr", type=float, default=0.0, help="BiSem v4: Deep-XL 殘差聯合 MBR/Listwise 權重")
+    ap.add_argument("--ens-bisem-w", type=float, default=0.50, help="BiSem v4: 訓練期有效融合權重 eff_lambda * bisem_weight")
+    ap.add_argument("--deep-hard-weight", type=float, default=2.5, help="BiSem v4: 非異體 deep_hard 殘差題額外權重")
+    ap.add_argument("--long-pronoun-ctx", action="store_true", help="BiSem v4: 50%% 跨句代詞採用 160 字多句視窗")
     ap.add_argument("--beta-pronoun", type=float, default=0.40)
     ap.add_argument("--beta-pos", type=float, default=0.30)
     ap.add_argument("--beta-mlm-kl", type=float, default=0.15)
@@ -1125,6 +1206,7 @@ def main() -> int:
     steps_per_epoch = max(1, (len(train_items) + args.batch_size - 1) // args.batch_size)
     total_steps = max(1, args.epochs * steps_per_epoch)
     best_val_cer = 1e9
+    best_val_tie = 1e9
     best_step = 0
     best_ckpt_path = args.out_dir / "best_ckpt_bisem70m_mbr.pt"
 
@@ -1153,19 +1235,31 @@ def main() -> int:
             "dev_nbest": dev_m,
         }
         print(f"[eval step {step_num:5d}] {json.dumps(rep, ensure_ascii=False)}", flush=True)
-        nonlocal best_val_cer, best_step
-        if save_if_best and val_m["val_cer"] < best_val_cer:
-            best_val_cer = val_m["val_cer"]
+        nonlocal best_val_cer, best_val_tie, best_step
+        use_ens_metric = args.alpha_ens_mbr > 0.0 and "val_ens_best_cer" in val_m
+        primary_metric = val_m["val_ens_best_cer"] if use_ens_metric else val_m["val_cer"]
+        tie_metric = val_m["val_cer"]
+        if save_if_best and (primary_metric, tie_metric) < (best_val_cer, best_val_tie):
+            best_val_cer = primary_metric
+            best_val_tie = tie_metric
             best_step = step_num
             torch.save(
                 {"step": step_num, "cfg": cfg, "vocab": vocab, "model": model.state_dict(), "val": val_m},
                 best_ckpt_path,
             )
-            print(
-                f"[best] new best internal val_cer={val_m['val_cer_pct']:.3f}% "
-                f"(top1={val_m['val_top1_acc']:.4f}, dev_lam1={dev_m.get('lam1_errs')}) at step {step_num}",
-                flush=True,
-            )
+            if use_ens_metric:
+                print(
+                    f"[best] new best internal val_ens_cer={val_m['val_ens_best_cer_pct']:.4f}% "
+                    f"(w_eff={val_m['val_ens_best_w_eff']}, prod_w={val_m['val_ens_best_prod_bisem_w']}, "
+                    f"delta_vs_deep={val_m['val_ens_delta_vs_deep']:+d}, val_cer={val_m['val_cer_pct']:.3f}%) at step {step_num}",
+                    flush=True,
+                )
+            else:
+                print(
+                    f"[best] new best internal val_cer={val_m['val_cer_pct']:.3f}% "
+                    f"(top1={val_m['val_top1_acc']:.4f}, dev_lam1={dev_m.get('lam1_errs')}) at step {step_num}",
+                    flush=True,
+                )
         model.train()
         return rep
 
@@ -1212,6 +1306,9 @@ def main() -> int:
                 gamma_pure=args.gamma_pure,
                 reg_w=args.reg_w,
                 hard_weight=args.hard_weight,
+                alpha_ens_mbr=args.alpha_ens_mbr,
+                ens_bisem_w=args.ens_bisem_w,
+                deep_hard_weight=args.deep_hard_weight,
             )
             tot_loss = loss_nb
 
@@ -1223,7 +1320,12 @@ def main() -> int:
             if global_step % 2 == 0:
                 # 1. 跨句代詞對比損失（平衡四代詞桶 ＋ 短跨句 ＋ v3 對比集）
                 g_seqs, b_seqs, p_spans = sample_pronoun_pairs(
-                    dl, pron_buckets, pron_pids, batch_size=16, v3_pron_items=v3_pron_items or None
+                    dl,
+                    pron_buckets,
+                    pron_pids,
+                    batch_size=16,
+                    v3_pron_items=v3_pron_items or None,
+                    long_pronoun_ctx=args.long_pronoun_ctx,
                 )
                 if g_seqs:
                     ig, mg = pack_padded(g_seqs, device)
