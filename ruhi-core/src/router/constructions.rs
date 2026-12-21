@@ -826,9 +826,38 @@ impl TransitionEngine {
                                 ns.iter().any(|m| Self::is_bing_serial_verb_right(&m.word))
                             })
                     };
+                    let pot_left_shattered = |v_word: &str, v_end: usize| -> bool {
+                        is_pot_3d
+                            && v_word.chars().count() == 1
+                            && v_end >= 2
+                            && (0..(v_end - 1)).any(|s| {
+                                dag.get(&s).is_some_and(|ns| {
+                                    ns.iter().any(|m| {
+                                        m.end_idx == v_end
+                                            && m.length() >= 2
+                                            && m.weight >= 240
+                                            && !m.word.ends_with(v_word)
+                                    })
+                                })
+                            })
+                    };
+                    let pot_right_shattered = |r_word: &str, r_start: usize| -> bool {
+                        is_pot_3d
+                            && r_word.chars().count() == 1
+                            && dag.get(&r_start).is_some_and(|ns| {
+                                ns.iter().any(|m| {
+                                    m.length() >= 2
+                                        && m.weight >= 240
+                                        && !is_pot_disyllabic(&m.word)
+                                        && !m.word.starts_with(r_word)
+                                })
+                            })
+                    };
                     let matches_slot2 = |v: &str, w: &str, bpm: &str, w_end: usize| {
                         (pat.slot2.contains(w) || (is_pot_3d && is_pot_disyllabic(w)))
-                            && (!is_pot_3d || Self::is_valid_potential_comp_node(w, bpm))
+                            && (!is_pot_3d
+                                || (Self::is_valid_potential_comp_node(w, bpm)
+                                    && !pot_right_shattered(w, w_end.saturating_sub(w.chars().count()))))
                             && (!is_sep_vo_3d
                                 || (self.has_exact_vo_pair(v, w) && !bing_blocks_disease(w, w_end)))
                     };
@@ -840,17 +869,18 @@ impl TransitionEngine {
                     };
                     let is_pot_subsumed = is_pot_3d
                         && ctx.curr_char_len == 1
-                        && dag.get(&ctx.start_idx).is_some_and(|ns| {
+                        && (dag.get(&ctx.start_idx).is_some_and(|ns| {
                             ns.iter().any(|m| {
                                 m.length() >= 2
                                     && m.word.starts_with(curr_word)
                                     && is_pot_disyllabic(&m.word)
                             })
-                        });
+                        }) || pot_right_shattered(curr_word, ctx.start_idx));
                     if !prev_word.is_empty()
                         && !excl_prev_curr
                         && pat.slot0.contains(prev_word)
                         && pat.slot1.contains(curr_word)
+                        && !pot_left_shattered(prev_word, ctx.start_idx)
                     {
                         let next_subsumed = (pat.name == "v_dao_bao_satiation_3d_array" && Self::is_bao_subsumed_at(dag, end_idx))
                             || right_blocks_pot_slot1(end_idx);
@@ -872,6 +902,10 @@ impl TransitionEngine {
                         && !excl_prev_curr
                         && pat.slot0.contains(prev2_word)
                         && pat.slot1.contains(prev_word)
+                        && !pot_left_shattered(
+                            prev2_word,
+                            ctx.start_idx.saturating_sub(prev_word.chars().count()),
+                        )
                     {
                         let curr_subsumed = (pat.name == "v_dao_bao_satiation_3d_array"
                             && curr_word == "飽"
@@ -890,7 +924,10 @@ impl TransitionEngine {
                     }
                     // 當 slot0 + slot1 在詞庫中已凝聚為雙字詞（如「笑到」、「看到」、「吃到」）時，與後繼 slot2（如「飽」）共同構成完整三元構式
                     if let Some((c0, c1)) = curr_two {
-                        if pat.slot0.contains(c0) && pat.slot1.contains(c1) {
+                        if pat.slot0.contains(c0)
+                            && pat.slot1.contains(c1)
+                            && !pot_left_shattered(c0, ctx.start_idx + 1)
+                        {
                             let next_subsumed = (pat.name == "v_dao_bao_satiation_3d_array" && Self::is_bao_subsumed_at(dag, end_idx))
                                 || right_blocks_pot_slot1(end_idx);
                             let next_matches = !next_subsumed
@@ -908,7 +945,9 @@ impl TransitionEngine {
                         }
                     }
                     if let Some((p0, p1)) = prev_two {
-                        if matches_slot2(p0, curr_word, ctx.curr_bopomofo, end_idx) {
+                        if matches_slot2(p0, curr_word, ctx.curr_bopomofo, end_idx)
+                            && !pot_left_shattered(p0, ctx.start_idx.saturating_sub(1))
+                        {
                             let curr_subsumed = (pat.name == "v_dao_bao_satiation_3d_array"
                                 && curr_word == "飽"
                                 && end_idx >= 1
@@ -7193,6 +7232,41 @@ impl TransitionEngine {
                 }
             }
         }
+        let prev_is_emotion_state = matches!(
+            prev_word,
+            "興奮" | "開心" | "高興" | "快樂" | "激動" | "感動" | "欣喜"
+                | "難過" | "傷心" | "生氣" | "憤怒" | "緊張" | "害怕"
+                | "焦急" | "著急" | "驚訝" | "委屈" | "疲憊" | "累"
+        );
+        if prev_is_emotion_state && curr_bopomofo.contains('˙') && matches!(curr_word, "得" | "的") {
+            let right_is_emotion_result_comp = right_nodes_at_end.iter().any(|m| {
+                let is_direct_comp = matches!(
+                    m.word.as_str(),
+                    "很" | "極了" | "不得了" | "要命" | "不行" | "忘我" | "發抖" | "顫抖"
+                        | "睡不著" | "跳起來" | "哭出來" | "笑出來" | "手舞足蹈"
+                );
+                let is_manner_plus_motion = matches!(
+                    m.word.as_str(),
+                    "輕快" | "歡快" | "飛快" | "盡情" | "自在"
+                ) && ctx.dag.get(&m.end_idx).is_some_and(|ns| {
+                    ns.iter().any(|n| {
+                        matches!(
+                            n.word.as_str(),
+                            "跑" | "跳" | "跑跳" | "奔" | "奔跑" | "飛" | "走"
+                                | "笑" | "哭" | "叫" | "喊" | "唱" | "舞" | "轉" | "搖"
+                        )
+                    })
+                });
+                is_direct_comp || is_manner_plus_motion
+            });
+            if right_is_emotion_result_comp {
+                if curr_word == "得" {
+                    bonus += 24.0;
+                } else {
+                    bonus -= 18.0;
+                }
+            }
+        }
                 if curr_word == "的"
             && ctx.prev_char_len == 1
             && ctx.start_idx >= 1
@@ -7745,7 +7819,19 @@ impl TransitionEngine {
                         | "帶" | "修" | "治" | "賺" | "花" | "省" | "存" | "畫" | "念" | "唸"
                 );
                 let has_pot_comp = right_nodes_31_5.iter().any(|m| {
-                    Self::is_valid_potential_comp_node(&m.word, &m.bopomofo)
+                    let shatters_right_word = m.length() == 1
+                        && right_nodes_31_5.iter().any(|m2| {
+                            m2.length() >= 2
+                                && m2.weight >= 240
+                                && !matches!(
+                                    m2.word.as_str(),
+                                    "出來" | "出去" | "起來" | "清楚" | "明白" | "乾淨"
+                                        | "下去" | "進去" | "進來" | "回來" | "回去"
+                                )
+                                && !m2.word.starts_with(&m.word)
+                        });
+                    !shatters_right_word
+                        && Self::is_valid_potential_comp_node(&m.word, &m.bopomofo)
                         && matches!(
                             m.word.as_str(),
                             "懂" | "見" | "清" | "起" | "出" | "完" | "好" | "下" | "了"
@@ -7768,6 +7854,18 @@ impl TransitionEngine {
                     });
                     let prev_len = prev_word.chars().count();
                     let pair_start = ctx.start_idx.saturating_sub(prev_len);
+                    let shatters_left_pot_word = prev_len == 1
+                        && pair_start >= 1
+                        && (0..pair_start).any(|s| {
+                            ctx.dag.get(&s).is_some_and(|ns| {
+                                ns.iter().any(|m| {
+                                    m.end_idx == ctx.start_idx
+                                        && m.length() >= 2
+                                        && m.weight >= 240
+                                        && !m.word.ends_with(prev_word)
+                                })
+                            })
+                        });
                     let shatters_de_compound = (0..pair_start).any(|s| {
                         ctx.dag.get(&s).is_some_and(|ns| {
                             ns.iter().any(|m| {
@@ -7786,11 +7884,12 @@ impl TransitionEngine {
                                     && !m.word.starts_with(prev_word)
                             })
                         }));
-                    if curr_word == "得" && !shatters_de_compound {
+                    if curr_word == "得" && !shatters_de_compound && !shatters_left_pot_word {
                         bonus += 28.0;
                     } else if curr_word == "德"
                         && !is_shattered_de2
                         && !shatters_de_compound
+                        && !shatters_left_pot_word
                         && !matches!(prev_word, "道" | "美" | "品" | "功" | "恩" | "缺" | "失")
                     {
                         bonus -= 28.0;

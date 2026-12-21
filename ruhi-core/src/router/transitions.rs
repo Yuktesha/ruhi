@@ -431,6 +431,7 @@ pub(crate) struct TransitionEdgeCtx<'a> {
     pub is_clause_tail: bool,
     pub prev2_word: Option<&'a str>,
     pub shatters_core_len2_at_start: bool,
+    pub shatters_homophone_len2_at_start: bool,
     pub shatters_strong_left_len2: bool,
     pub shatters_strong_v_le: bool,
     pub shatters_left_len2_300: bool,
@@ -7010,6 +7011,14 @@ impl TransitionEngine {
                     // 防「但／卻／但卻／不過／可是」等轉折／並列連詞冒領時間從句 `temporal_event_shi` 加分而拆碎「確實／事實」
                     if rule.name == "temporal_event_shi"
                         && matches!(prev_word, "但" | "卻" | "但卻" | "不過" | "可是" | "而且" | "並且")
+                    {
+                        continue;
+                    }
+                    // 防無條件可能補語二元規則拆碎同音異字強雙字詞（如「興奮得輕快」之「輕快」遭「得+清」拆碎為「清快」）
+                    if matches!(
+                        rule.name.as_str(),
+                        "de_potential_result" | "potential_de_bu_result_array" | "bu_potential_result"
+                    ) && edge_ctx.shatters_homophone_len2_at_start
                     {
                         continue;
                     }

@@ -20,6 +20,7 @@ fn clip_ngram_char_pair(raw_cb: f64, raw_ct: f64, char_len: usize) -> (f64, f64)
 
 struct NodeEdgeGuards {
     shatters_core_len2_at_start: bool,
+    shatters_homophone_len2_at_start: bool,
     shatters_strong_left_len2: bool,
     shatters_left_len2_300_if_prev_len1: bool,
     next_is_true_numeral_unit: bool,
@@ -55,6 +56,13 @@ fn compute_node_edge_guards(
             nodes_at_start
                 .iter()
                 .any(|m| m.length() >= 2 && m.weight >= 500 && !m.word.starts_with(ch))
+        });
+    let shatters_homophone_len2_at_start = word_len_u == 1
+        && backward.max_len2_weight_at.get(i).copied().unwrap_or(0) >= 240
+        && node.word.chars().next().is_some_and(|ch| {
+            nodes_at_start
+                .iter()
+                .any(|m| m.length() >= 2 && m.weight >= 240 && !m.word.starts_with(ch))
         });
 
     let mut shatters_strong_left_len2 = false;
@@ -114,6 +122,7 @@ fn compute_node_edge_guards(
 
     NodeEdgeGuards {
         shatters_core_len2_at_start,
+        shatters_homophone_len2_at_start,
         shatters_strong_left_len2,
         shatters_left_len2_300_if_prev_len1,
         next_is_true_numeral_unit,
@@ -167,6 +176,7 @@ fn build_transition_edge_ctx<'a>(
         is_clause_tail: backward.is_clause_tail_at(j),
         prev2_word,
         shatters_core_len2_at_start: guards.shatters_core_len2_at_start,
+        shatters_homophone_len2_at_start: guards.shatters_homophone_len2_at_start,
         shatters_strong_left_len2: guards.shatters_strong_left_len2
             || shatters_homophone_locative_len2,
         shatters_strong_v_le: guards.max_v_le_weight > 0

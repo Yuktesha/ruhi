@@ -93,6 +93,12 @@ const ANIMAL_EXACT_TOKENS: &[&str] = &[
 
 const ANIMAL_CLASSIFIERS: &[&str] = &["隻", "匹", "頭", "條"];
 
+/// 複數動物量化／群體標記（句內無此類標記且前文有人類時，複數代詞優先指向人類超集「他們／她們」）
+const PLURAL_ANIMAL_QUANTIFIERS: &[&str] = &[
+    "兩隻", "三隻", "四隻", "五隻", "幾隻", "多隻", "兩條", "三條", "幾條", "兩匹", "三匹", "兩頭",
+    "三頭", "一群", "這群", "那群", "成群", "許多", "很多", "不少", "這些", "那些", "所有", "們",
+];
+
 /// 嚴格屬於無生事物或抽象概念之領屬本質屬性（排除人物共有之「優點／缺點」）
 const INANIMATE_ATTR_AFTER_DE: &[&str] = &[
     "意思", "意義", "本質", "作用", "效果", "用途", "功能", "原理", "結構", "形式", "版本",
@@ -173,6 +179,38 @@ const HUMAN_EXCLUSIVE_ATTR_AFTER_DE: &[&str] = &[
 const TRANSITIVE_BINDING_B_VERBS: &[&str] = &[
     "愛", "疼", "喜歡", "討厭", "恨", "照顧", "陪伴", "陪", "保護", "抱", "摸", "餵", "牽", "追",
     "找", "幫", "幫助", "信任", "想念", "黏", "依賴", "守著", "看著", "盯著", "帶著",
+];
+
+/// 伴隨／攜帶寵物動詞（人類主詞後引介從屬動物賓語，不搶占後續人類主詞代詞）
+const COMITATIVE_PET_VERBS: &[&str] = &[
+    "帶著", "牽著", "抱著", "領著", "遛著", "背著", "帶了", "牽了", "抱了", "攜帶", "養了", "養著",
+];
+
+/// 言語／心理補語標記（出現於寵物與代詞之間時，保留小句內動物先行詞「牠」）
+const SPEECH_COMPLEMENT_CUES: &[&str] = &[
+    "說", "告訴", "覺得", "認為", "以為", "怕", "擔心", "希望", "發現", "知道",
+];
+
+/// 人類情感／愛戀修飾語（`她心愛的少年` 等結構不指向隨行寵物）
+const HUMAN_AFFECTION_MODIFIERS: &[&str] = &[
+    "心愛", "深愛", "摯愛", "鍾愛", "最愛", "親愛", "敬愛", "愛慕", "暗戀",
+];
+
+/// 寵物專屬身體／用品屬性（`牠的尾巴／項圈` 等領屬結構維持指向「牠」）
+const PET_ATTR_AFTER_DE: &[&str] = &[
+    "尾巴", "毛", "爪", "飼料", "狗糧", "貓糧", "窩", "籠", "項圈", "牽繩",
+];
+
+/// 直接作用於寵物賓語之動詞／介詞（維持 `摸牠／餵牠／把牠`）
+const DIRECT_PET_OBJ_VERBS: &[&str] = &[
+    "愛", "喜歡", "摸", "抱", "餵", "疼", "照顧", "陪", "叫", "給", "幫", "替", "向", "對", "跟",
+    "和", "與", "把", "將", "讓", "使",
+];
+
+/// 動物小句常見謂語起首（排除將 `牠很乖` 誤判為人類主詞延續）
+const PET_SMALL_CLAUSE_PREDS: &[&str] = &[
+    "很", "太", "真", "好", "也", "都", "在", "正", "一直", "愛", "喜歡", "搖", "叫", "吠", "喵",
+    "吃", "睡", "跑", "跳", "乖", "可愛",
 ];
 
 /// 有生主體專屬生理／狀態謂語（人類與動物皆可，但無生事物「它」不適用；僅用於阻擋跨句無生先行詞誤導）
@@ -979,12 +1017,77 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
                     && nodes[p_idx - 2].word == "回憶")
                 || (left1 == "與" && right_ctx.contains("無關")));
 
-        // (A) 動物指代：僅當動物先行詞位於代詞左側或為直接繫詞／動物量詞補語時觸發（防止「他馬騎得很好」主賓混淆）
-        let has_animal_for_p = animal_cue_indices.iter().any(|&a_idx| a_idx < p_idx)
-            || (starts_copula
-                && (contains_any_substr(&copula_window, ANIMAL_SUBSTR_CUES)
-                    || ANIMAL_EXACT_TOKENS.iter().any(|&tok| copula_window.contains(tok))));
+        // (A) 動物指代：僅當動物先行詞位於代詞左側或為直接繫詞／動物量詞補語時觸發（防止「他馬騎得很好」主賓混淆）；
+        // 若該動物名詞係由較早人類主詞以伴隨動詞（「帶著／牽著／抱著…」）引介之從屬賓語，且無言語／心理補語切換，
+        // 則於人類愛戀修飾、非寵物領屬或人類移動後續視角中讓位予人類主詞（「看見她心愛的少年Amad」）。
+        let earliest_human_before_p = general_female_indices
+            .iter()
+            .chain(spouse_female_indices.iter())
+            .chain(male_cue_indices.iter())
+            .copied()
+            .filter(|&h_idx| h_idx < p_idx)
+            .min();
+        let has_animal_for_p = animal_cue_indices.iter().any(|&a_idx| {
+            if a_idx >= p_idx {
+                return false;
+            }
+            if let Some(h_idx) = earliest_human_before_p {
+                if h_idx < a_idx {
+                    let h_to_a: String = nodes[h_idx + 1..a_idx]
+                        .iter()
+                        .map(|n| n.word.as_str())
+                        .collect();
+                    let a_to_p: String = nodes[a_idx + 1..p_idx]
+                        .iter()
+                        .map(|n| n.word.as_str())
+                        .collect();
+                    let comitative_pet = contains_any_substr(&h_to_a, COMITATIVE_PET_VERBS)
+                        && !contains_any_substr(&a_to_p, SPEECH_COMPLEMENT_CUES);
+                    if comitative_pet {
+                        let human_affection = starts_with_any(&pred_window, HUMAN_AFFECTION_MODIFIERS);
+                        let human_poss = is_de_poss
+                            && !contains_any_substr(&after_de, ANIMAL_SUBSTR_CUES)
+                            && !contains_any_substr(&after_de, PET_ATTR_AFTER_DE);
+                        let human_matrix_motion = !DIRECT_PET_OBJ_VERBS.contains(&left1)
+                            && !starts_with_any(&pred_window, PET_SMALL_CLAUSE_PREDS)
+                            && contains_any_substr(
+                                &a_to_p,
+                                &["走", "跑", "來", "去", "出", "進", "回", "到", "找", "見"],
+                            );
+                        if human_affection || human_poss || human_matrix_motion {
+                            return false;
+                        }
+                    }
+                }
+            }
+            true
+        }) || (starts_copula
+            && (contains_any_substr(&copula_window, ANIMAL_SUBSTR_CUES)
+                || ANIMAL_EXACT_TOKENS.iter().any(|&tok| copula_window.contains(tok))));
         if has_animal_for_p && !copula_human_np {
+            let is_plural_pron = nodes[p_idx].word.ends_with('們')
+                || nodes.get(p_idx + 1).is_some_and(|n| n.word == "們");
+            if is_plural_pron
+                && frame.has_human_in_prefix
+                && !contains_any_substr(&left_full, PLURAL_ANIMAL_QUANTIFIERS)
+            {
+                if frame.has_explicit_female_plural && !frame.plural_human_is_mixed {
+                    match p_kind {
+                        PronounKind::She => total_score += 2.5,
+                        PronounKind::Animal => total_score -= 2.0,
+                        PronounKind::He => total_score -= 1.0,
+                        _ => {}
+                    }
+                } else {
+                    match p_kind {
+                        PronounKind::He => total_score += 2.5,
+                        PronounKind::Animal => total_score -= 2.0,
+                        PronounKind::She => total_score -= 1.0,
+                        _ => {}
+                    }
+                }
+                continue;
+            }
             match p_kind {
                 PronounKind::Animal => total_score += 2.2,
                 PronounKind::It | PronounKind::He | PronounKind::She => total_score -= 0.7,

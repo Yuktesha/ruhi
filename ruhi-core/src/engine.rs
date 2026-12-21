@@ -33319,4 +33319,271 @@ mod tests {
             "tautological 他和他 must be penalized by Topology II Δᶜ"
         );
     }
+
+    #[test]
+    fn test_comitative_pet_pronoun_and_quqian_xingfen_261221() {
+        let mut engine = RuhiEngine::new();
+        let bopomofo_to_std_keys = |bpms: &[&str]| -> String {
+            let mut s = String::new();
+            for b in bpms {
+                let syl = crate::fsm::HsuSyllable::from_bopomofo_display(b).expect(b);
+                if !syl.initial.is_empty() {
+                    let ik = match syl.initial.as_str() {
+                        "ㄅ" => '1', "ㄆ" => 'q', "ㄇ" => 'a', "ㄈ" => 'z',
+                        "ㄉ" => '2', "ㄊ" => 'w', "ㄋ" => 's', "ㄌ" => 'x',
+                        "ㄍ" => 'e', "ㄎ" => 'd', "ㄏ" => 'c',
+                        "ㄐ" => 'r', "ㄑ" => 'f', "ㄒ" => 'v',
+                        "ㄓ" => '5', "ㄔ" => 't', "ㄕ" => 'g', "ㄖ" => 'b',
+                        "ㄗ" => 'y', "ㄘ" => 'h', "ㄙ" => 'n',
+                        _ => panic!("unknown std initial {}", syl.initial),
+                    };
+                    s.push(ik);
+                }
+                if !syl.medial.is_empty() {
+                    let mk = match syl.medial.as_str() {
+                        "ㄧ" => 'u', "ㄨ" => 'j', "ㄩ" => 'm',
+                        _ => panic!("unknown std medial {}", syl.medial),
+                    };
+                    s.push(mk);
+                }
+                if !syl.final_part.is_empty() {
+                    let fk = match syl.final_part.as_str() {
+                        "ㄚ" => '8', "ㄛ" => 'i', "ㄜ" => 'k', "ㄝ" => ',',
+                        "ㄞ" => '9', "ㄟ" => 'o', "ㄠ" => 'l', "ㄡ" => '.',
+                        "ㄢ" => '0', "ㄣ" => 'p', "ㄤ" => ';', "ㄥ" => '/',
+                        "ㄦ" => '-',
+                        _ => panic!("unknown std final {}", syl.final_part),
+                    };
+                    s.push(fk);
+                }
+                let tk = match syl.tone {
+                    '1' => ' ', '2' => '6', '3' => '3', '4' => '4', '5' => '7',
+                    _ => ' ',
+                };
+                s.push(tk);
+            }
+            s
+        };
+        let bopomofo_to_hsu_keys = |bpms: &[&str]| -> String {
+            let mut s = String::new();
+            for b in bpms {
+                let syl = crate::fsm::HsuSyllable::from_bopomofo_display(b).expect(b);
+                if !syl.initial.is_empty() {
+                    let ik = match syl.initial.as_str() {
+                        "ㄅ" => 'b', "ㄆ" => 'p', "ㄇ" => 'm', "ㄈ" => 'f',
+                        "ㄉ" => 'd', "ㄊ" => 't', "ㄋ" => 'n', "ㄌ" => 'l',
+                        "ㄍ" => 'g', "ㄎ" => 'k', "ㄏ" => 'h',
+                        "ㄓ" | "ㄐ" => 'j', "ㄔ" | "ㄑ" => 'v', "ㄕ" | "ㄒ" => 'c',
+                        "ㄖ" => 'r', "ㄗ" => 'z', "ㄘ" => 'a', "ㄙ" => 's',
+                        _ => panic!("unknown hsu initial {}", syl.initial),
+                    };
+                    s.push(ik);
+                }
+                if !syl.medial.is_empty() {
+                    let mk = match syl.medial.as_str() {
+                        "ㄧ" => 'e', "ㄨ" => 'x', "ㄩ" => 'u',
+                        _ => panic!("unknown hsu medial {}", syl.medial),
+                    };
+                    s.push(mk);
+                }
+                if !syl.final_part.is_empty() {
+                    let fk = match syl.final_part.as_str() {
+                        "ㄚ" => 'y', "ㄛ" => 'h', "ㄜ" => 'g', "ㄝ" => 'e',
+                        "ㄞ" => 'i', "ㄟ" => 'a', "ㄠ" => 'w', "ㄡ" => 'o',
+                        "ㄢ" => 'm', "ㄣ" => 'n', "ㄤ" => 'k', "ㄥ" | "ㄦ" => 'l',
+                        _ => panic!("unknown hsu final {}", syl.final_part),
+                    };
+                    s.push(fk);
+                }
+                let tk = match syl.tone {
+                    '1' => ' ', '2' => 'd', '3' => 'f', '4' => 'j', '5' => 's',
+                    _ => ' ',
+                };
+                s.push(tk);
+            }
+            s
+        };
+        let type_bpm = |eng: &mut RuhiEngine, use_hsu: bool, bpms: &[&str]| -> String {
+            eng.reset_buffer();
+            eng.last_committed_word.clear();
+            let keys = if use_hsu {
+                bopomofo_to_hsu_keys(bpms)
+            } else {
+                bopomofo_to_std_keys(bpms)
+            };
+            let mut out = String::new();
+            for ch in keys.chars() {
+                out.push_str(&eng.process_key(ch).committed_chunk);
+            }
+            out.push_str(&eng.process_key('\n').committed_chunk);
+            out
+        };
+
+        // 1. 伴隨寵物賓語不應搶占人類主詞之情感修飾代詞（「看見她心愛的少年Amad」）；
+        //    但若中間存在言語／心理補語標記（「說」），則維持小句內動物先行詞「牠」（「她抱著小狗說牠很乖」）。
+        let mk_nodes = |words: &[(&str, &str)]| -> Vec<crate::router::LatticeNode> {
+            words
+                .iter()
+                .enumerate()
+                .map(|(i, &(w, bpm))| crate::router::LatticeNode::new(i, i + 1, w, 700, bpm))
+                .collect()
+        };
+        let pet_she = mk_nodes(&[
+            ("少女", "ㄕㄠˋ ㄋㄩˇ"), ("Monyo", "Monyo"), ("帶著", "ㄉㄞˋ ㄓㄜ˙"),
+            ("名叫", "ㄇㄧㄥˊ ㄐㄧㄠˋ"), ("Saru", "Saru"), ("的", "ㄉㄜ˙"),
+            ("小狗", "ㄒㄧㄠˇ ㄍㄡˇ"), ("走出來", "ㄗㄡˇ ㄔㄨ ㄌㄞˊ"),
+            ("看見", "ㄎㄢˋ ㄐㄧㄢˋ"), ("她", "ㄊㄚ"), ("心愛", "ㄒㄧㄣ ㄞˋ"),
+            ("的", "ㄉㄜ˙"), ("少年", "ㄕㄠˋ ㄋㄧㄢˊ"), ("Amad", "Amad"),
+        ]);
+        let pet_animal = mk_nodes(&[
+            ("少女", "ㄕㄠˋ ㄋㄩˇ"), ("Monyo", "Monyo"), ("帶著", "ㄉㄞˋ ㄓㄜ˙"),
+            ("名叫", "ㄇㄧㄥˊ ㄐㄧㄠˋ"), ("Saru", "Saru"), ("的", "ㄉㄜ˙"),
+            ("小狗", "ㄒㄧㄠˇ ㄍㄡˇ"), ("走出來", "ㄗㄡˇ ㄔㄨ ㄌㄞˊ"),
+            ("看見", "ㄎㄢˋ ㄐㄧㄢˋ"), ("牠", "ㄊㄚ"), ("心愛", "ㄒㄧㄣ ㄞˋ"),
+            ("的", "ㄉㄜ˙"), ("少年", "ㄕㄠˋ ㄋㄧㄢˊ"), ("Amad", "Amad"),
+        ]);
+        let score_pet_she = crate::router::discourse_reranker::score_discourse_sentence(&pet_she);
+        let score_pet_animal =
+            crate::router::discourse_reranker::score_discourse_sentence(&pet_animal);
+        assert!(
+            score_pet_she > score_pet_animal,
+            "comitative pet sentence must prefer 她 over 牠 (她={score_pet_she}, 牠={score_pet_animal})"
+        );
+
+        let speech_animal = mk_nodes(&[
+            ("少女", "ㄕㄠˋ ㄋㄩˇ"), ("抱著", "ㄅㄠˋ ㄓㄜ˙"), ("小狗", "ㄒㄧㄠˇ ㄍㄡˇ"),
+            ("說", "ㄕㄨㄛ"), ("牠", "ㄊㄚ"), ("很", "ㄏㄣˇ"), ("乖", "ㄍㄨㄞ"),
+        ]);
+        let speech_she = mk_nodes(&[
+            ("少女", "ㄕㄠˋ ㄋㄩˇ"), ("抱著", "ㄅㄠˋ ㄓㄜ˙"), ("小狗", "ㄒㄧㄠˇ ㄍㄡˇ"),
+            ("說", "ㄕㄨㄛ"), ("她", "ㄊㄚ"), ("很", "ㄏㄣˇ"), ("乖", "ㄍㄨㄞ"),
+        ]);
+        let score_speech_animal =
+            crate::router::discourse_reranker::score_discourse_sentence(&speech_animal);
+        let score_speech_she =
+            crate::router::discourse_reranker::score_discourse_sentence(&speech_she);
+        assert!(
+            score_speech_animal > score_speech_she,
+            "speech complement must keep 牠 over 她 (牠={score_speech_animal}, 她={score_speech_she})"
+        );
+
+        let wag_animal = mk_nodes(&[
+            ("少女", "ㄕㄠˋ ㄋㄩˇ"), ("帶著", "ㄉㄞˋ ㄓㄜ˙"), ("小狗", "ㄒㄧㄠˇ ㄍㄡˇ"),
+            ("走出來", "ㄗㄡˇ ㄔㄨ ㄌㄞˊ"), ("看見", "ㄎㄢˋ ㄐㄧㄢˋ"), ("牠", "ㄊㄚ"),
+            ("在", "ㄗㄞˋ"), ("搖", "ㄧㄠˊ"), ("尾巴", "ㄨㄟˇ ㄅㄚ"),
+        ]);
+        let wag_she = mk_nodes(&[
+            ("少女", "ㄕㄠˋ ㄋㄩˇ"), ("帶著", "ㄉㄞˋ ㄓㄜ˙"), ("小狗", "ㄒㄧㄠˇ ㄍㄡˇ"),
+            ("走出來", "ㄗㄡˇ ㄔㄨ ㄌㄞˊ"), ("看見", "ㄎㄢˋ ㄐㄧㄢˋ"), ("她", "ㄊㄚ"),
+            ("在", "ㄗㄞˋ"), ("搖", "ㄧㄠˊ"), ("尾巴", "ㄨㄟˇ ㄅㄚ"),
+        ]);
+        let score_wag_animal =
+            crate::router::discourse_reranker::score_discourse_sentence(&wag_animal);
+        let score_wag_she = crate::router::discourse_reranker::score_discourse_sentence(&wag_she);
+        assert!(
+            score_wag_animal > score_wag_she,
+            "pet small-clause pred must keep 牠 over 她 (牠={score_wag_animal}, 她={score_wag_she})"
+        );
+
+        let full_prefix =
+            "門開了，少女Monyo帶著名叫Saru的小狗走出來看見她心愛的少年Amad，兩人快步趨前擁抱，";
+        for &(mode, use_hsu) in &[("hsu", true), ("standard", false)] {
+            engine.set_keyboard_mode(mode);
+
+            // 1b. 引擎端驗證「少女帶著名叫Saru的小狗走出來看見她心愛的少年」
+            engine.reset_buffer();
+            engine.record_committed("\n\n");
+            let out_comit = type_bpm(
+                &mut engine,
+                use_hsu,
+                &[
+                    "ㄕㄠˋ", "ㄋㄩˇ", "ㄉㄞˋ", "ㄓㄜ˙", "ㄒㄧㄠˇ", "ㄍㄡˇ",
+                    "ㄗㄡˇ", "ㄔㄨ", "ㄌㄞˊ", "ㄎㄢˋ", "ㄐㄧㄢˋ", "ㄊㄚ",
+                    "ㄒㄧㄣ", "ㄞˋ", "ㄉㄜ˙", "ㄕㄠˋ", "ㄋㄧㄢˊ",
+                ],
+            );
+            assert!(
+                out_comit.contains("看見她心愛的少年"),
+                "mode={mode} comitative pet expected 看見她心愛的少年, got {out_comit:?}"
+            );
+
+            // 1c. 對照組：跨子句動物先行詞維持「牠」（確認句內伴隨賓語防護不誤傷跨句指代）
+            engine.reset_buffer();
+            engine.record_committed("\n\n");
+            engine.record_committed("少女養了一條小狗，");
+            let out_animal_ctrl = type_bpm(
+                &mut engine,
+                use_hsu,
+                &["ㄊㄚ", "ㄏㄣˇ", "ㄍㄨㄞ"],
+            );
+            assert_eq!(
+                out_animal_ctrl, "牠很乖",
+                "mode={mode} cross-clause animal control expected 牠很乖, got {out_animal_ctrl:?}"
+            );
+
+            // 2. 兩人快步趨前擁抱（補齊詞庫缺少之「趨前」）
+            engine.reset_buffer();
+            engine.record_committed("\n\n");
+            let out_quqian = type_bpm(
+                &mut engine,
+                use_hsu,
+                &["ㄌㄧㄤˇ", "ㄖㄣˊ", "ㄎㄨㄞˋ", "ㄅㄨˋ", "ㄑㄩ", "ㄑㄧㄢˊ", "ㄩㄥˇ", "ㄅㄠˋ"],
+            );
+            assert_eq!(
+                out_quqian, "兩人快步趨前擁抱",
+                "mode={mode} expected 兩人快步趨前擁抱, got {out_quqian:?}"
+            );
+
+            // 3a. 小狗圍繞著他們興奮得輕快跑跳（標準四聲 ㄒㄧㄥ ㄈㄣˋ）
+            engine.reset_buffer();
+            engine.record_committed("\n\n");
+            engine.record_committed(full_prefix);
+            let out_xf4 = type_bpm(
+                &mut engine,
+                use_hsu,
+                &[
+                    "ㄒㄧㄠˇ", "ㄍㄡˇ", "ㄨㄟˊ", "ㄖㄠˋ", "ㄓㄜ˙", "ㄊㄚ", "ㄇㄣ˙",
+                    "ㄒㄧㄥ", "ㄈㄣˋ", "ㄉㄜ˙", "ㄑㄧㄥ", "ㄎㄨㄞˋ", "ㄆㄠˇ", "ㄊㄧㄠˋ",
+                ],
+            );
+            assert_eq!(
+                out_xf4, "小狗圍繞著他們興奮得輕快跑跳",
+                "mode={mode} xingfen(4th) got {out_xf4:?}"
+            );
+
+            // 3b. 小狗圍繞著他們興奮得輕快跑跳（臺灣口語一聲 ㄒㄧㄥ ㄈㄣ，防落回「星分」觸發「分得清」）
+            engine.reset_buffer();
+            engine.record_committed("\n\n");
+            engine.record_committed(full_prefix);
+            let out_xf1 = type_bpm(
+                &mut engine,
+                use_hsu,
+                &[
+                    "ㄒㄧㄠˇ", "ㄍㄡˇ", "ㄨㄟˊ", "ㄖㄠˋ", "ㄓㄜ˙", "ㄊㄚ", "ㄇㄣ˙",
+                    "ㄒㄧㄥ", "ㄈㄣ", "ㄉㄜ˙", "ㄑㄧㄥ", "ㄎㄨㄞˋ", "ㄆㄠˇ", "ㄊㄧㄠˋ",
+                ],
+            );
+            assert_eq!(
+                out_xf1, "小狗圍繞著他們興奮得輕快跑跳",
+                "mode={mode} xingfen(1st) got {out_xf1:?}"
+            );
+
+            // 3c. 小狗圍繞著他們興奮得輕快跑跳（臺灣口語一聲 ㄒㄧㄥ ㄈㄣ ＋ 二聲 ㄉㄜˊ）
+            engine.reset_buffer();
+            engine.record_committed("\n\n");
+            engine.record_committed(full_prefix);
+            let out_xf1_de2 = type_bpm(
+                &mut engine,
+                use_hsu,
+                &[
+                    "ㄒㄧㄠˇ", "ㄍㄡˇ", "ㄨㄟˊ", "ㄖㄠˋ", "ㄓㄜ˙", "ㄊㄚ", "ㄇㄣ˙",
+                    "ㄒㄧㄥ", "ㄈㄣ", "ㄉㄜˊ", "ㄑㄧㄥ", "ㄎㄨㄞˋ", "ㄆㄠˇ", "ㄊㄧㄠˋ",
+                ],
+            );
+            assert_eq!(
+                out_xf1_de2, "小狗圍繞著他們興奮得輕快跑跳",
+                "mode={mode} xingfen(1st)+de2 got {out_xf1_de2:?}"
+            );
+        }
+    }
 }
