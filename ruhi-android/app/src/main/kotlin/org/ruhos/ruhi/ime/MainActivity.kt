@@ -67,13 +67,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 import org.ruhos.ruhi.ime.config.RuhiImeSettings
 import org.ruhos.ruhi.ime.config.RuhiPrefs
 import org.ruhos.ruhi.ime.data.AndroidGlmManager
-import org.ruhos.ruhi.ime.data.GlmDownloadProgress
+import org.ruhos.ruhi.ime.data.GlmDownloadCoordinator
 import org.ruhos.ruhi.ime.data.GlmStatusKind
 import org.ruhos.ruhi.ime.data.RuhiAssetManager
 import org.ruhos.ruhi.ime.service.HardwareKeyboardAppPolicy
@@ -1256,6 +1254,7 @@ private fun GlmModelsCard(
   updateSettings: ((RuhiImeSettings) -> RuhiImeSettings) -> Unit,
 ) {
   val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
   val manifest = remember { AndroidGlmManager.loadManifest(context) }
   var report by remember {
     mutableStateOf(AndroidGlmManager.inspectStatus(RuhiAssetManager.getDataDir(context), manifest))
@@ -1263,16 +1262,43 @@ private fun GlmModelsCard(
   var partialBytes by remember {
     mutableStateOf(AndroidGlmManager.partialBytesInDir(RuhiAssetManager.getDataDir(context), manifest))
   }
-  var downloading by remember { mutableStateOf(false) }
-  var progress by remember { mutableStateOf<GlmDownloadProgress?>(null) }
-  var statusMessage by remember { mutableStateOf<String?>(null) }
-  val cancelFlag = remember { AtomicBoolean(false) }
-  val executor = remember {
-    Executors.newSingleThreadExecutor { r -> Thread(r, "ruhi-glm-dl").apply { isDaemon = true } }
+  var dlState by remember { mutableStateOf(GlmDownloadCoordinator.state()) }
+  var localMessage by remember { mutableStateOf<String?>(null) }
+
+  DisposableEffect(Unit) {
+    val listener: (GlmDownloadCoordinator.UiState) -> Unit = { st ->
+      val prevSeq = dlState.completedSeq
+      dlState = st
+      if (st.completedSeq != prevSeq || !st.downloading) {
+        val dataDir = RuhiAssetManager.getDataDir(context)
+        report = AndroidGlmManager.inspectStatus(dataDir, manifest)
+        partialBytes = AndroidGlmManager.partialBytesInDir(dataDir, manifest)
+        if (st.completedSeq != prevSeq) {
+          val fresh = RuhiPrefs.load(context)
+          updateSettings { fresh }
+        }
+      }
+    }
+    GlmDownloadCoordinator.addListener(listener)
+    onDispose { GlmDownloadCoordinator.removeListener(listener) }
   }
-  DisposableEffect(downloading) {
+
+  DisposableEffect(lifecycleOwner) {
+    val obs = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        val dataDir = RuhiAssetManager.getDataDir(context)
+        report = AndroidGlmManager.inspectStatus(dataDir, manifest)
+        partialBytes = AndroidGlmManager.partialBytesInDir(dataDir, manifest)
+        dlState = GlmDownloadCoordinator.state()
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(obs)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+  }
+
+  DisposableEffect(dlState.downloading) {
     val window = (context as? Activity)?.window
-    if (downloading) {
+    if (dlState.downloading) {
       window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     } else {
       window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1281,12 +1307,10 @@ private fun GlmModelsCard(
       window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
   }
-  DisposableEffect(Unit) {
-    onDispose {
-      cancelFlag.set(true)
-      executor.shutdownNow()
-    }
-  }
+
+  val downloading = dlState.downloading
+  val progress = dlState.progress
+  val statusMessage = dlState.statusMessage ?: localMessage
 
   val totalMb = manifest.totalBytes / (1024.0 * 1024.0)
   val installedMb = report.totalInstalledBytes / (1024.0 * 1024.0)
@@ -1395,7 +1419,7 @@ private fun GlmModelsCard(
 
       if (!statusMessage.isNullOrBlank()) {
         Text(
-          text = statusMessage!!,
+          text = statusMessage,
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.primary,
         )
@@ -1424,82 +1448,54 @@ private fun GlmModelsCard(
               }
             Button(
               onClick = {
-                val wifiOnly = settings.glmWifiOnlyDownload
-                cancelFlag.set(false)
-                downloading = true
-                progress = null
-                statusMessage = null
-                val appCtx = context.applicationContext
-                val dataDir = RuhiAssetManager.ensureExtracted(appCtx)
-                executor.execute {
-                  val res =
-                    AndroidGlmManager.downloadAndInstall(
-                      context = appCtx,
-                      dataDir = dataDir,
-                      manifest = manifest,
-                      wifiOnly = wifiOnly,
-                      isCancelled = { cancelFlag.get() },
-                      onProgress = { prog ->
-                        android.os.Handler(android.os.Looper.getMainLooper()).post {
-                          progress = prog
-                        }
-                      },
-                    )
-                  android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    downloading = false
-                    progress = null
-                    report = AndroidGlmManager.inspectStatus(dataDir, manifest)
-                    partialBytes = AndroidGlmManager.partialBytesInDir(dataDir, manifest)
-                    if (res.isSuccess) {
-                      updateSettings {
-                        it.copy(
-                          enableNeuralReranker = true,
-                          glmReloadEpoch = it.glmReloadEpoch + 1L,
-                        )
-                      }
-                      statusMessage = "模型下載與 SHA-256 校驗完成，已啟用雙專家語意分析師！"
-                      Toast.makeText(context, "雙專家模型安裝完成", Toast.LENGTH_SHORT).show()
-                    } else {
-                      statusMessage = res.exceptionOrNull()?.message ?: "下載失敗，請稍後再試。"
-                    }
-                  }
-                }
+                localMessage = null
+                GlmDownloadCoordinator.startOrResume(
+                  context = context,
+                  manifest = manifest,
+                  wifiOnly = settings.glmWifiOnlyDownload,
+                )
               }
             ) {
               Text(btnLabel)
             }
           }
 
-          if (report.presentFiles > 0) {
+          if (report.presentFiles > 0 || partialBytes > 0L) {
             OutlinedButton(
               onClick = {
                 val dataDir = RuhiAssetManager.getDataDir(context)
                 val freed = AndroidGlmManager.deleteInstalledModels(dataDir, manifest)
                 report = AndroidGlmManager.inspectStatus(dataDir, manifest)
                 partialBytes = AndroidGlmManager.partialBytesInDir(dataDir, manifest)
+                GlmDownloadCoordinator.clearMessage()
                 updateSettings {
                   it.copy(
                     enableNeuralReranker = false,
                     glmReloadEpoch = it.glmReloadEpoch + 1L,
                   )
                 }
-                statusMessage = "已移除本機模型，釋放 ${"%.1f".format(freed / (1024.0 * 1024.0))} MB。"
+                localMessage = "已移除本機模型／暫存，釋放 ${"%.1f".format(freed / (1024.0 * 1024.0))} MB。"
               }
             ) {
-              Text("移除本機模型（釋放空間）")
+              Text(if (report.presentFiles > 0) "移除本機模型（釋放空間）" else "清除下載暫存")
             }
           }
         } else {
           OutlinedButton(
             onClick = {
-              cancelFlag.set(true)
-              statusMessage = "正在取消下載並清理暫存檔…"
+              GlmDownloadCoordinator.pause()
             }
           ) {
-            Text("取消下載")
+            Text("暫停下載（保留進度）")
           }
         }
       }
+
+      Text(
+        text = "下載提示：停留本頁下載期間螢幕會自動保持恆亮；暫時切換 App（如查看簡訊認證碼）會持續下載不重置，就算中斷或暫停也會保留進度，回來點擊「繼續下載」即可從斷點續傳。驗證完成後，日後升級相容版 APK 不會重複下載這 271 MB 模型。",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
 
       Text(
         text = "隱私說明：預設 100% 離線不連網，僅於手動點擊下載時連線至官方 GitHub Release（${manifest.releaseTag}）並執行 SHA-256 校驗；舊版相容模型仍可繼續運作。",

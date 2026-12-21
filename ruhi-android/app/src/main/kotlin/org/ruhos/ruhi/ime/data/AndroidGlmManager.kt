@@ -3,6 +3,8 @@ package org.ruhos.ruhi.ime.data
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Handler
+import android.os.Looper
 import java.io.EOFException
 import java.io.File
 import java.io.FileInputStream
@@ -12,8 +14,12 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.time.Instant
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
+import org.ruhos.ruhi.ime.config.RuhiPrefs
 
 data class GlmFileSpec(
   val name: String,
@@ -473,8 +479,16 @@ object AndroidGlmManager {
 
       Result.success(Unit)
     } catch (e: InterruptedException) {
-      cleanupPartialFiles(dataDir, manifest)
-      Result.failure(e)
+      // 暫停或取消時保留 .part 暫存檔，下次點擊「繼續下載」即可從斷點續傳
+      val cachedBytes = partialBytesInDir(dataDir, manifest)
+      val msg =
+        if (cachedBytes > 0L) {
+          val cachedMb = cachedBytes / (1024.0 * 1024.0)
+          "已暫停下載（已保留 ${"%.1f".format(cachedMb)} MB 進度，點擊「繼續下載」即可從斷點續傳）"
+        } else {
+          "已暫停下載"
+        }
+      Result.failure(InterruptedException(msg))
     } catch (t: Throwable) {
       // 網路錯誤保留 .part 暫存檔，讓使用者再次點擊時直接從斷點續傳
       val hasPartial = partialBytesInDir(dataDir, manifest) > 0L
@@ -605,13 +619,6 @@ object AndroidGlmManager {
     }
   }
 
-  private fun cleanupPartialFiles(dataDir: File, manifest: GlmManifest) {
-    manifest.files.forEach { spec ->
-      val part = File(dataDir, "${spec.name}.part")
-      if (part.exists()) part.delete()
-    }
-  }
-
   private fun writeFileAtomic(target: File, content: String) {
     val tmp = File(target.parentFile, "${target.name}.tmp")
     tmp.writeText(content, Charsets.UTF_8)
@@ -644,5 +651,112 @@ object AndroidGlmManager {
       stateFile.delete()
     }
     return freed
+  }
+}
+
+/** Process 層級之 GLMs 下載協調器：短暫切換 App（如查看簡訊認證碼）或旋轉螢幕時不會中斷下載。 */
+object GlmDownloadCoordinator {
+  data class UiState(
+    val downloading: Boolean = false,
+    val progress: GlmDownloadProgress? = null,
+    val statusMessage: String? = null,
+    val completedSeq: Long = 0L,
+  )
+
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private val executor =
+    Executors.newSingleThreadExecutor { r ->
+      Thread(r, "ruhi-glm-dl").apply { isDaemon = true }
+    }
+  private val pauseFlag = AtomicBoolean(false)
+  private val listeners = CopyOnWriteArrayList<(UiState) -> Unit>()
+  @Volatile private var currentState = UiState()
+
+  fun state(): UiState = currentState
+
+  fun addListener(listener: (UiState) -> Unit) {
+    listeners.add(listener)
+    mainHandler.post { listener(currentState) }
+  }
+
+  fun removeListener(listener: (UiState) -> Unit) {
+    listeners.remove(listener)
+  }
+
+  private fun publish(next: UiState) {
+    currentState = next
+    mainHandler.post {
+      for (l in listeners) {
+        l(next)
+      }
+    }
+  }
+
+  fun clearMessage() {
+    if (!currentState.downloading && currentState.statusMessage != null) {
+      publish(currentState.copy(statusMessage = null))
+    }
+  }
+
+  fun pause() {
+    if (!currentState.downloading) return
+    pauseFlag.set(true)
+    publish(currentState.copy(statusMessage = "正在暫停下載（保留已下載進度）…"))
+  }
+
+  fun startOrResume(
+    context: Context,
+    manifest: GlmManifest,
+    wifiOnly: Boolean,
+  ) {
+    if (currentState.downloading) return
+    val appCtx = context.applicationContext
+    pauseFlag.set(false)
+    publish(
+      currentState.copy(
+        downloading = true,
+        progress = null,
+        statusMessage = null,
+      )
+    )
+    executor.execute {
+      val dataDir = RuhiAssetManager.ensureExtracted(appCtx)
+      val res =
+        AndroidGlmManager.downloadAndInstall(
+          context = appCtx,
+          dataDir = dataDir,
+          manifest = manifest,
+          wifiOnly = wifiOnly,
+          isCancelled = { pauseFlag.get() },
+          onProgress = { prog ->
+            publish(currentState.copy(downloading = true, progress = prog))
+          },
+        )
+      if (res.isSuccess) {
+        RuhiPrefs.update(appCtx) {
+          it.copy(
+            enableNeuralReranker = true,
+            glmReloadEpoch = it.glmReloadEpoch + 1L,
+          )
+        }
+        publish(
+          UiState(
+            downloading = false,
+            progress = null,
+            statusMessage = "模型下載與 SHA-256 校驗完成，已啟用雙專家語意分析師！",
+            completedSeq = currentState.completedSeq + 1L,
+          )
+        )
+      } else {
+        publish(
+          UiState(
+            downloading = false,
+            progress = null,
+            statusMessage = res.exceptionOrNull()?.message ?: "下載失敗，請稍後再試。",
+            completedSeq = currentState.completedSeq + 1L,
+          )
+        )
+      }
+    }
   }
 }

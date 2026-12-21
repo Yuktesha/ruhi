@@ -262,4 +262,83 @@ class AndroidGlmManagerTest {
       tmpDir.deleteRecursively()
     }
   }
+
+  @Test
+  fun testPauseCancelPreservesPartialFileForResume() {
+    val payload = ByteArray(256 * 1024) { i -> ((i * 31 + 7) and 0xFF).toByte() }
+    val paused = java.util.concurrent.atomic.AtomicBoolean(false)
+    val seenSecondRange = AtomicReference<String?>(null)
+    val reqCount = AtomicInteger(0)
+
+    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    server.createContext("/rlnm_zh_tw.bin") { exchange ->
+      val n = reqCount.incrementAndGet()
+      val range = exchange.requestHeaders.getFirst("Range")
+      if (n == 1) {
+        exchange.sendResponseHeaders(200, payload.size.toLong())
+        exchange.responseBody.use { out ->
+          val chunk = 64 * 1024
+          out.write(payload, 0, chunk)
+          out.flush()
+          Thread.sleep(150)
+          out.write(payload, chunk, payload.size - chunk)
+          out.flush()
+        }
+      } else {
+        seenSecondRange.set(range)
+        val start = range?.removePrefix("bytes=")?.substringBefore('-')?.toIntOrNull() ?: 0
+        val tail = payload.copyOfRange(start, payload.size)
+        exchange.responseHeaders.add("Content-Range", "bytes $start-${payload.size - 1}/${payload.size}")
+        exchange.sendResponseHeaders(206, tail.size.toLong())
+        exchange.responseBody.use { out ->
+          out.write(tail)
+          out.flush()
+        }
+      }
+    }
+    server.start()
+    val tmpDir = Files.createTempDirectory("ruhi_glm_pause").toFile()
+    try {
+      val port = server.address.port
+      val manifest =
+        GlmManifest(
+          schemaVersion = 1,
+          glmVersion = "1.0.0",
+          minGlmVersion = "1.0.0",
+          releaseTag = "glm-v1.0.0",
+          packZipFilename = "",
+          downloadBaseUrl = "http://127.0.0.1:$port",
+          files = listOf(GlmFileSpec("rlnm_zh_tw.bin", payload.size.toLong(), sha256Bytes(payload))),
+        )
+      val r1 =
+        AndroidGlmManager.downloadAndInstallCore(
+          dataDir = tmpDir,
+          manifest = manifest,
+          networkGuard = {},
+          isCancelled = { paused.get() },
+          onProgress = { p -> if (p.fileDownloaded > 0L) paused.set(true) },
+          retryBackoffMs = longArrayOf(10L),
+        )
+      assertTrue("first download should pause", r1.isFailure)
+      val partialAfterPause = AndroidGlmManager.partialBytesInDir(tmpDir, manifest)
+      assertTrue("partial file must be preserved on pause (got $partialAfterPause)", partialAfterPause > 0L)
+      assertTrue("partial must be less than full payload", partialAfterPause < payload.size.toLong())
+
+      val r2 =
+        AndroidGlmManager.downloadAndInstallCore(
+          dataDir = tmpDir,
+          manifest = manifest,
+          networkGuard = {},
+          isCancelled = { false },
+          onProgress = {},
+          retryBackoffMs = longArrayOf(10L),
+        )
+      assertTrue("second download should resume and succeed: ${r2.exceptionOrNull()}", r2.isSuccess)
+      assertEquals("bytes=$partialAfterPause-", seenSecondRange.get())
+      assertEquals(sha256Bytes(payload), AndroidGlmManager.sha256File(File(tmpDir, "rlnm_zh_tw.bin")))
+    } finally {
+      server.stop(0)
+      tmpDir.deleteRecursively()
+    }
+  }
 }
