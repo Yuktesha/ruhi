@@ -1072,26 +1072,6 @@ impl TransitionEngine {
             name: "complement_de".to_string(),
         });
 
-        // 趨向補語: 單音節動作/位移動詞 + {來/去/回/進/出/上/下/開/住}
-        let directional = vec![
-            "來", "去", "回", "進", "出", "上", "下", "開", "住",
-        ];
-        let directional_verb_stems = vec![
-            "走", "跑", "跳", "飛", "爬", "滾", "衝", "闖", "搬", "拿", "帶", "送", "寄", "拉",
-            "推", "拖", "抬", "舉", "放", "丟", "扔", "掉", "落", "跌", "站", "坐", "躺", "趴",
-            "蹲", "看", "望", "想", "說", "講", "喊", "叫", "哭", "笑", "吃", "喝", "吞", "吐",
-            "咬", "穿", "脫", "戴", "掛", "貼", "寫", "畫", "記", "算", "查", "找", "買", "賣",
-            "租", "借", "還", "開", "關", "鎖", "綁", "抓", "捉", "握", "抱", "扶", "靠", "頂",
-            "撐", "擋", "蓋", "遮", "藏", "躲", "逃", "追", "趕", "引", "領", "導", "生", "長",
-            "活", "醒", "睡", "進", "出", "回", "過", "上", "下", "起",
-        ];
-        self.grammar_rules.push(GrammarRule {
-            prev_pattern: WordPattern::OneOf(directional_verb_stems.into_iter().map(|s| s.to_string()).collect()),
-            curr_pattern: WordPattern::OneOf(directional.iter().map(|s| s.to_string()).collect()),
-            bonus: 10.0,
-            name: "directional_complement".to_string(),
-        });
-
         // 把字句與被字句 (Disposal & Passive): 把/被 + 名詞性成分(含代詞)
         self.grammar_rules.push(GrammarRule {
             prev_pattern: WordPattern::Exact("把".to_string()),
@@ -1325,17 +1305,6 @@ impl TransitionEngine {
             curr_pattern: WordPattern::OneOf(dual_aspect_zai4_verbs.into_iter().map(|s| s.to_string()).collect()),
             bonus: 20.0,
             name: "dual_aspect_zai_verb_base".to_string(),
-        });
-
-        // 程度讓步副詞「在」前抑制：保留於確定性語境；已於 Wave 2b 消融確認無條件「再 ➔ 單字形容詞」+28.0 會在「在小宇宙」等句型反傷，予以移除
-        let zai4_degree_adjs = vec![
-            "好", "大", "小", "高", "低", "多", "少", "快", "慢", "難", "遠", "近", "久", "強", "貴", "忙", "累", "苦", "痛", "怎麼",
-        ];
-        self.grammar_rules.push(GrammarRule {
-            prev_pattern: WordPattern::Exact("在".to_string()),
-            curr_pattern: WordPattern::OneOf(zai4_degree_adjs.into_iter().map(|s| s.to_string()).collect()),
-            bonus: -28.0,
-            name: "anti_zai4_prep_before_degree_adj".to_string(),
         });
 
         // 杜絕介詞「在」接「來/來做/來看/試試/看看/想想/決定」劫掠副詞「再」 (防「在來」劫掠「再來」)
@@ -2491,15 +2460,6 @@ impl TransitionEngine {
 
     /// 初始化方位詞構式、關聯副詞、補語構式與「象/相/像」消歧義規則 (Constructions & Xiang Disambiguation)
     pub(crate) fn init_construction_and_xiang_rules(&mut self) {
-        let classifiers = vec![
-            "個", "位", "隻", "條", "把", "次", "回", "種", "件", "份", "句", "篇",
-            "本", "張", "塊", "間", "棟", "輛", "台", "架", "支", "枝",
-            "朵", "匹", "頭", "尾", "顆", "粒", "片", "杯", "碗", "盤",
-            "部", "座", "所", "家", "款", "項", "套", "組", "段", "幢",
-            "艘", "幅", "首", "尊", "面", "扇", "門", "臺", "冊",
-            "堂", "列", "班", "口",
-        ];
-
         // 1. 方位後置詞構式: 實詞(非方位詞與時間名詞「時」「實」本身) + {裡/外/內/中/上/下/前/後/旁/之中/裡面/外面/中間/底下/身上/手裡/心裡/心中}
         let locatives = vec![
             "裡", "外", "內", "中", "上", "下", "前", "後", "旁", "決心", "信念", "信心", "意志",
@@ -2998,12 +2958,6 @@ impl TransitionEngine {
             bonus: 20.0,
             name: "yue_predicate".to_string(),
         });
-        self.grammar_rules.push(GrammarRule {
-            prev_pattern: WordPattern::ContentWord,
-            curr_pattern: WordPattern::Exact("越".to_string()),
-            bonus: 16.0,
-            name: "content_yue".to_string(),
-        });
 
         // 3. 繫詞與分裂焦點構式: 的 + 是 (奇妙的是、重要的是、選的是、說的是、看的是、要的是、指的是)
         self.grammar_rules.push(GrammarRule {
@@ -3076,17 +3030,6 @@ impl TransitionEngine {
             curr_pattern: WordPattern::Exact("隊".to_string()),
             bonus: -35.0,
             name: "anti_ge_bare_dui4_team".to_string(),
-        });
-
-        // 4. 量詞 + 時間量詞 (一個鐘頭、半個小時、幾分鐘、兩天、三個月)
-        let time_nouns = vec![
-            "鐘頭", "小時", "分鐘", "天", "年", "週", "周", "秒", "禮拜", "個月",
-        ];
-        self.grammar_rules.push(GrammarRule {
-            prev_pattern: WordPattern::OneOf(classifiers.iter().map(|s| s.to_string()).collect()),
-            curr_pattern: WordPattern::OneOf(time_nouns.iter().map(|s| s.to_string()).collect()),
-            bonus: 22.0,
-            name: "classifier_time_noun".to_string(),
         });
 
         // 5. 指示詞 + 情態副詞 (那會、這會、怎麼會)
@@ -4057,15 +4000,6 @@ impl TransitionEngine {
             bonus: -28.0,
             name: "anti_resign_ci2_before_lexical_head".to_string(),
         });
-        let ci2_resign_complements = vec![
-            "職", "去", "呈", "行", "別", "世", "退", "官", "謝", "工", "掉", "了",
-        ];
-        self.grammar_rules.push(GrammarRule {
-            prev_pattern: WordPattern::Exact("辭".to_string()),
-            curr_pattern: WordPattern::OneOf(ci2_resign_complements.iter().map(|s| s.to_string()).collect()),
-            bonus: 30.0,
-            name: "resign_or_depart_ci2_complement".to_string(),
-        });
         self.grammar_rules.push(GrammarRule {
             prev_pattern: WordPattern::Exact("詞".to_string()),
             curr_pattern: WordPattern::OneOf(vec![
@@ -4961,15 +4895,6 @@ impl TransitionEngine {
             bonus: 35.0,
             name: "yingyu_modal_preposition_target".to_string(),
         });
-        let relational_predicates = vec![
-            "同步", "一致", "相符", "相同", "配合", "接軌", "對齊", "結合", "相容", "連動",
-        ];
-        self.grammar_rules.push(GrammarRule {
-            prev_pattern: WordPattern::OneOf(yingyu_relational_targets.iter().map(|s| s.to_string()).collect()),
-            curr_pattern: WordPattern::OneOf(relational_predicates.into_iter().map(|s| s.to_string()).collect()),
-            bonus: 28.0,
-            name: "relational_target_sync_predicate".to_string(),
-        });
         self.grammar_rules.push(GrammarRule {
             prev_pattern: WordPattern::Exact("英語".to_string()),
             curr_pattern: WordPattern::OneOf(vec![
@@ -5080,16 +5005,6 @@ impl TransitionEngine {
             ]),
             bonus: 24.0,
             name: "quantifier_before_modifier_jia_cihui".to_string(),
-        });
-        self.grammar_rules.push(GrammarRule {
-            prev_pattern: WordPattern::Exact("假".to_string()),
-            curr_pattern: WordPattern::OneOf(vec![
-                "詞彙".to_string(), "詞".to_string(), "訊息".to_string(), "新聞".to_string(),
-                "資料".to_string(), "設".to_string(), "如".to_string(), "使".to_string(),
-                "裝".to_string(), "冒".to_string(), "象".to_string(), "借".to_string(),
-            ]),
-            bonus: 28.0,
-            name: "modifier_jia_before_lexical_target".to_string(),
         });
 
         // 30. 判斷感嘆程度構式（「真是太好用了」vs. 嚴禁「真 + 事態」錯誤拼湊）：

@@ -5637,6 +5637,119 @@ fn run_longkan_benchmark(root: &Path) -> serde_json::Value {
     })
 }
 
+fn run_fair_batch(
+    engine: &mut RuhiEngine,
+    tsv_path: &Path,
+    out_tsv: &Path,
+    with_context: bool,
+    use_live_reranker: bool,
+    neural_lambda: f64,
+) {
+    use std::io::{BufRead, BufWriter, Write};
+
+    // 隔離個人快取與有狀態學習層（對齊 Project Key iso.sh 協定）
+    engine.transitions.disabled_rules.insert("cache_lm".to_string());
+    engine.transitions.disabled_rules.insert("topic_cache".to_string());
+    engine.transitions.disabled_rules.insert("gold_lm".to_string());
+    engine.transitions.disabled_rules.insert("user_sem_profile".to_string());
+
+    if use_live_reranker {
+        ruhi::router::neural_reranker::set_runtime_config(true, neural_lambda, 500);
+        if !ruhi::router::neural_reranker::is_sidecar_running() {
+            eprintln!(
+                "錯誤：--use-live-reranker 已啟用，但偵測不到運行中的 ruhi_reranker GPU 側車 Socket！"
+            );
+            std::process::exit(1);
+        }
+        eprintln!(
+            "[fair-batch] live GPU reranker enabled (lambda={neural_lambda:.3}, timeout_ms=500, with_context={with_context})"
+        );
+    } else {
+        engine.transitions.disabled_rules.insert("neural_reranker".to_string());
+        ruhi::router::neural_reranker::set_runtime_config(false, neural_lambda, 35);
+        eprintln!("[fair-batch] pure-core mode (neural_reranker disabled, with_context={with_context})");
+    }
+
+    if let Some(parent) = out_tsv.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let file = fs::File::open(tsv_path).unwrap_or_else(|e| {
+        eprintln!("無法開啟 --fair-batch 檔案 `{}`: {}", tsv_path.display(), e);
+        std::process::exit(1);
+    });
+    let out_file = fs::File::create(out_tsv).unwrap_or_else(|e| {
+        eprintln!("無法建立 --out-tsv 檔案 `{}`: {}", out_tsv.display(), e);
+        std::process::exit(1);
+    });
+    let reader = std::io::BufReader::new(file);
+    let mut writer = BufWriter::new(out_file);
+    writeln!(writer, "id\tpred\tlatency_us").unwrap();
+
+    let dag_builder = LatticeDAG::new(&engine.lexicon);
+    let mut count = 0usize;
+    let bad_syls = 0usize;
+    let t_all = Instant::now();
+
+    for (line_idx, line_res) in reader.lines().enumerate() {
+        let line = line_res.unwrap();
+        if line_idx == 0 {
+            continue;
+        }
+        if line.is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() < 6 {
+            eprintln!("警告：第 {} 行欄位不足 ({}): {}", line_idx + 1, cols.len(), line);
+            continue;
+        }
+        let id = cols[0];
+        let text_before = cols[3].trim();
+        let zhuyin = cols[5];
+        let syl_strs: Vec<&str> = zhuyin.split_whitespace().collect();
+        let mut syls = Vec::with_capacity(syl_strs.len());
+        for s in &syl_strs {
+            match HsuSyllable::from_bopomofo_display(s) {
+                Some(h) => syls.push(h),
+                None => {
+                    eprintln!("錯誤：id={id} 無法解析音節 `{s}`");
+                    std::process::exit(1);
+                }
+            }
+        }
+        let prefix_opt = if with_context && !text_before.is_empty() {
+            Some(text_before)
+        } else {
+            None
+        };
+        let t0 = Instant::now();
+        let dag = dag_builder.build_dag(&syls, true);
+        let _guard = ruhi::router::neural_reranker::ScopedContextPrefix::with_prefix(prefix_opt);
+        let (nodes, _) = engine.router.solve_best_path_with_prefix(
+            syls.len(),
+            &dag,
+            Some(&mut engine.transitions),
+            prefix_opt,
+        );
+        let elapsed_us = t0.elapsed().as_micros() as u64;
+        let pred: String = nodes.iter().map(|n| n.word.as_str()).collect();
+        writeln!(writer, "{id}\t{pred}\t{elapsed_us}").unwrap();
+        count += 1;
+        if count % 1000 == 0 {
+            eprintln!(
+                "[fair-batch] {count} 句完成 (耗時 {:.1}s, bad_syls={bad_syls})",
+                t_all.elapsed().as_secs_f64()
+            );
+        }
+    }
+    writer.flush().unwrap();
+    eprintln!(
+        "[fair-batch] 全部完成：共 {count} 句，bad_syls={bad_syls}，總耗時 {:.2}s -> {}",
+        t_all.elapsed().as_secs_f64(),
+        out_tsv.display()
+    );
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let root = resolve_ruhi_root();
@@ -5698,6 +5811,10 @@ fn main() {
     let mut gold_auto_route = false;
     let mut confirm_final_blind_test = false;
     let mut commit_override: Option<String> = None;
+    let mut fair_batch_path: Option<PathBuf> = None;
+    let mut out_tsv_path: Option<PathBuf> = None;
+    let mut with_context = false;
+    let mut use_live_reranker = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -5870,10 +5987,42 @@ fn main() {
                 confirm_final_blind_test = true;
                 i += 1;
             }
+            "--fair-batch" if i + 1 < args.len() => {
+                fair_batch_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--out-tsv" if i + 1 < args.len() => {
+                out_tsv_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--with-context" => {
+                with_context = true;
+                i += 1;
+            }
+            "--use-live-reranker" => {
+                use_live_reranker = true;
+                i += 1;
+            }
             _ => {
                 i += 1;
             }
         }
+    }
+
+    if let Some(ref fair_path) = fair_batch_path {
+        let out_p = out_tsv_path.clone().unwrap_or_else(|| {
+            eprintln!("錯誤：--fair-batch 必須搭配 --out-tsv <path> 使用。");
+            std::process::exit(1);
+        });
+        run_fair_batch(
+            &mut engine,
+            fair_path,
+            &out_p,
+            with_context,
+            use_live_reranker,
+            neural_lambda,
+        );
+        return;
     }
 
     if let Some((ref corpus_txt, ref out_jsonl)) = dump_train_nbest {
@@ -6160,6 +6309,87 @@ fn main() {
                 .join(", ")
         );
         ruhi::router::gold_lm::set_global_eval_override(Some(analyst));
+    }
+
+    if use_live_reranker {
+        if set_name != "dev" {
+            eprintln!("錯誤：--use-live-reranker 僅允許搭配 `--set dev` 或 `--fair-batch` 使用！");
+            std::process::exit(1);
+        }
+        engine.transitions.disabled_rules.insert("cache_lm".to_string());
+        engine.transitions.disabled_rules.insert("topic_cache".to_string());
+        engine.transitions.disabled_rules.insert("gold_lm".to_string());
+        engine.transitions.disabled_rules.insert("user_sem_profile".to_string());
+        ruhi::router::neural_reranker::set_runtime_config(true, neural_lambda, 500);
+        if !ruhi::router::neural_reranker::is_sidecar_running() {
+            eprintln!("錯誤：--use-live-reranker 已啟用，但偵測不到運行中的 ruhi_reranker GPU 側車 Socket！");
+            std::process::exit(1);
+        }
+        eprintln!(
+            "[dev-live] 單執行緒執行本機 GPU ruhi_reranker 評測 ({} 句, lambda={neural_lambda:.3}, timeout_ms=500)...",
+            compiled.len()
+        );
+        let dag_builder = LatticeDAG::new(&engine.lexicon);
+        let mut total_chars = 0usize;
+        let mut total_errors = 0usize;
+        let mut exact_match = 0usize;
+        let mut lats: Vec<u64> = Vec::with_capacity(compiled.len());
+        let t_all = Instant::now();
+        for (idx, cs) in compiled.iter().enumerate() {
+            let t0 = Instant::now();
+            let dag = dag_builder.build_dag(&cs.syllables, true);
+            let (nodes, _) = engine.router.solve_best_path(
+                cs.syllables.len(),
+                &dag,
+                Some(&mut engine.transitions),
+            );
+            lats.push(t0.elapsed().as_micros() as u64);
+            let pred: String = nodes.iter().map(|n| n.word.as_str()).collect();
+            let errs = char_levenshtein(&pred, &cs.item.text);
+            total_chars += cs.item.text.chars().count();
+            total_errors += errs;
+            if errs == 0 {
+                exact_match += 1;
+            }
+            if (idx + 1) % 1000 == 0 {
+                eprintln!(
+                    "[dev-live] {}/{} 句 (目前 CER={:.4}%, err={total_errors}, {:.1}s)",
+                    idx + 1,
+                    compiled.len(),
+                    total_errors as f64 / total_chars.max(1) as f64 * 100.0,
+                    t_all.elapsed().as_secs_f64()
+                );
+            }
+        }
+        lats.sort_unstable();
+        let p50_ms = lats.get(lats.len() / 2).copied().unwrap_or(0) as f64 / 1000.0;
+        let p95_ms = lats.get(lats.len() * 95 / 100).copied().unwrap_or(0) as f64 / 1000.0;
+        let cer = total_errors as f64 / total_chars.max(1) as f64;
+        let acc = exact_match as f64 / compiled.len().max(1) as f64;
+        let out_json = json!({
+            "dataset": "dev",
+            "mode": "live_gpu_reranker",
+            "neural_lambda": neural_lambda,
+            "total_sentences": compiled.len(),
+            "total_chars": total_chars,
+            "total_char_errors": total_errors,
+            "cer": cer,
+            "cer_percent": format!("{:.4}%", cer * 100.0),
+            "exact_match_sentences": exact_match,
+            "sentence_accuracy": acc,
+            "sentence_accuracy_percent": format!("{:.2}%", acc * 100.0),
+            "p50_ms": p50_ms,
+            "p95_ms": p95_ms,
+            "elapsed_secs": t_all.elapsed().as_secs_f64(),
+        });
+        if let Some(ref p) = out_path {
+            if let Some(parent) = p.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::write(p, serde_json::to_string_pretty(&out_json).unwrap());
+        }
+        println!("{}", serde_json::to_string_pretty(&out_json).unwrap());
+        return;
     }
 
     // 評估語料不公開：輸出報告預設不含句子原文；僅 dev 集可加 `--with-text` 於本機做錯誤分析（test 與 typing_tw 集一律遮蔽）

@@ -1696,9 +1696,9 @@ pub fn is_plausible_latin_name_for_homocode(raw: &str) -> bool {
     true
 }
 
-/// Phase 2 拓撲結構 III：單一大寫切分同碼詞（如 `Amad` ⇄ `A沒`）之雙向語境仲裁。
-/// 僅在命名／人物稱謂／強名詞後語境且尾音節未與右側組合成合法雙字詞時，將 `A沒` 還原為 `Amad`；
-/// 在 `有A沒有B`、`朋友A沒來`、`有A沒？` 等動詞或並列結構下嚴格維持 `A沒`。
+/// Phase 2 拓撲結構 III：單一大寫切分同碼詞（如 `Amad` ⇄ `A沒`）之雙向語境仲裁（離線極簡保底）。
+/// 線上模式優先由 `BiSem-70M v3` (`RNC1`) 雙向語意分析師仲裁；本函式僅保留音位結構濾網與極簡結構語素保底，
+/// 退休舊版 99 項窮舉式職業／稱謂／右側名詞硬編碼清單。
 pub fn should_arbitrate_single_upper_split_to_latin(
     raw: &str,
     left_ctx: &str,
@@ -1711,28 +1711,15 @@ pub fn should_arbitrate_single_upper_split_to_latin(
         return false;
     }
     let left_trim = left_ctx.trim_end();
-    const NAMING_CUES: &[&str] = &[
-        "人名", "性名", "文名", "市場名", "名字", "名叫", "名為", "小名", "本名", "藝名", "筆名",
-        "原名", "化名", "乳名", "洋名", "叫做", "叫作", "稱為", "稱作", "綽號", "暱稱",
-    ];
-    const PERSON_ROLE_CUES: &[&str] = &[
-        "男孩", "女孩", "男生", "女生", "青年", "少年", "男子", "女子", "先生", "小姐", "女士",
-        "紳士", "朋友", "同學", "同事", "老師", "教授", "博士", "醫生", "醫師", "律師", "立委",
-        "總統", "部長", "市長", "作家", "歌手", "演員", "導演", "選手", "主角", "角色", "男友",
-        "女友", "男朋友", "女朋友", "太太", "妻子", "丈夫", "老公", "老婆", "兒子", "女兒",
-        "哥哥", "弟弟", "姊姊", "姐姐", "妹妹", "室友", "鄰居", "夥伴", "搭檔",
-    ];
+    const NAMING_SUFFIXES: &[&str] = &["名叫", "名為", "叫做", "叫作", "稱為", "稱作"];
     const STRONG_NOMINAL_RIGHT: &[&str] = &[
-        "是個", "是一位", "是位", "也是個", "也是一位", "這個字裡", "這個字中", "這字裡", "這字中",
-        "這個詞裡", "這個詞中",
+        "是個", "是一位", "是位", "這個字", "這字", "這個詞", "這詞",
     ];
-    const NON_VERB_RIGHT: &[&str] = &[
-        "和", "與", "跟", "及", "的", "是", "很", "也", "都", "還", "就", "一起", "這個", "這位",
-        "那位", "本人", "自己",
-    ];
+    const NON_VERB_RIGHT: &[&str] = &["和", "與", "跟", "及", "的", "是", "很", "也", "都", "一起"];
 
-    let left_naming = NAMING_CUES.iter().any(|&c| left_trim.ends_with(c));
-    let left_person_role = PERSON_ROLE_CUES.iter().any(|&c| left_trim.ends_with(c));
+    let left_naming = left_trim.ends_with('名')
+        || NAMING_SUFFIXES.iter().any(|&c| left_trim.ends_with(c));
+    let left_person_head = left_trim.ends_with(['孩', '生', '年', '友']);
     let right_strong_nominal = tail_char == '沒'
         && STRONG_NOMINAL_RIGHT
             .iter()
@@ -1744,7 +1731,7 @@ pub fn should_arbitrate_single_upper_split_to_latin(
 
     right_strong_nominal
         || (left_naming && (at_clause_boundary || !right_after_tail.is_empty()))
-        || (left_person_role && right_non_verb_or_boundary)
+        || (left_person_head && right_non_verb_or_boundary)
 }
 
 #[cfg(test)]

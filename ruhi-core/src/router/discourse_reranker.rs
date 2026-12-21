@@ -132,15 +132,20 @@ const HUMAN_ROLE_CUES: &[&str] = &[
     "人選",
 ];
 
-const INANIMATE_COMPLEMENT_NOUNS: &[&str] = &[
-    "世界", "音根", "香蕉皮", "表達", "依據", "子音", "母音", "客體", "物質", "系統", "程式",
-    "軟體", "硬體", "工具", "方法", "方案", "計畫", "計劃", "問題", "現象", "概念", "理論",
-    "原則", "規則", "制度", "法律", "政策", "模型", "架構", "平台", "產品", "商品", "物品",
-    "物件", "東西", "材料", "星球", "宇宙", "本體", "環境", "版本", "形式", "顏色", "結果",
-    "原因", "理念", "行為", "影子", "部分", "部份", "植物", "樹木", "花朵", "森林", "海洋",
-    "河流", "食物", "書籍", "文章", "檔案", "電腦", "手機", "網站", "網頁", "網路", "機器",
-    "電池", "裝置", "設備", "字音", "符號", "詞彙", "字詞", "答案", "結論", "證據", "基礎",
-    "條件", "過程", "媒介", "橋樑", "機制",
+/// 共用核心無生名詞／器物載體（去重後供補語、先行詞與跨句追蹤共用）
+const CORE_INANIMATE_NOUNS: &[&str] = &[
+    "系統", "程式", "軟體", "硬體", "工具", "方法", "方案", "問題", "現象", "模型", "架構",
+    "模組", "演算法", "資料庫", "伺服器", "引擎", "網站", "網頁", "機器", "裝置", "設備",
+    "電腦", "手機", "檔案", "文章", "書籍", "產品", "電池", "版本", "形式", "宇宙", "本體",
+    "理念", "行為", "物質", "客體", "星球", "子音", "食物",
+];
+
+const INANIMATE_COMPLEMENT_EXTRAS: &[&str] = &[
+    "世界", "表達", "依據", "母音", "計畫", "計劃", "概念", "理論", "原則", "規則", "制度",
+    "法律", "政策", "平台", "商品", "物品", "物件", "東西", "材料", "環境", "顏色", "結果",
+    "原因", "影子", "部分", "部份", "植物", "樹木", "花朵", "森林", "海洋", "河流", "網路",
+    "字音", "符號", "詞彙", "字詞", "答案", "結論", "證據", "基礎", "條件", "過程", "媒介",
+    "橋樑", "機制",
 ];
 
 const INANIMATE_PREDICATE_CUES: &[&str] = &[
@@ -148,7 +153,7 @@ const INANIMATE_PREDICATE_CUES: &[&str] = &[
     "轉變成", "聯結", "連結", "助益", "運作", "運行", "包含", "含有", "具有", "提供", "支援",
     "採用", "基於", "屬於", "位於", "儲存", "消耗", "發光", "發熱", "融化", "蒸發", "燃燒",
     "損壞", "故障", "上市", "推出", "代表著", "指的", "是指", "表達", "變成一", "隨著",
-    "帶領", "產生", "被舉得", "無怨無悔", "往上昇", "意指", "的意思",
+    "帶領", "產生", "意指", "的意思",
 ];
 
 const HUMAN_PREDICATE_CUES: &[&str] = &[
@@ -236,15 +241,12 @@ const BA_JIANG_INANIMATE_PREDS: &[&str] = &[
     "解釋", "解視", "打開", "開啟", "放進", "放入", "關閉", "刪除", "保存",
 ];
 
-const INANIMATE_ANTECEDENTS: &[&str] = &[
-    "偈子", "版本", "物體", "行星", "星球", "行動", "反作用力", "軟體", "系統", "程式",
-    "工具", "方法", "方案", "問題", "現象", "電腦", "手機", "檔案", "裝置", "機器", "食物",
-    "玩具", "文章", "書籍", "宇宙", "本體", "理念", "行為", "知識", "神經纖維", "神經細胞",
-    "香蕉皮", "音根", "子音", "客體", "物質", "衣服", "法門", "形式", "模型", "架構", "模組",
-    "演算法", "資料庫", "伺服器", "快取", "引擎", "視窗", "介面", "精神食糧", "必要條件",
+const INANIMATE_ANTECEDENT_EXTRAS: &[&str] = &[
+    "物體", "行星", "行動", "反作用力", "玩具", "知識", "衣服", "法門", "快取", "視窗",
+    "介面", "必要條件",
 ];
 
-/// 跨句前文補充無生／技術載體先行詞，供跨句「它」指代消歧使用（僅限具體器物／軟體／媒體載體，排除廣泛抽象名詞以免誤傷下句）
+/// 跨句前文補充無生／技術載體先行詞（僅限具體器物／軟體／媒體載體，排除廣泛抽象名詞以免誤傷下句）
 const CROSS_SENTENCE_INANIMATE_CUES: &[&str] = &[
     "伺服器", "資料庫", "演算法", "框架", "套件", "模組", "服務", "引擎", "輸入法", "晶片",
     "硬碟", "記憶體", "螢幕", "鍵盤", "滑鼠", "耳機", "相機", "汽車", "車輛", "大樓", "建築",
@@ -988,7 +990,8 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
         let copula_human_np = starts_copula && contains_any_substr(&copula_window, HUMAN_ROLE_CUES);
         let copula_inanimate_np = starts_copula
             && !copula_human_np
-            && contains_any_substr(&copula_window, INANIMATE_COMPLEMENT_NOUNS);
+            && (contains_any_substr(&copula_window, CORE_INANIMATE_NOUNS)
+                || contains_any_substr(&copula_window, INANIMATE_COMPLEMENT_EXTRAS));
 
         // 性別名詞不對稱防護：僅當女性／男性／配偶名詞位於 p_idx 左側或為 p_idx 直接繫詞表語時才計入主體性別，
         // 避免右側賓語「小女孩／男孩」反向覆寫主詞代詞
@@ -1209,7 +1212,8 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
         {
             human_evidence += 2.0;
         }
-        let has_left_inanimate_antecedent = contains_any_substr(&left_full, INANIMATE_ANTECEDENTS);
+        let has_left_inanimate_antecedent = contains_any_substr(&left_full, CORE_INANIMATE_NOUNS)
+            || contains_any_substr(&left_full, INANIMATE_ANTECEDENT_EXTRAS);
         let is_animate_pred = !is_de_poss
             && (contains_any_substr(&right_ctx, ANIMATE_PREDICATE_CUES)
                 || contains_any_substr(&pred_window, ANIMATE_PREDICATE_CUES));

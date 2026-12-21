@@ -141,17 +141,6 @@ impl WordDispatchTable {
 }
 
 impl TransitionEngine {
-    pub(crate) fn is_repeatable_action_verb(w: &str) -> bool {
-        matches!(
-            w,
-            "點擊" | "點選" | "按壓" | "按下" | "執行" | "觸發" | "測試" | "呼叫"
-                | "發送" | "傳送" | "讀取" | "寫入" | "更新" | "輸入" | "輸出" | "搜尋"
-                | "查詢" | "計算" | "連線" | "重試" | "滾動" | "滑動" | "切換" | "載入"
-                | "儲存" | "刷新" | "編譯" | "檢查" | "掃描" | "跳轉" | "移動" | "啟動"
-                | "開啟" | "關閉" | "選取" | "勾選" | "框選" | "圈選" | "拜訪" | "造訪"
-                | "練習" | "嘗試" | "呼吸" | "閃爍" | "震動" | "跳動" | "循環" | "迭代"
-        )
-    }
 
     pub(crate) fn is_verbal_numeral(w: &str) -> bool {
         matches!(
@@ -212,31 +201,6 @@ impl TransitionEngine {
         false
     }
 
-    pub(crate) fn is_pseudo_cleft_focus_verb(w: &str) -> bool {
-        let is_core = |s: &str| {
-            matches!(
-                s,
-                "選" | "買" | "賣" | "看" | "聽" | "讀" | "寫" | "說" | "講" | "問"
-                    | "答" | "要" | "想" | "做" | "吃" | "喝" | "穿" | "玩" | "用" | "找"
-                    | "求" | "談" | "開" | "學" | "教" | "考" | "比" | "拼" | "靠" | "憑"
-                    | "缺" | "怕" | "愛" | "指" | "投" | "盼" | "爭" | "護" | "守" | "救"
-                    | "挑" | "換" | "改" | "修" | "調" | "算" | "猜" | "記" | "認" | "懂"
-                    | "信"
-            )
-        };
-        if is_core(w) {
-            return true;
-        }
-        if w.chars().count() == 2 {
-            let mut cs = w.chars();
-            let c0 = cs.next().unwrap();
-            let c1 = cs.next().unwrap().to_string();
-            if matches!(c0, '不' | '沒' | '最' | '只' | '所' | '真') && is_core(&c1) {
-                return true;
-            }
-        }
-        false
-    }
 
     /// 因式分解指代／數詞前綴槽位：`[這 / 那 / 哪 / 每 / 某 / 各 / 該 / 本 / 全 / 整 / 另 / 另一 / 好幾 / 一..十 / 兩 / 幾 / 多 / 數 / 半 / 單 / 雙]`
     pub(crate) fn is_det_or_num_prefix(w: &str) -> bool {
@@ -272,114 +236,18 @@ impl TransitionEngine {
         false
     }
 
-    /// 因式分解分離複合動趨構式之動作動詞槽位：`[拿/掏/取/抽/抓/拔/找/翻/想/看/聽/提/交/寄/送/買/帶/領/走/跑/衝/跳/爬/飛/搬/抬/扛/端/推/拉/放/裝/塞]`
-    pub(crate) fn is_directional_action_verb(w: &str) -> bool {
-        matches!(
-            w,
-            "拿" | "掏" | "取" | "抽" | "抓" | "拔" | "找" | "翻" | "想" | "看" | "聽" | "提"
-                | "交" | "寄" | "送" | "買" | "帶" | "領" | "走" | "跑" | "衝" | "跳" | "爬"
-                | "飛" | "搬" | "抬" | "扛" | "端" | "推" | "拉" | "放" | "裝" | "塞" | "丟"
-                | "扔" | "倒" | "盛" | "舀"
-        )
-    }
 
-    /// 因式分解分離複合動趨構式之內層趨向詞素槽位：`[出/進/回/上/下/過/起]`
-    pub(crate) fn is_inner_directional_morpheme(w: &str) -> bool {
-        matches!(w, "出" | "進" | "回" | "上" | "下" | "過" | "起")
-    }
 
-    /// 判斷單一雙字節點是否為因式分解 `[動作動詞 V] × [內層趨向詞素 出/進/回/上/下/過/起]`（如：拿出、掏出、走出、提出、買回、帶回、走進、跑進、搬上、搬下）
-    #[inline]
-    pub(crate) fn is_factorized_v_dir_compound(w: &str) -> bool {
-        let mut it = w.char_indices();
-        if let (Some((0, _)), Some((idx1, _))) = (it.next(), it.next()) {
-            if it.next().is_none() {
-                return Self::is_directional_action_verb(&w[..idx1])
-                    && Self::is_inner_directional_morpheme(&w[idx1..]);
-            }
-        }
-        false
-    }
 
-    pub(crate) fn is_coding_stem_prefix(w: &str) -> bool {
-        matches!(
-            w,
-            "注音" | "拼音" | "倉頡" | "行列" | "大易" | "龍龕" | "編碼" | "組字"
-                | "按鍵" | "檢索" | "縮略" | "輸入" | "區位" | "字元" | "位元"
-                | "內" | "外" | "頭" | "首" | "尾" | "末" | "亂" | "密" | "錯" | "誤"
-        )
-    }
 
-    pub(crate) fn is_strict_coding_system_noun(w: &str) -> bool {
-        matches!(
-            w,
-            "注音" | "拼音" | "倉頡" | "行列" | "大易" | "龍龕" | "編碼" | "組字"
-                | "按鍵" | "檢索" | "縮略" | "區位" | "字元" | "位元"
-        )
-    }
 
-    pub(crate) fn is_investigative_verb(w: &str) -> bool {
-        matches!(
-            w,
-            "檢查" | "查看" | "檢視" | "調查" | "追查" | "清查" | "查明" | "查出"
-                | "探究" | "研究" | "分析" | "找出" | "釐清" | "解釋" | "說明"
-                | "了解" | "瞭解" | "確認"
-        )
-    }
 
-    pub(crate) fn is_cause_noun(w: &str) -> bool {
-        matches!(w, "原因" | "起因" | "成因" | "主因" | "根因" | "緣故" | "緣由")
-    }
 
-    pub(crate) fn is_degree_adverb_modifier(w: &str) -> bool {
-        matches!(
-            w,
-            "好" | "超" | "真" | "太" | "挺" | "蠻" | "很" | "更" | "最"
-                | "非常" | "特別" | "實在" | "真是" | "超級"
-        )
-    }
 
-    pub(crate) fn is_sentence_boundary_or_punct(w: &str) -> bool {
-        w.is_empty()
-            || w.chars().all(|c| {
-                c.is_ascii_punctuation()
-                    || matches!(
-                        c,
-                        '，' | '。' | '！' | '？' | '；' | '：' | '、' | '…' | '—' | '～'
-                            | '（' | '）' | '「' | '」' | '『' | '』' | '《' | '》'
-                    )
-            })
-    }
 
-    pub(crate) fn is_modal_or_punctuation_node(w: &str) -> bool {
-        matches!(
-            w,
-            "的" | "耶" | "喔" | "哦" | "啦" | "吧" | "啊" | "呀" | "呢" | "嗎"
-                | "！" | "？" | "，" | "。" | "…" | "～" | "；" | "：" | "、"
-                | "」" | "）" | "』" | "》"
-        ) || w.chars().all(|c| c.is_ascii_punctuation())
-    }
 
-    pub(crate) fn is_zan_bound_suffix(w: &str) -> bool {
-        matches!(w, "成" | "助" | "同" | "賞" | "許" | "美" | "嘆")
-    }
 
-    pub(crate) fn is_spatial_enclosure_suffix(w: &str) -> bool {
-        matches!(w, "中" | "裡" | "內" | "上")
-            || w.ends_with('中')
-            || w.ends_with('裡')
-            || w.ends_with('內')
-            || w.ends_with('上')
-    }
 
-    pub(crate) fn is_key_press_action_morpheme(w: &str) -> bool {
-        matches!(
-            w,
-            "下" | "鍵" | "鈕" | "住" | "著" | "了"
-                | "shift" | "ctrl" | "alt" | "enter" | "tab"
-                | "Shift" | "Ctrl" | "Alt" | "Enter" | "Tab"
-        )
-    }
 
     /// 階層式集合槽位構式引擎 (Hierarchical Slot-Set Construction Engine)
     /// 支援 `[A] → [B] → [({C} → {D})]`、`[ 大 X 特 X ]`、`[更常 + 動詞]` 與 `[X] 與 [Y]` 對比並列連詞之左向回溯與右向 DAG 預看評估
@@ -515,18 +383,6 @@ impl TransitionEngine {
         ) || matches!(w.chars().last(), Some('雨' | '雪' | '風' | '霧' | '霜' | '雹' | '雷' | '陽' | '光'))
     }
 
-    #[inline(always)]
-    fn is_rai_numeral_entry(w: &str) -> bool {
-        WordPattern::is_numeric_token(w)
-            || (!w.is_empty()
-                && w.chars().all(|c| {
-                    matches!(
-                        c,
-                        '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十'
-                            | '廿' | '卅' | '百' | '零' | '〇'
-                    )
-                }))
-    }
 
 
 
@@ -573,13 +429,189 @@ impl TransitionEngine {
     }
 
 
+
+    pub(crate) fn is_coding_stem_prefix(w: &str) -> bool {
+        matches!(
+            w,
+            "注音" | "拼音" | "倉頡" | "行列" | "大易" | "龍龕" | "編碼" | "組字"
+                | "按鍵" | "檢索" | "縮略" | "輸入" | "區位" | "字元" | "位元"
+                | "內" | "外" | "頭" | "首" | "尾" | "末" | "亂" | "密" | "錯" | "誤"
+        )
+    }
+
+    pub(crate) fn is_strict_coding_system_noun(w: &str) -> bool {
+        matches!(
+            w,
+            "注音" | "拼音" | "倉頡" | "行列" | "大易" | "龍龕" | "編碼" | "組字"
+                | "按鍵" | "檢索" | "縮略" | "區位" | "字元" | "位元"
+        )
+    }
+
+    pub(crate) fn is_cause_noun(w: &str) -> bool {
+        matches!(w, "原因" | "起因" | "成因" | "主因" | "根因" | "緣故" | "緣由")
+    }
+
+    pub(crate) fn is_investigative_verb(w: &str) -> bool {
+        matches!(
+            w,
+            "檢查" | "查看" | "檢視" | "調查" | "追查" | "清查" | "查明" | "查出"
+                | "探究" | "研究" | "分析" | "找出" | "釐清" | "解釋" | "說明"
+                | "了解" | "瞭解" | "確認"
+        )
+    }
+
+    pub(crate) fn is_sentence_boundary_or_punct(w: &str) -> bool {
+        w.is_empty()
+            || w.chars().all(|c| {
+                c.is_ascii_punctuation()
+                    || matches!(
+                        c,
+                        '，' | '。' | '！' | '？' | '；' | '：' | '、' | '…' | '—' | '～'
+                            | '（' | '）' | '「' | '」' | '『' | '』' | '《' | '》'
+                    )
+            })
+    }
+
+    pub(crate) fn is_degree_adverb_modifier(w: &str) -> bool {
+        matches!(
+            w,
+            "好" | "超" | "真" | "太" | "挺" | "蠻" | "很" | "更" | "最"
+                | "非常" | "特別" | "實在" | "真是" | "超級"
+        )
+    }
+
+    pub(crate) fn is_modal_or_punctuation_node(w: &str) -> bool {
+        matches!(
+            w,
+            "的" | "耶" | "喔" | "哦" | "啦" | "吧" | "啊" | "呀" | "呢" | "嗎"
+                | "！" | "？" | "，" | "。" | "…" | "～" | "；" | "：" | "、"
+                | "」" | "）" | "』" | "》"
+        ) || w.chars().all(|c| c.is_ascii_punctuation())
+    }
+
+    pub(crate) fn is_zan_bound_suffix(w: &str) -> bool {
+        matches!(w, "成" | "助" | "同" | "賞" | "許" | "美" | "嘆")
+    }
+
+    #[inline(never)]
+    fn eval_res_topo_28_bopomofo_inspect_praise(&self, ctx: &SubRuleCtx<'_>) -> f64 {
+        let mut bonus = 0.0f64;
+        let prefix_words = ctx.prefix_words;
+        let curr_word = ctx.curr_word;
+        let dag = ctx.dag;
+        let right_nodes_at_end = ctx.right_nodes_at_end;
+        let prev_word = ctx.prev_word;
+        let start_idx = ctx.start_idx;
+        // ── 構式一：注音碼 ([符號／編碼／輸入系統] × [碼]) ──
+        if curr_word == "碼" && Self::is_coding_stem_prefix(prev_word) {
+            bonus += 16.0;
+        } else if curr_word == "馬" && Self::is_strict_coding_system_noun(prev_word) {
+            bonus -= 10.0;
+        }
+
+        // ── 構式二：檢查原因 ([探查／解析動詞] × [原因系名詞] 與 3+1 邊界護欄) ──
+        if Self::is_cause_noun(curr_word) && Self::is_investigative_verb(prev_word) {
+            bonus += 18.0;
+            if right_nodes_at_end.iter().any(|m| matches!(m.word.as_str(), "何在" | "所在" | "為何")) {
+                bonus += 6.0;
+            }
+        }
+        if curr_word == "音" && prev_word.chars().count() >= 3 && prev_word.ends_with('員') {
+            if start_idx >= 1 {
+                if let Some(prev_nodes) = dag.get(&(start_idx - 1)) {
+                    if prev_nodes.iter().any(|m| m.word == "原因") {
+                        bonus -= 18.0;
+                    }
+                }
+            }
+        }
+
+        // ── 構式三：讚， (獨立語句／句尾停頓／程度副詞修飾之「讚」vs 黏著詞素「贊」) ──
+        if matches!(curr_word, "讚" | "贊") {
+            let left_is_zan_boundary = Self::is_sentence_boundary_or_punct(prev_word)
+                || Self::is_degree_adverb_modifier(prev_word);
+            let right_is_zan_boundary = right_nodes_at_end.is_empty()
+                || right_nodes_at_end.iter().any(|m| Self::is_modal_or_punctuation_node(&m.word));
+            if left_is_zan_boundary && right_is_zan_boundary {
+                if curr_word == "讚" {
+                    bonus += 14.0;
+                } else if curr_word == "贊" {
+                    let has_bound_continuation =
+                        right_nodes_at_end.iter().any(|m| Self::is_zan_bound_suffix(&m.word));
+                    if !has_bound_continuation {
+                        bonus -= 10.0;
+                    }
+                }
+            }
+        }
+
+        // ── 構式四：這時候 (護欄殘留「這十後」誤切) ──
+        if curr_word == "十" && matches!(prev_word, "這" | "那" | "有" | "某") {
+            let right_has_single_hou = right_nodes_at_end
+                .iter()
+                .any(|m| m.word == "後" && m.word.chars().count() == 1)
+                && !right_nodes_at_end.iter().any(|m| {
+                    matches!(
+                        m.word.as_str(),
+                        "個" | "天" | "年" | "月" | "日" | "分" | "秒" | "歲" | "點" | "隻" | "條" | "位"
+                    )
+                });
+            let start_has_shihou = dag
+                .get(&start_idx)
+                .map(|nodes| nodes.iter().any(|m| m.word == "時候"))
+                .unwrap_or(false);
+            if right_has_single_hou && start_has_shihou {
+                bonus -= 16.0;
+            }
+        }
+
+        // ── 構式五：在輸入座中按 (處所環綴 [在/於..中/裡/內/上] + 按 搭配動作指標) ──
+        if curr_word == "按" && Self::is_spatial_enclosure_suffix(prev_word) {
+            let left_has_zai_or_yu = prefix_words
+                .iter()
+                .rev()
+                .take(6)
+                .any(|w| w.contains('在') || w.contains('於'));
+            if left_has_zai_or_yu {
+                let right_has_action =
+                    right_nodes_at_end.iter().any(|m| Self::is_key_press_action_morpheme(&m.word));
+                let right_is_empty = right_nodes_at_end.is_empty();
+                if right_has_action {
+                    bonus += 16.0;
+                } else if right_is_empty {
+                    bonus += 10.0;
+                }
+            }
+        }
+
+        // =========================================================================
+        // 30. 漢字圈條件式郵政／地政／戶政階層知識樹（平時休眠，僅在上層行政區錨點出現於前文時喚醒下層里、路、段）
+        //     總貢獻以 ±35 為上限，可用 RUHI_DISABLE_RULES=geo_hierarchy 停用。
+        // =========================================================================
+        bonus
+    }
+
+
+    pub(crate) fn is_spatial_enclosure_suffix(w: &str) -> bool {
+        matches!(w, "中" | "裡" | "內" | "上")
+            || w.ends_with('中')
+            || w.ends_with('裡')
+            || w.ends_with('內')
+            || w.ends_with('上')
+    }
+
+    pub(crate) fn is_key_press_action_morpheme(w: &str) -> bool {
+        matches!(
+            w,
+            "下" | "鍵" | "鈕" | "住" | "著" | "了"
+                | "shift" | "ctrl" | "alt" | "enter" | "tab"
+                | "Shift" | "Ctrl" | "Alt" | "Enter" | "Tab"
+        )
+    }
+
     #[inline(never)]
     fn eval_residual_topo_head(&mut self, ctx: &SubRuleCtx<'_>) -> f64 {
         let mut sub_scored = 0.0f64;
-        let d_eval_res_topo_01_freq_qp = self.eval_res_topo_01_freq_qp(ctx);
-        if d_eval_res_topo_01_freq_qp != 0.0 { sub_scored += self.apply_rule_score("cjk_sub_topo_01_freq_qp", d_eval_res_topo_01_freq_qp); }
-        let d_eval_res_topo_06_duo_degree_quant = self.eval_res_topo_06_duo_degree_quant(ctx);
-        if d_eval_res_topo_06_duo_degree_quant != 0.0 { sub_scored += self.apply_rule_score("cjk_sub_topo_06_duo_degree_quant", d_eval_res_topo_06_duo_degree_quant); }
         let d_eval_res_topo_07_verb_de_complement = self.eval_res_topo_07_verb_de_complement(ctx);
         if d_eval_res_topo_07_verb_de_complement != 0.0 { sub_scored += self.apply_rule_score("cjk_sub_topo_07_verb_de_complement", d_eval_res_topo_07_verb_de_complement); }
         let d_eval_res_topo_08_quad_sym_he_neg = self.eval_res_topo_08_quad_sym_he_neg(ctx);
@@ -602,31 +634,12 @@ impl TransitionEngine {
             let d = self.eval_res_topo_12_jiu_rescue_clause(ctx);
             if d != 0.0 { sub_scored += self.apply_rule_score("cjk_sub_topo_12_jiu_rescue_clause", d); }
         }
-        if matches!(ctx.curr_word, "不" | "沒" | "最" | "只" | "所" | "部" | "步" | "簿" | "的" | "的是")
-            || ctx.prev_word == "的"
-            || ctx.prev_word.ends_with('的') {
-            let d = self.eval_res_topo_15_pseudo_cleft_de_shi(ctx);
-            if d != 0.0 { sub_scored += self.apply_rule_score("cjk_sub_topo_15_pseudo_cleft_de_shi", d); }
-        }
         if matches!(ctx.curr_word, "好" | "滿" | "坐滿" | "完滿" | "越" | "又" | "半" | "自" | "月" | "躍" | "右" | "幼" | "伴" | "辦" | "字")
             || ctx.prev_word == "好"
             || ctx.prev_word == "滿"
             || ctx.prev_word.ends_with('好') {
             let d = self.eval_res_topo_16_quad_symmetric(ctx);
             if d != 0.0 { sub_scored += self.apply_rule_score("cjk_sub_topo_16_quad_symmetric", d); }
-        }
-        if matches!(
-            ctx.prev_word,
-            "昨天" | "今天" | "明天" | "剛才" | "剛剛" | "以前" | "過去" | "之前" | "上次"
-                | "這次" | "當時" | "那時" | "本來" | "原本" | "一直" | "平常" | "最後"
-                | "覺得" | "認為" | "發現" | "知道" | "希望" | "建議" | "表示" | "擔心"
-                | "懷疑" | "決定" | "相信" | "聽說" | "記得" | "忘記" | "確定" | "確認"
-                | "證明" | "說明" | "宣稱" | "強調" | "指出" | "承認" | "否認"
-                | "喜歡" | "開始" | "繼續" | "準備" | "打算" | "嘗試" | "試圖" | "停止"
-                | "避免" | "負責" | "擅長" | "習慣" | "樂意" | "願意" | "拒絕" | "放棄" | "堅持"
-        ) {
-            let d = self.eval_res_topo_18_sinica_ve_vf_cleft(ctx);
-            if d != 0.0 { sub_scored += self.apply_rule_score("cjk_sub_topo_18_sinica_ve_vf_cleft", d); }
         }
         if ctx.prev_word == "未免" || (ctx.prev_word == "在" && ctx.curr_word.starts_with('度')) {
             let d = self.eval_res_topo_22(ctx);
@@ -636,8 +649,6 @@ impl TransitionEngine {
             let d = self.eval_res_topo_23_weather_matrix(ctx);
             if d != 0.0 { sub_scored += self.apply_rule_score("cjk_sub_topo_23_weather_matrix", d); }
         }
-        let d_eval_res_topo_25_dir_obj_insert = self.eval_res_topo_25_dir_obj_insert(ctx);
-        if d_eval_res_topo_25_dir_obj_insert != 0.0 { sub_scored += self.apply_rule_score("cjk_sub_topo_25_dir_obj_insert", d_eval_res_topo_25_dir_obj_insert); }
         if ctx.curr_char_len <= 2 || ctx.curr_word.starts_with('一') || ctx.prev_word == "一" {
             let d = self.eval_res_topo_27_meta_topological(ctx);
             if d != 0.0 { sub_scored += self.apply_rule_score("cjk_sub_topo_27_meta_topological", d); }
@@ -656,32 +667,9 @@ impl TransitionEngine {
             let d = self.eval_res_31_9p5_meili_meili(ctx);
             if d != 0.0 { sub_scored += self.apply_rule_score("cjk_sub_guard_31_9p5_meili_meili", d); }
         }
-        if matches!(ctx.curr_word, "週休" | "周休" | "週修" | "周修" | "州休" | "週" | "周" | "州" | "洲" | "舟" | "休" | "修" | "羞" | "朽" | "日" | "天" | "制" | "假")
-            || matches!(ctx.prev_word, "週休" | "周休")
-            || ctx.prev_word.starts_with("週休")
-            || ctx.prev_word.starts_with("周休") {
-            let d = self.eval_res_r39j_zhouxiu(ctx);
-            if d != 0.0 { sub_scored += self.apply_rule_score("cjk_sub_guard_r39j_zhouxiu", d); }
-        }
         if ctx.curr_char_len == 1 && ctx.curr_word != "瘌" {
             let d = self.eval_res_raf_rare_impostor(ctx);
             if d != 0.0 { sub_scored += self.apply_rule_score("cjk_sub_guard_raf_rare_impostor", d); }
-        }
-        if ctx.curr_char_len == 2 && !ctx.right_nodes_at_end.is_empty() {
-            let d = self.eval_res_rah_low_wt_compound2(ctx);
-            if d != 0.0 { sub_scored += self.apply_rule_score("cjk_sub_guard_rah_low_wt_compound2", d); }
-        }
-        if ctx.curr_word == "時" || Self::is_rai_numeral_entry(ctx.curr_word) {
-            let d = self.eval_res_rai_geo_road_numeral(ctx);
-            if d != 0.0 { sub_scored += self.apply_rule_score("cjk_sub_guard_rai_geo_road_numeral", d); }
-        }
-        if ctx.curr_word == "木" || ctx.curr_word == "幕上" || ctx.curr_char_len == 1 {
-            let d = self.eval_res_raj_wood_and_tool(ctx);
-            if d != 0.0 { sub_scored += self.apply_rule_score("cjk_sub_guard_raj_wood_and_tool", d); }
-        }
-        if ctx.curr_word == "滿" || ctx.curr_word == "載滿" || ctx.prev_word == "滿" {
-            let d = self.eval_res_ral_zai_man_loc_vs_cargo(ctx);
-            if d != 0.0 { sub_scored += self.apply_rule_score("cjk_sub_guard_ral_zai_man_loc_vs_cargo", d); }
         }
         sub_scored
     }
@@ -1137,13 +1125,6 @@ impl TransitionEngine {
         })
     }
 
-    #[inline(always)]
-    fn ctx31_prev_is_number_de(prev_word: &str, prev2_word: &str) -> bool {
-        prev_word == "的"
-            && prev2_word.chars().last().map_or(false, |c| {
-                    c.is_ascii_digit() || ('０'..='９').contains(&c) || c == '%' || c == '％'
-            })
-    }
 
     #[inline(always)]
     fn is_naming_subject_noun(w: &str) -> bool {
@@ -1205,166 +1186,7 @@ impl TransitionEngine {
             ) || w.starts_with("太")
     }
 
-    #[inline(never)]
-    fn eval_res_topo_01_freq_qp(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        let right_nodes_at_end = ctx.right_nodes_at_end;
-        let prev_word = ctx.prev_word;
-        let prev2_word = ctx.prev2_word;
 
-        // ── 構式一：頻率全稱量化 × 動作動量構式 `[每/各/凡/逢] → [動作動詞] → [({一..十, 兩, 幾} → {次, 回, 下, 遍, 趟})]` ──
-        if matches!(prev_word, "每" | "各" | "凡" | "逢" | "每當" | "每次")
-            && Self::dag_has_verbal_qp(dag, end_idx)
-        {
-            if Self::is_repeatable_action_verb(curr_word) {
-                bonus += 32.0;
-            } else if matches!(
-                curr_word,
-                "典籍" | "古籍" | "書籍" | "戶籍" | "國籍" | "學籍" | "史籍" | "祖籍" | "秘笈" | "祕笈"
-            ) {
-                bonus -= 28.0;
-            }
-        }
-        if Self::is_repeatable_action_verb(prev_word) {
-            if Self::is_verbal_qp_word(curr_word) {
-                bonus += 24.0;
-            } else if Self::is_verbal_numeral(curr_word) {
-                if right_nodes_at_end.iter().any(|m| Self::is_verbal_classifier(&m.word)) {
-                    bonus += 20.0;
-                }
-            }
-        }
-        if Self::is_repeatable_action_verb(prev2_word) && Self::is_verbal_numeral(prev_word) {
-            if Self::is_verbal_classifier(curr_word) {
-                bonus += 26.0;
-            } else if matches!(curr_word, "刺" | "賜" | "伺" | "祠" | "肆" | "寺" | "嗣") {
-                bonus -= 25.0;
-            }
-        }
-        bonus
-    }
-
-    #[inline(never)]
-    fn eval_res_topo_06_duo_degree_quant(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let prev2_word = ctx.prev2_word;
-        // ── 構式六：程度疑問／感嘆構式 `[{有, 到底有, 究竟有, 這麼, 那麼, 沒, 沒有, 到底, 究竟}] → [多] → [狀態形容詞/實詞]`
-        //    以及「數詞/指示詞 → 量詞(朵/首/座) → 名詞」三元條件保護（徹底杜絕無數詞時「朵」搶佔「多」）──
-        let prev_is_degree_lead = matches!(
-            prev_word,
-            "有" | "到底有" | "究竟有" | "這麼" | "那麼" | "這般" | "那般" | "沒" | "沒有" | "到底" | "究竟"
-        ) || prev_word.ends_with('有');
-        if prev_is_degree_lead {
-            if curr_word == "多" {
-                bonus += 30.0;
-            } else if curr_word == "朵" {
-                bonus -= 32.0;
-            }
-        }
-        // 三元條件保護：`[數詞/指示詞] → [單字量詞] → [雙字以上實詞或核心單字名詞]`（杜絕無數詞時單字量詞在句中無條件吸附，並防止單字實詞把雙字名詞拆成 1+1）
-        if matches!(
-            prev_word,
-            "個" | "位" | "隻" | "條" | "把" | "件" | "份" | "句" | "本" | "張" | "塊"
-                | "棟" | "輛" | "台" | "架" | "支" | "枝" | "朵" | "匹" | "頭" | "尾" | "顆"
-                | "粒" | "片" | "杯" | "碗" | "盤" | "部" | "座" | "所" | "家" | "款" | "項"
-                | "套" | "組" | "段" | "幢" | "艘" | "幅" | "首" | "尊" | "面" | "扇" | "門"
-                | "臺" | "冊" | "堂" | "種" | "篇"
-        ) {
-            let prev2_is_num_or_dem = (WordPattern::is_numeric_token(prev2_word)
-                && !matches!(prev2_word, "百" | "千" | "萬" | "億" | "兆"))
-                || matches!(prev2_word, "這" | "那" | "哪" | "每" | "各" | "某" | "幾" | "兩" | "半");
-            let shatters_left_num_cls_pair = ctx.start_idx >= 2
-                && ctx.prev_char_len == 1
-                && prev2_word.chars().count() == 1
-                && ctx.dag.get(&(ctx.start_idx - 2)).is_some_and(|ns| {
-                    ns.iter().any(|m| {
-                        m.length() == 2
-                            && m.end_idx == ctx.start_idx
-                            && m.weight >= 300
-                            && !(m.word.starts_with(prev2_word) && m.word.ends_with(prev_word))
-                    })
-                });
-            let is_suo_place = matches!(
-                curr_word,
-                "學校" | "大學" | "學院" | "中學" | "小學" | "醫院" | "診所" | "機關"
-                    | "機構" | "中心" | "房子" | "住宅" | "教堂" | "監獄" | "研究所"
-                    | "派出所" | "事務所" | "公所"
-            );
-            let cls_semantic_ok = match prev_word {
-                "部" => matches!(
-                    curr_word,
-                    "電影" | "影片" | "戲" | "劇" | "電視劇" | "小說" | "書" | "著作"
-                        | "作品" | "經典" | "法典" | "法律" | "法案" | "車" | "汽車"
-                        | "轎車" | "機車" | "卡車" | "公車" | "機器" | "電腦" | "手機"
-                        | "電話" | "電梯"
-                ),
-                "班" => matches!(
-                    curr_word,
-                    "公車" | "客運" | "列車" | "火車" | "捷運" | "高鐵" | "班機"
-                        | "飛機" | "船" | "渡輪" | "校車" | "專車" | "車" | "學生"
-                        | "同學" | "人馬" | "士兵" | "戰士" | "幹部" | "兵"
-                ),
-                "所" => is_suo_place,
-                _ => true,
-            };
-            let curr_is_bare_classifier_or_num = matches!(
-                curr_word,
-                "個" | "位" | "隻" | "條" | "把" | "次" | "回" | "種" | "件" | "份" | "句" | "本"
-                    | "張" | "塊" | "間" | "棟" | "輛" | "台" | "架" | "支" | "枝" | "朵" | "匹"
-                    | "頭" | "尾" | "顆" | "粒" | "片" | "杯" | "碗" | "盤" | "部" | "座" | "所"
-                    | "家" | "款" | "項" | "套" | "組" | "段" | "幢" | "艘" | "幅" | "首" | "尊"
-                    | "面" | "扇" | "門" | "臺" | "冊" | "堂" | "列" | "班" | "口" | "堆" | "批"
-                    | "群" | "雙" | "對" | "副" | "篇"
-            ) || WordPattern::is_numeric_token(curr_word);
-            let curr_is_valid_np_head = curr_word.chars().count() >= 2
-                || matches!(
-                    curr_word,
-                    "人" | "貓" | "狗" | "花" | "歌" | "山" | "路" | "書" | "車" | "事" | "字"
-                        | "話" | "店" | "房" | "屋" | "菜" | "魚" | "鳥" | "樹" | "筆" | "橋"
-                        | "船" | "牛" | "馬" | "羊" | "豬" | "雞"
-                );
-            if prev2_is_num_or_dem
-                && !shatters_left_num_cls_pair
-                && cls_semantic_ok
-                && curr_is_valid_np_head
-                && !self.function_words.contains(curr_word)
-                && !curr_is_bare_classifier_or_num
-                && curr_word != "狠"
-                && curr_word != "快"
-            {
-                bonus += 16.0;
-            }
-        }
-        // 三元不定量構式：`[有/還有/剩下/帶有/這/那/哪/一/好] → [些] → [實詞]`
-        if prev_word == "些"
-            && matches!(
-                prev2_word,
-                "有" | "還有" | "剩下" | "帶有" | "存有" | "保留" | "具備" | "這" | "那" | "哪" | "一" | "好"
-            )
-            && !self.function_words.contains(curr_word)
-        {
-            bonus += 26.0;
-        }
-        if prev_word == "間" {
-            let prev2_is_num_or_dem = WordPattern::is_numeric_token(prev2_word)
-                || matches!(prev2_word, "這" | "那" | "哪" | "每" | "某" | "幾" | "兩");
-            let curr_is_room_or_building = matches!(
-                curr_word,
-                "房" | "房間" | "屋" | "屋子" | "店" | "店面" | "教室" | "學校" | "公司"
-                    | "醫院" | "工廠" | "餐廳" | "套房" | "雅房" | "臥室" | "廁所" | "浴室"
-                    | "廚房" | "書房" | "客房" | "病房" | "牢房" | "廟" | "寺廟" | "教堂"
-            );
-            if prev2_is_num_or_dem && curr_is_room_or_building {
-                bonus += 16.0;
-            }
-        }
-        bonus
-    }
 
     #[inline(never)]
     fn eval_res_topo_07_verb_de_complement(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -2020,113 +1842,6 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn eval_res_topo_15_pseudo_cleft_de_shi(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        let prev_word = ctx.prev_word;
-        let prev2_word = ctx.prev2_word;
-        let prev3_word = ctx.prev3_word;
-        // ── 構式十五：準分裂句名物化焦點判斷構式 `[(不/沒/最/只/所)? + X] → [的] → [是]` ──
-        // 其中 X ∈ {選, 買, 賣, 看, 聽, 讀, 寫, 說, 講, 問, 要, 想, 做, 吃, 喝, 穿, 用, 找, 投, 盼, 爭, 怕, 愛...}
-        // 例：「選舉選的是一個對治理方式的盼望」、「我們不買的是黑心商品」、「他要的是一個機會」
-        if matches!(curr_word, "不" | "沒" | "最" | "只" | "所" | "部" | "步" | "簿") {
-            let next_is_x_de = dag
-                .get(&end_idx)
-                .map(|ns| {
-                    ns.iter().any(|x| {
-                        (x.length() == 1
-                            && Self::is_pseudo_cleft_focus_verb(&x.word)
-                            && dag
-                                .get(&x.end_idx)
-                                .map(|after_x| {
-                                    after_x
-                                        .iter()
-                                        .any(|d| d.word == "的" || d.word == "的是")
-                                })
-                                .unwrap_or(false))
-                            || (x.word.strip_suffix('的').is_some_and(|stem| {
-                                let mut chs = stem.chars();
-                                chs.next().is_some()
-                                    && chs.next().is_none()
-                                    && Self::is_pseudo_cleft_focus_verb(stem)
-                            }))
-                    })
-                })
-                .unwrap_or(false);
-            if next_is_x_de {
-                if matches!(curr_word, "不" | "沒" | "最" | "只" | "所") {
-                    bonus += 28.0;
-                } else {
-                    bonus -= 30.0;
-                }
-            }
-        }
-        let prev_is_x_de = prev_word.strip_suffix('的').is_some_and(|stem| {
-            let mut chs = stem.chars();
-            chs.next().is_some()
-                && chs.next().is_none()
-                && Self::is_pseudo_cleft_focus_verb(stem)
-        });
-        if curr_word == "的" && Self::is_pseudo_cleft_focus_verb(prev_word) {
-            let next_has_shi_compound = dag
-                .get(&end_idx)
-                .map(|ns| {
-                    ns.iter().any(|m| {
-                        matches!(
-                            m.word.as_str(),
-                            "事物" | "事情" | "事業" | "事實" | "事件" | "事務" | "世界" | "世人"
-                                | "世間" | "世代" | "世俗" | "視覺" | "視野" | "視角" | "市場"
-                        )
-                    })
-                })
-                .unwrap_or(false);
-            let next_has_shi = !next_has_shi_compound
-                && dag
-                    .get(&end_idx)
-                    .map(|ns| ns.iter().any(|m| m.word == "是" || m.word == "不是"))
-                    .unwrap_or(false);
-            if next_has_shi {
-                bonus += 28.0;
-                if matches!(prev2_word, "不" | "沒" | "最" | "只" | "所" | "真") {
-                    bonus += 4.0;
-                }
-            }
-        }
-        if (prev_word == "的" && Self::is_pseudo_cleft_focus_verb(prev2_word)) || prev_is_x_de {
-            let shatters_shi_np = curr_word == "是"
-                && end_idx >= 1
-                && dag
-                    .get(&(end_idx - 1))
-                    .map(|ns| {
-                        ns.iter().any(|m| {
-                            matches!(
-                                m.word.as_str(),
-                                "事物" | "事情" | "事業" | "事實" | "事件" | "事務" | "世界" | "世人"
-                                    | "世間" | "世代" | "世俗" | "視覺" | "視野" | "視角" | "市場"
-                            )
-                        })
-                    })
-                    .unwrap_or(false);
-            if matches!(curr_word, "是" | "不是") && !shatters_shi_np {
-                bonus += 32.0;
-                if matches!(prev3_word, "不" | "沒" | "最" | "只" | "所" | "真") {
-                    bonus += 4.0;
-                }
-            } else if curr_word == "試" || curr_word.starts_with("試一") {
-                bonus -= 34.0;
-            }
-        }
-        if curr_word == "的是" && Self::is_pseudo_cleft_focus_verb(prev_word) {
-            bonus += 30.0;
-            if matches!(prev2_word, "不" | "沒" | "最" | "只" | "所" | "真") {
-                bonus += 4.0;
-            }
-        }
-        bonus
-    }
 
     #[inline(never)]
     fn eval_res_topo_16_quad_symmetric(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -2242,86 +1957,6 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn eval_res_topo_18_sinica_ve_vf_cleft(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        let prev_word = ctx.prev_word;
-        // ── 構式十八：中研院 Sinica 動詞論元結構矩陣 (VE/VF/VD) 與 Li & Thompson 長句拓撲序列 ──
-        // 1. Li & Thompson 跨狀語拓撲預判：`[施事主語] + [時間/處所狀語 (昨天/剛才/以前/今天...)] + [(不)X] + [的] + [是]`
-        let is_temporal_adverbial = |w: &str| {
-            matches!(
-                w,
-                "昨天" | "今天" | "明天" | "剛才" | "剛剛" | "以前" | "過去" | "之前" | "上次"
-                    | "這次" | "當時" | "那時" | "本來" | "原本" | "一直" | "平常" | "最後"
-            )
-        };
-        if is_temporal_adverbial(prev_word) && Self::is_pseudo_cleft_focus_verb(curr_word) {
-            let next_has_de_shi = dag
-                .get(&end_idx)
-                .map(|ns| {
-                    ns.iter().any(|d| {
-                        d.word == "的是"
-                            || (d.word == "的"
-                                && dag
-                                    .get(&d.end_idx)
-                                    .map(|after_d| {
-                                        after_d
-                                            .iter()
-                                            .any(|s| s.word == "是" || s.word == "不是")
-                                    })
-                                    .unwrap_or(false))
-                    })
-                })
-                .unwrap_or(false);
-            if next_has_de_shi {
-                bonus += 28.0;
-            }
-        }
-        // 2. Sinica CKIP `VE`（稱言／認知／感知句賓動詞）後接子句雙字主語或雙字助動詞引力（避免單字拆碎雙字賓語）：
-        let is_sinica_ve_verb = |w: &str| {
-            matches!(
-                w,
-                "覺得" | "認為" | "發現" | "知道" | "希望" | "建議" | "表示" | "擔心" | "懷疑"
-                    | "決定" | "相信" | "聽說" | "記得" | "忘記" | "確定" | "確認" | "證明"
-                    | "說明" | "宣稱" | "強調" | "指出" | "承認" | "否認"
-            )
-        };
-        if is_sinica_ve_verb(prev_word)
-            && matches!(
-                curr_word,
-                "我們" | "你們" | "他們" | "這個" | "那個" | "不是" | "不會" | "不能"
-                    | "可以" | "應該" | "不要" | "已經" | "自己" | "大家"
-            )
-        {
-            bonus += 14.0;
-        }
-        // 3. Sinica CKIP `VF`（謂賓動詞）後接動作謂詞槽位引力：
-        let is_sinica_vf_verb = |w: &str| {
-            matches!(
-                w,
-                "喜歡" | "開始" | "繼續" | "準備" | "打算" | "嘗試" | "試圖" | "停止" | "避免"
-                    | "負責" | "擅長" | "習慣" | "樂意" | "願意" | "拒絕" | "放棄" | "堅持"
-            )
-        };
-        if is_sinica_vf_verb(prev_word)
-            && (Self::is_pseudo_cleft_focus_verb(curr_word)
-                || Self::is_repeatable_action_verb(curr_word))
-        {
-            let shatters_start_len2 = ctx.curr_char_len == 1
-                && dag.get(&ctx.start_idx).is_some_and(|ns| {
-                    ns.iter().any(|m| {
-                        m.length() >= 2 && m.weight >= 450 && !m.word.starts_with(curr_word)
-                    })
-                });
-            if !shatters_start_len2 {
-                bonus += 20.0;
-            }
-        }
-        bonus
-    }
 
     #[inline(never)]
     fn eval_res_topo_22(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -2552,95 +2187,6 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn eval_res_topo_25_dir_obj_insert(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let prefix_words = ctx.prefix_words;
-        let curr_word = ctx.curr_word;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        let prev_word = ctx.prev_word;
-        // ── 構式二十五：因式分解複合趨向補語受事賓語中置構式 `[動作動詞 V] × [內層趨向詞素 出/進/回/上/下/過/起] × ([指代/數詞] × [量詞])? × [受事/處所 NP] × [來/去]` ──
-        // 同時支援單節點凝聚「拿出/掏出/走進/帶回」與雙節點分離「搬 + 出 / 搬 + 下 / 端 + 上 / 扛 + 進」
-        let check_lai_qu_within_4_hops = |start_idx: usize| -> bool {
-            dag.get(&start_idx)
-                .map(|ns| {
-                    ns.iter().any(|m1| {
-                        dag.get(&m1.end_idx)
-                            .map(|after_m1| {
-                                after_m1.iter().any(|m2| {
-                                    matches!(m2.word.as_str(), "來" | "去")
-                                        || dag
-                                            .get(&m2.end_idx)
-                                            .map(|after_m2| {
-                                                after_m2.iter().any(|m3| {
-                                                    matches!(m3.word.as_str(), "來" | "去")
-                                                        || dag
-                                                            .get(&m3.end_idx)
-                                                            .map(|after_m3| {
-                                                                after_m3.iter().any(|m4| {
-                                                                    matches!(m4.word.as_str(), "來" | "去")
-                                                                })
-                                                            })
-                                                            .unwrap_or(false)
-                                                })
-                                            })
-                                            .unwrap_or(false)
-                                })
-                            })
-                            .unwrap_or(false)
-                    })
-                })
-                .unwrap_or(false)
-        };
-        if Self::is_directional_action_verb(curr_word) {
-            let followed_by_dir_and_lai_qu = dag
-                .get(&end_idx)
-                .map(|ns| {
-                    ns.iter().any(|dir_node| {
-                        Self::is_inner_directional_morpheme(&dir_node.word)
-                            && check_lai_qu_within_4_hops(dir_node.end_idx)
-                    })
-                })
-                .unwrap_or(false);
-            if followed_by_dir_and_lai_qu {
-                bonus += 24.0;
-            }
-        }
-        if (Self::is_inner_directional_morpheme(curr_word)
-            && Self::is_directional_action_verb(prev_word))
-            || Self::is_factorized_v_dir_compound(curr_word)
-        {
-            if check_lai_qu_within_4_hops(end_idx) {
-                bonus += 24.0;
-            }
-        }
-        if matches!(curr_word, "來" | "去") {
-            let recent_len = prefix_words.len();
-            let start_scan = recent_len.saturating_sub(6);
-            let recent_slice = &prefix_words[start_scan..];
-            let has_split_directional_verb = recent_slice
-                .iter()
-                .any(|&w| Self::is_factorized_v_dir_compound(w))
-                || recent_slice.windows(2).any(|pair| {
-                    Self::is_directional_action_verb(pair[0])
-                        && Self::is_inner_directional_morpheme(pair[1])
-                });
-            let is_clause_end = dag
-                .get(&end_idx)
-                .map(|ns| {
-                    ns.is_empty()
-                        || ns.iter().any(|m| {
-                            matches!(m.word.as_str(), "，" | "。" | "！" | "？" | "、" | "了" | "吧" | "呢")
-                        })
-                })
-                .unwrap_or(true);
-            if has_split_directional_verb && is_clause_end && !prev_word.is_empty() {
-                bonus += 24.0;
-            }
-        }
-        bonus
-    }
 
     #[inline(never)]
     fn eval_res_topo_27_meta_topological(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -2998,103 +2544,6 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn eval_res_topo_28_bopomofo_inspect_praise(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let prefix_words = ctx.prefix_words;
-        let curr_word = ctx.curr_word;
-        let dag = ctx.dag;
-        let right_nodes_at_end = ctx.right_nodes_at_end;
-        let prev_word = ctx.prev_word;
-        let start_idx = ctx.start_idx;
-        // ── 構式一：注音碼 ([符號／編碼／輸入系統] × [碼]) ──
-        if curr_word == "碼" && Self::is_coding_stem_prefix(prev_word) {
-            bonus += 16.0;
-        } else if curr_word == "馬" && Self::is_strict_coding_system_noun(prev_word) {
-            bonus -= 10.0;
-        }
-
-        // ── 構式二：檢查原因 ([探查／解析動詞] × [原因系名詞] 與 3+1 邊界護欄) ──
-        if Self::is_cause_noun(curr_word) && Self::is_investigative_verb(prev_word) {
-            bonus += 18.0;
-            if right_nodes_at_end.iter().any(|m| matches!(m.word.as_str(), "何在" | "所在" | "為何")) {
-                bonus += 6.0;
-            }
-        }
-        if curr_word == "音" && prev_word.chars().count() >= 3 && prev_word.ends_with('員') {
-            if start_idx >= 1 {
-                if let Some(prev_nodes) = dag.get(&(start_idx - 1)) {
-                    if prev_nodes.iter().any(|m| m.word == "原因") {
-                        bonus -= 18.0;
-                    }
-                }
-            }
-        }
-
-        // ── 構式三：讚， (獨立語句／句尾停頓／程度副詞修飾之「讚」vs 黏著詞素「贊」) ──
-        if matches!(curr_word, "讚" | "贊") {
-            let left_is_zan_boundary = Self::is_sentence_boundary_or_punct(prev_word)
-                || Self::is_degree_adverb_modifier(prev_word);
-            let right_is_zan_boundary = right_nodes_at_end.is_empty()
-                || right_nodes_at_end.iter().any(|m| Self::is_modal_or_punctuation_node(&m.word));
-            if left_is_zan_boundary && right_is_zan_boundary {
-                if curr_word == "讚" {
-                    bonus += 14.0;
-                } else if curr_word == "贊" {
-                    let has_bound_continuation =
-                        right_nodes_at_end.iter().any(|m| Self::is_zan_bound_suffix(&m.word));
-                    if !has_bound_continuation {
-                        bonus -= 10.0;
-                    }
-                }
-            }
-        }
-
-        // ── 構式四：這時候 (護欄殘留「這十後」誤切) ──
-        if curr_word == "十" && matches!(prev_word, "這" | "那" | "有" | "某") {
-            let right_has_single_hou = right_nodes_at_end
-                .iter()
-                .any(|m| m.word == "後" && m.word.chars().count() == 1)
-                && !right_nodes_at_end.iter().any(|m| {
-                    matches!(
-                        m.word.as_str(),
-                        "個" | "天" | "年" | "月" | "日" | "分" | "秒" | "歲" | "點" | "隻" | "條" | "位"
-                    )
-                });
-            let start_has_shihou = dag
-                .get(&start_idx)
-                .map(|nodes| nodes.iter().any(|m| m.word == "時候"))
-                .unwrap_or(false);
-            if right_has_single_hou && start_has_shihou {
-                bonus -= 16.0;
-            }
-        }
-
-        // ── 構式五：在輸入座中按 (處所環綴 [在/於..中/裡/內/上] + 按 搭配動作指標) ──
-        if curr_word == "按" && Self::is_spatial_enclosure_suffix(prev_word) {
-            let left_has_zai_or_yu = prefix_words
-                .iter()
-                .rev()
-                .take(6)
-                .any(|w| w.contains('在') || w.contains('於'));
-            if left_has_zai_or_yu {
-                let right_has_action =
-                    right_nodes_at_end.iter().any(|m| Self::is_key_press_action_morpheme(&m.word));
-                let right_is_empty = right_nodes_at_end.is_empty();
-                if right_has_action {
-                    bonus += 16.0;
-                } else if right_is_empty {
-                    bonus += 10.0;
-                }
-            }
-        }
-
-        // =========================================================================
-        // 30. 漢字圈條件式郵政／地政／戶政階層知識樹（平時休眠，僅在上層行政區錨點出現於前文時喚醒下層里、路、段）
-        //     總貢獻以 ±35 為上限，可用 RUHI_DISABLE_RULES=geo_hierarchy 停用。
-        // =========================================================================
-        bonus
-    }
 
     #[inline(never)]
     fn eval_res_31_9p5_meili_meili(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -3224,66 +2673,6 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn eval_res_r39j_zhouxiu(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let prev2_word = ctx.prev2_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-// (j) 因式分解構式：「[週休/周休] × [<Numeric: 0/1/1.5/一/二/兩/三/四/五/六/七/半/幾/全> + (日/天/制/假)]」
-            //     包容從週休0日、1日、1.5日、二日到未來3、4、5、6、全日之所有歷史與未來演進，無須逐一死背四字詞
-            let is_zhouxiu_num_slot = |w: &str| -> bool {
-                WordPattern::is_numeric_token(w)
-                    || matches!(
-                        w,
-                        "0" | "1" | "1.5" | "2" | "3" | "4" | "5" | "6" | "7"
-                            | "零" | "一" | "二" | "兩" | "三" | "四" | "五" | "六" | "七"
-                            | "半" | "幾" | "多" | "全"
-                            | "零日" | "一日" | "二日" | "兩日" | "三日" | "四日" | "五日" | "六日" | "七日" | "全日" | "半日"
-                            | "零天" | "一天" | "二天" | "兩天" | "三天" | "四天" | "五天" | "六天" | "七天" | "全天" | "半天"
-                    )
-            };
-            if matches!(curr_word, "週休" | "周休" | "週修" | "周修" | "州休") {
-                let right_is_rest_quant = right_nodes_31_5.iter().any(|m| is_zhouxiu_num_slot(&m.word));
-                if curr_word == "週休" {
-                    bonus += if right_is_rest_quant { 35.0 } else { 18.0 };
-                } else if curr_word == "周休" && right_is_rest_quant {
-                    bonus += 16.0;
-                } else {
-                    bonus -= 35.0;
-                }
-            } else if matches!(curr_word, "週" | "周" | "州" | "洲" | "舟")
-                && right_nodes_31_5.iter().any(|m| matches!(m.word.as_str(), "休" | "修" | "羞"))
-            {
-                if curr_word == "週" {
-                    bonus += 24.0;
-                } else if curr_word != "周" {
-                    bonus -= 24.0;
-                }
-            } else if matches!(prev_word, "週" | "周")
-                && matches!(curr_word, "休" | "修" | "羞" | "朽")
-                && right_nodes_31_5.iter().any(|m| is_zhouxiu_num_slot(&m.word))
-            {
-                if curr_word == "休" {
-                    bonus += 35.0;
-                } else {
-                    bonus -= 34.0;
-                }
-            }
-            if matches!(prev_word, "週休" | "周休") && is_zhouxiu_num_slot(curr_word) {
-                bonus += 32.0;
-            }
-            if (matches!(prev2_word, "週休" | "周休") && is_zhouxiu_num_slot(prev_word))
-                || prev_word.starts_with("週休")
-                || prev_word.starts_with("周休")
-            {
-                if matches!(curr_word, "日" | "天" | "制" | "假") {
-                    bonus += 35.0;
-                }
-            }
-        bonus
-    }
 
     #[inline(never)]
     fn eval_res_raf_rare_impostor(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -3301,306 +2690,10 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn eval_res_rah_low_wt_compound2(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        let prev_word = ctx.prev_word;
-        let start_idx = ctx.start_idx;
-        let curr_char_len = ctx.curr_char_len;
-        use super::morpheme_ontology::MorphemeClass as MC;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-        let ont_tail = super::morpheme_ontology::MorphemeOntology::global();
 
-            // (ah) 現代低權重雙字詞跨界拆詞防護與語境放行（「諺文」已由 (ac) 處理）
-            if curr_char_len == 2
-                && curr_word != "諺文"
-                && ont_tail.has_class(curr_word, MC::ModernLowWeightCompound2)
-            {
-                let prev_last_ch = prev_word.chars().last();
-                let curr_last_ch = curr_word.chars().last();
-                let shatters_left = start_idx >= 1
-                    && prev_last_ch.is_some_and(|lc| {
-                        dag.get(&(start_idx - 1))
-                            .map(|ns| {
-                                ns.iter().any(|m| {
-                                    m.end_idx > start_idx
-                                        && m.word.chars().count() >= 2
-                                        && m.weight >= 180
-                                        && m.word.starts_with(lc)
-                                })
-                            })
-                            .unwrap_or(false)
-                    });
-                let shatters_right = curr_last_ch.is_some_and(|rc| {
-                    dag.get(&(start_idx + 1))
-                        .map(|ns| {
-                            ns.iter().any(|m| {
-                                m.end_idx > end_idx
-                                    && m.word.chars().count() >= 2
-                                    && m.weight >= 180
-                                    && m.word.starts_with(rc)
-                            })
-                        })
-                        .unwrap_or(false)
-                });
-                if !shatters_left && !shatters_right {
-                    let has_context = match curr_word {
-                        "息息" => right_nodes_31_5
-                            .iter()
-                            .any(|m| matches!(m.word.as_str(), "相關" | "相通" | "相連")),
-                        "引吭" => right_nodes_31_5
-                            .iter()
-                            .any(|m| matches!(m.word.as_str(), "高歌" | "長鳴" | "鳴")),
-                        "蜃樓" => prev_word == "海市",
-                        _ => false,
-                    };
-                    if has_context {
-                        bonus += 22.0;
-                    }
-                }
-            }
-        bonus
-    }
 
-    #[inline(never)]
-    fn eval_res_rai_geo_road_numeral(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let dag = ctx.dag;
-        let prev_word = ctx.prev_word;
-        let start_idx = ctx.start_idx;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
 
-            // (ai) 路段巷弄後之門牌數字與同音「時」消歧（如 和一路十三號 vs 和一路時三號）
-            let is_geo_numeral_word = |w: &str| {
-                WordPattern::is_numeric_token(w)
-                    || (!w.is_empty()
-                        && w.chars().all(|c| {
-                            matches!(
-                                c,
-                                '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十'
-                                    | '廿' | '卅' | '百' | '零' | '〇'
-                            )
-                        }))
-            };
-            let prev_is_addr_tier_tail = (prev_word.ends_with('路')
-                && !matches!(
-                    prev_word,
-                    "馬路" | "走路" | "上路" | "迷路" | "公路" | "鐵路" | "出路" | "退路" | "思路"
-                ))
-                || prev_word.ends_with('街')
-                || prev_word.ends_with('巷')
-                || prev_word.ends_with('弄')
-                || prev_word.ends_with('鄰')
-                || (prev_word.ends_with('段')
-                    && prev_word.chars().next().is_some_and(|c| {
-                        matches!(c, '一'..='九' | '十' | '0'..='9')
-                    }));
-            if (curr_word == "時" || is_geo_numeral_word(curr_word)) && prev_is_addr_tier_tail {
-                let is_curr_num = curr_word != "時";
-                {
-                    if is_curr_num
-                        && right_nodes_31_5.iter().any(|m| {
-                            matches!(m.word.as_str(), "號" | "樓" | "室" | "巷" | "弄" | "鄰" | "段" | "之")
-                        })
-                    {
-                        bonus += 26.0;
-                    } else if curr_word == "時"
-                        && dag.get(&start_idx).is_some_and(|ns| {
-                            ns.iter().any(|m| {
-                                m.length() >= 2
-                                    && is_geo_numeral_word(&m.word)
-                                    && dag.get(&m.end_idx).is_some_and(|nx| {
-                                        nx.iter().any(|k| {
-                                            matches!(k.word.as_str(), "號" | "樓" | "室" | "巷" | "弄")
-                                        })
-                                    })
-                            })
-                        })
-                    {
-                        bonus -= 28.0;
-                    }
-                }
-            }
-        bonus
-    }
 
-    #[inline(never)]
-    fn eval_res_raj_wood_and_tool(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let prefix_words = ctx.prefix_words;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let prev2_word = ctx.prev2_word;
-        let curr_char_len = ctx.curr_char_len;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-        let ont_tail = super::morpheme_ontology::MorphemeOntology::global();
-
-            // (aj) 木材原料／處所「木上 vs 幕上」與木工切割動補「鋸出 vs 句出」
-            const WOOD_CORE_MOD_MASK: super::morpheme_ontology::MorphemeMask256 =
-                super::morpheme_ontology::MorphemeMask256::from_bit(68);
-            const WOOD_CUTTING_ACT_MASK: super::morpheme_ontology::MorphemeMask256 =
-                super::morpheme_ontology::MorphemeMask256::from_bit(69);
-            if curr_word == "木" && ont_tail.has_any_class(prev_word, WOOD_CORE_MOD_MASK) {
-                bonus += 18.0;
-                if right_nodes_31_5.iter().any(|m| matches!(m.word.as_str(), "上" | "下" | "中" | "裡" | "頭" | "內")) {
-                    bonus += 6.0;
-                }
-            } else if curr_word == "幕上"
-                && (ont_tail.has_any_class(prev_word, WOOD_CORE_MOD_MASK)
-                    || ont_tail.has_any_class(prev2_word, WOOD_CORE_MOD_MASK))
-            {
-                bonus -= 18.0;
-            }
-            if curr_char_len == 1
-                && ont_tail.has_any_class(curr_word, WOOD_CUTTING_ACT_MASK)
-                && right_nodes_31_5
-                    .iter()
-                    .any(|m| matches!(m.word.as_str(), "出" | "開" | "斷" | "下" | "掉" | "成" | "平"))
-                && prefix_words.iter().rev().take(12).any(|&w| {
-                    matches!(w, "木" | "木頭" | "木板" | "樹" | "枝" | "竹" | "鋸子" | "上" | "拿" | "用")
-                })
-            {
-                bonus += 18.0;
-            }
-        bonus
-    }
-
-    #[inline(never)]
-    fn eval_res_ral_zai_man_loc_vs_cargo(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        let prev_word = ctx.prev_word;
-        let prev2_word = ctx.prev2_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-        let ont_tail = super::morpheme_ontology::MorphemeOntology::global();
-
-            // (al) 「在／V在＋滿＋處所植物域（滿樹／滿山）」vs「載滿＋貨物」對偶分流
-            const FULL_LOC_HEAD_MASK: super::morpheme_ontology::MorphemeMask256 =
-                super::morpheme_ontology::MorphemeMask256::from_bit(70);
-            let is_loc_zai_prep = |w: &str| {
-                w == "在"
-                    || (w.chars().count() == 2
-                        && w.ends_with('在')
-                        && !matches!(
-                            w,
-                            "正在" | "現在" | "實在" | "存在" | "自在" | "只在" | "還在" | "也在"
-                                | "都在" | "就在" | "才在" | "不在" | "不再" | "內在" | "外在" | "潛在"
-                                | "所在"
-                        ))
-            };
-            if curr_word == "滿"
-                && is_loc_zai_prep(prev_word)
-                && right_nodes_31_5
-                    .iter()
-                    .any(|m| ont_tail.has_any_class(&m.word, FULL_LOC_HEAD_MASK))
-            {
-                bonus += 24.0;
-            } else if prev_word == "滿"
-                && is_loc_zai_prep(prev2_word)
-                && ont_tail.has_any_class(curr_word, FULL_LOC_HEAD_MASK)
-            {
-                bonus += 20.0;
-            } else if curr_word == "載滿"
-                && right_nodes_31_5.iter().any(|m| m.word == "數")
-                && !dag.get(&(end_idx + 1)).is_some_and(|nx| {
-                    nx.iter().any(|k| {
-                        matches!(
-                            k.word.as_str(),
-                            "十" | "百" | "千" | "萬" | "個" | "項" | "種" | "名" | "人" | "箱" | "車" | "輛" | "噸"
-                        )
-                    })
-                })
-            {
-                bonus -= 20.0;
-            }
-        bonus
-    }
-
-    #[inline(never)]
-    fn slot_d000(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let curr_bopomofo = ctx.curr_bopomofo;
-        let dag = ctx.dag;
-        let right_nodes_at_end = ctx.right_nodes_at_end;
-        let prev_word = ctx.prev_word;
-        let prev2_word = ctx.prev2_word;
-        // ── 構式二：介面動作複合詞 × 容器後綴構式 `[({圈, 點, 勾, 框, 篩, 挑, 複, 全, 單, 候} → {選, 取, 列})] → [{框, 欄, 區, 鈕, 鍵, 窗, 頁, 表, 列, 項}]` ──
-        let is_ui_select_root = |w: &str| {
-            matches!(
-                w,
-                "圈" | "點" | "勾" | "框" | "篩" | "挑" | "複" | "全" | "單" | "候" | "反" | "多" | "揀"
-            )
-        };
-        let is_ui_select_act = |w: &str| matches!(w, "選" | "取" | "列");
-        let is_ui_compound_modifier = |w: &str| {
-            matches!(
-                w,
-                "圈選" | "點選" | "勾選" | "框選" | "篩選" | "挑選" | "複選" | "全選" | "單選"
-                    | "候選" | "反選" | "多選" | "選取" | "下拉" | "對話" | "輸入" | "文字"
-                    | "搜尋" | "編輯" | "屬性" | "清單" | "列表" | "預覽" | "提示" | "訊息"
-                    | "警告" | "確認" | "密碼" | "組合" | "工具" | "狀態" | "標題" | "側邊"
-                    | "導覽" | "浮動" | "彈出"
-            )
-        };
-        let is_ui_container_head = |w: &str| {
-            matches!(
-                w,
-                "框" | "欄" | "區" | "鈕" | "鍵" | "窗" | "頁" | "表" | "列" | "項" | "盒" | "格"
-            )
-        };
-
-        // 內層 `({圈,點,勾,框...} → {選,取,列})`
-        if is_ui_select_root(prev_word) && is_ui_select_act(curr_word) {
-            bonus += 28.0;
-        }
-        if matches!(curr_word, "框" | "圈" | "筐" | "匡" | "哐" | "誆" | "眶") {
-            if !right_nodes_at_end.is_empty() {
-                let next_has_select = right_nodes_at_end
-                    .iter()
-                    .any(|m| is_ui_select_act(&m.word) || m.word == "選框" || m.word == "選取");
-                if next_has_select {
-                    if curr_word == "框" && curr_bopomofo.starts_with("ㄎㄨㄤ") {
-                        bonus += 30.0;
-                    } else if curr_word == "圈" {
-                        let has_container_after = right_nodes_at_end.iter().any(|m| {
-                            m.word == "選框"
-                                || (is_ui_select_act(&m.word)
-                                    && dag
-                                        .get(&m.end_idx)
-                                        .map(|k| k.iter().any(|x| is_ui_container_head(&x.word)))
-                                        .unwrap_or(false))
-                        });
-                        if has_container_after {
-                            bonus += 26.0;
-                        }
-                    } else {
-                        bonus -= 28.0;
-                    }
-                }
-            }
-        }
-
-        // 外層 `[<ActionSelect>] → [{框, 欄, 區, 鈕, 鍵, 窗...}]`
-        let prev_is_ui_modifier = is_ui_compound_modifier(prev_word)
-            || (is_ui_select_root(prev2_word) && is_ui_select_act(prev_word));
-        if prev_is_ui_modifier {
-            if curr_word == "框" && curr_bopomofo.starts_with("ㄎㄨㄤ") {
-                bonus += 34.0;
-            } else if is_ui_container_head(curr_word) && curr_word != "框" {
-                bonus += 26.0;
-            } else if matches!(curr_word, "筐" | "匡" | "哐" | "誆" | "眶" | "誑") {
-                bonus -= 30.0;
-            }
-        }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d001(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -3659,84 +2752,7 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d002(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let curr_bopomofo = ctx.curr_bopomofo;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        let prev_word = ctx.prev_word;
-        // ── 構式四：介詞空間方位複合構式 `[{在, 於, 從, 往, 向, 自}] → [{框, 欄, 區, 窗, 頁, 表}] → [({中, 內, 裡, 外, 上, 下} → {的, 面, 邊, ∅})]` ──
-        let prev_is_loc_prep = matches!(prev_word, "在" | "於" | "從" | "往" | "向" | "自")
-            || prev_word.ends_with('在')
-            || prev_word.ends_with('於')
-            || prev_word.ends_with('從');
-        if prev_is_loc_prep
-            && ((curr_word == "框" && curr_bopomofo.starts_with("ㄎㄨㄤ"))
-                || matches!(
-                    curr_word,
-                    "欄" | "區" | "窗" | "頁" | "表" | "列" | "格" | "盒" | "筐" | "匡" | "哐" | "誆" | "眶"
-                ))
-        {
-            let dag_has_localizer = dag
-                .get(&end_idx)
-                .map(|ns| {
-                    ns.iter().any(|m| {
-                        m.word.starts_with(['中', '內', '裡', '外', '上', '下', '前', '後', '旁', '間'])
-                    })
-                })
-                .unwrap_or(false);
-            if dag_has_localizer {
-                if (curr_word == "框" && curr_bopomofo.starts_with("ㄎㄨㄤ"))
-                    || matches!(curr_word, "欄" | "區" | "窗" | "頁" | "表" | "列" | "格" | "盒")
-                {
-                    bonus += 32.0;
-                } else {
-                    bonus -= 30.0;
-                }
-            }
-        }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d003(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        let prev_word = ctx.prev_word;
-        // ── 構式五：空間趨向對稱構式 `[({上, 下, 左, 右, 前, 後} → {上, 下, 左, 右, 內, 外, 方, 邊, 側, 面})] → [往/向] → [複合方位]` ──
-        if matches!(curr_word, "往" | "網" | "枉") {
-            let prev_is_spatial = matches!(
-                prev_word,
-                "上" | "下" | "左" | "右" | "前" | "後" | "東" | "西" | "南" | "北" | "內" | "外" | "裡"
-                    | "由上" | "由下" | "由左" | "由右" | "從上" | "從下" | "從左" | "從右"
-                    | "左上" | "左下" | "右上" | "右下" | "上方" | "下方" | "左方" | "右方"
-                    | "前方" | "後方" | "上邊" | "下邊" | "左邊" | "右邊" | "左側" | "右側"
-                    | "上面" | "下面" | "裡面" | "外面"
-            );
-            let next_is_spatial = dag
-                .get(&end_idx)
-                .map(|ns| {
-                    ns.iter().any(|m| {
-                        m.word.starts_with([
-                            '上', '下', '左', '右', '前', '後', '東', '西', '南', '北', '內', '外', '裡', '中',
-                        ])
-                    })
-                })
-                .unwrap_or(false);
-            if prev_is_spatial && next_is_spatial {
-                if curr_word == "往" {
-                    bonus += 32.0;
-                } else {
-                    bonus -= 30.0;
-                }
-            }
-        }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d004(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -3812,63 +2828,6 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d005(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        // ── 構式十一：空間／時間框式介詞構式 `[在 / 不在] + [複合名詞節點] + [方位後置詞 (中/裡/內/裡面/外面/中間/之間)]` ──
-        if matches!(curr_word, "在" | "再" | "不在" | "不再") {
-            let is_locative_postposition = |w: &str| {
-                matches!(
-                    w,
-                    "中" | "裡" | "內" | "裡面" | "外面" | "中間" | "之間" | "之內" | "之中"
-                )
-            };
-            let is_excluded_verb = |w: &str| {
-                matches!(
-                    w,
-                    "決定" | "考慮" | "討論" | "研究" | "確認" | "試試" | "看看" | "想想" | "一" | "一下"
-                )
-            };
-            let has_container_localizer = dag
-                .get(&end_idx)
-                .map(|ns| {
-                    ns.iter().any(|m1| {
-                        m1.length() >= 2
-                            && !is_excluded_verb(&m1.word)
-                            && dag
-                                .get(&m1.end_idx)
-                                .map(|after_m1| {
-                                    after_m1.iter().any(|m2| {
-                                        is_locative_postposition(&m2.word)
-                                            || (m2.length() >= 2
-                                                && !is_excluded_verb(&m2.word)
-                                                && dag
-                                                    .get(&m2.end_idx)
-                                                    .map(|after_m2| {
-                                                        after_m2
-                                                            .iter()
-                                                            .any(|m3| is_locative_postposition(&m3.word))
-                                                    })
-                                                    .unwrap_or(false))
-                                    })
-                                })
-                                .unwrap_or(false)
-                    })
-                })
-                .unwrap_or(false);
-            if has_container_localizer {
-                if matches!(curr_word, "在" | "不在") {
-                    bonus += 28.0;
-                } else {
-                    bonus -= 24.0;
-                }
-            }
-        }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d006(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -4091,298 +3050,10 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d007(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        let prev_word = ctx.prev_word;
-        let prev2_word = ctx.prev2_word;
-        // ── 構式十三：正反疑問對稱構式 `[X] → [不] → [X]`（限定合法單音節謂詞，如：對不對、好不好、是不是、行不行、快不快）──
-        let is_valid_a_not_a_pred = |w: &str| {
-            matches!(
-                w,
-                "對" | "好" | "是" | "會" | "能" | "行" | "要" | "去" | "來"
-                    | "懂" | "快" | "慢" | "多" | "少" | "大" | "小" | "真"
-                    | "假" | "甜" | "辣" | "貴" | "遠" | "近" | "像" | "敢"
-                    | "肯" | "該" | "算" | "信" | "愛" | "想" | "看" | "吃"
-            )
-        };
-        if curr_word == "不" && is_valid_a_not_a_pred(prev_word) {
-            let next_repeats_prev = dag
-                .get(&end_idx)
-                .map(|ns| ns.iter().any(|m| m.word == prev_word))
-                .unwrap_or(false);
-            if next_repeats_prev {
-                bonus += 16.0;
-            }
-        }
-        if prev_word == "不" && prev2_word == curr_word && is_valid_a_not_a_pred(curr_word) {
-            bonus += 20.0;
-        }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d008(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let prefix_words = ctx.prefix_words;
-        let curr_word = ctx.curr_word;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        let prev_word = ctx.prev_word;
-        // ── 構式十四：同音詞彙與動補構式之語法槽位雙向分流（如：`[馬/車] → [騎] → [得] → [很好]` vs. `[什麼/一代] → [耆德] → [老人/長者]`）──
-        if curr_word == "耆德" {
-            let has_left_determiner = prefix_words.iter().rev().take(3).any(|&w| {
-                matches!(
-                    w,
-                    "什麼" | "不是" | "並非" | "一代" | "鄉里" | "堪稱" | "尊為" | "這位" | "那位"
-                )
-            });
-            let next_is_elder_noun = dag
-                .get(&end_idx)
-                .map(|ns| {
-                    ns.iter().any(|m| {
-                        matches!(
-                            m.word.as_str(),
-                            "老人" | "長者" | "老者" | "老人家" | "宿儒" | "碩望" | "賢達" | "前輩" | "耆老" | "風範"
-                        )
-                    })
-                })
-                .unwrap_or(false);
-            let has_left_mount = prefix_words.iter().rev().take(3).any(|&w| {
-                matches!(
-                    w,
-                    "馬" | "車" | "單車" | "腳踏車" | "機車" | "摩托車" | "鐵馬" | "重機"
-                )
-            });
-            let next_is_degree = dag
-                .get(&end_idx)
-                .map(|ns| {
-                    ns.iter().any(|m| {
-                        matches!(
-                            m.word.as_str(),
-                            "很" | "很好" | "很快" | "很穩" | "非常" | "太" | "真" | "超" | "好" | "快" | "穩" | "順" | "飽"
-                        )
-                    })
-                })
-                .unwrap_or(false);
-            if has_left_determiner && next_is_elder_noun {
-                bonus += 35.0;
-            } else if next_is_elder_noun {
-                bonus += 34.0;
-            } else if has_left_mount || next_is_degree {
-                bonus -= 35.0;
-            }
-        }
-        if curr_word == "騎" {
-            let has_left_mount = matches!(
-                prev_word,
-                "馬" | "車" | "單車" | "腳踏車" | "機車" | "摩托車" | "鐵馬" | "重機"
-            );
-            let next_has_de = dag
-                .get(&end_idx)
-                .map(|ns| ns.iter().any(|m| matches!(m.word.as_str(), "得" | "到" | "飽")))
-                .unwrap_or(false);
-            if has_left_mount && next_has_de {
-                bonus += 34.0;
-            }
-        }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d009(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let prefix_words = ctx.prefix_words;
-        let curr_word = ctx.curr_word;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        // ── 構式十四(b)：「孝道」vs.「笑 + 到 + 飽」之論元選擇限制與詞法包攝消歧（如：「他因為恪守孝道飽受抨擊，根本被笑到飽」）──
-        if curr_word == "孝道" {
-            let has_left_normative_verb = prefix_words.iter().rev().take(3).any(|&w| {
-                matches!(
-                    w,
-                    "恪守" | "謹守" | "奉行" | "秉持" | "實踐" | "發揚" | "弘揚" | "講求" | "重視" | "違背" | "固守" | "盡"
-                )
-            });
-            let has_left_passive_marker = prefix_words.iter().rev().take(2).any(|&w| {
-                matches!(w, "被" | "讓人" | "被人" | "給人" | "害他" | "害我")
-            });
-            let next_is_baoshou = Self::is_bao_subsumed_at(dag, end_idx);
-            let next_is_standalone_bao = !next_is_baoshou
-                && dag
-                    .get(&end_idx)
-                    .map(|ns| ns.iter().any(|m| m.word == "飽"))
-                    .unwrap_or(false);
-            if has_left_normative_verb || next_is_baoshou {
-                bonus += 35.0;
-            } else if has_left_passive_marker || next_is_standalone_bao {
-                bonus -= 35.0;
-            }
-        }
-        if curr_word == "笑" {
-            let has_left_normative_verb = prefix_words.iter().rev().take(3).any(|&w| {
-                matches!(
-                    w,
-                    "恪守" | "謹守" | "奉行" | "秉持" | "實踐" | "發揚" | "弘揚" | "講求" | "重視" | "違背" | "固守" | "盡"
-                )
-            });
-            let has_left_passive_marker = prefix_words.iter().rev().take(2).any(|&w| {
-                matches!(w, "被" | "讓人" | "被人" | "給人" | "害他" | "害我")
-            });
-            if has_left_normative_verb {
-                bonus -= 35.0;
-            } else if has_left_passive_marker {
-                bonus += 34.0;
-            }
-        }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d010(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let prefix_words = ctx.prefix_words;
-        let curr_word = ctx.curr_word;
-        // ── 構式十七：《現代漢語八百詞》核心關聯呼應與框式構式總表 ──
-        // 1. 全稱焦點隱含構式 `[連] + [NP/V] + [都/也]`（防「連」誤選「聯/憐」、「都」誤選「兜」）
-        if matches!(curr_word, "都" | "也")
-            && prefix_words.iter().rev().take(4).any(|&w| w == "連" || w.starts_with('連'))
-        {
-            bonus += 26.0;
-        } else if curr_word == "兜"
-            && prefix_words.iter().rev().take(4).any(|&w| w == "連" || w.starts_with('連'))
-        {
-            bonus -= 30.0;
-        }
-        // 2. 平比／異同構式 `[跟/和/與/同/像] + [NP] + [一樣/相同/差不多/不同/相反]`
-        if matches!(
-            curr_word,
-            "一樣" | "相同" | "差不多" | "不同" | "相反" | "類似" | "相近"
-        ) && prefix_words
-            .iter()
-            .rev()
-            .take(4)
-            .any(|&w| matches!(w, "跟" | "和" | "與" | "同" | "像" | "好像" | "就像"))
-        {
-            bonus += 24.0;
-        }
-        // 3. 條件／讓步／必要關聯呼應構式：
-        //    - `[只有/唯有/除非/直到] ... [才]`（防「財/材/裁」搶佔）
-        //    - `[只要/一旦/既然/如果/要是] ... [就]`（防「舊/救/舅」搶佔）
-        //    - `[雖然/儘管/就算/即使/固然] ... [卻/但/還是]`（防「確/雀」搶佔）
-        if matches!(curr_word, "才" | "財" | "材" | "裁")
-            && prefix_words
-                .iter()
-                .rev()
-                .take(5)
-                .any(|&w| matches!(w, "只有" | "唯有" | "除非" | "直到" | "必須" | "要"))
-        {
-            if curr_word == "才" {
-                bonus += 26.0;
-            } else {
-                bonus -= 28.0;
-            }
-        }
-        let max_shi_d010 = ctx.dag.get(&ctx.end_idx).map_or(0, |ns| {
-            ns.iter()
-                .filter(|m| m.length() >= 2 && m.weight >= 220)
-                .map(|m| m.weight)
-                .max()
-                .unwrap_or(0)
-        });
-        let max_after_d010 = ctx.dag.get(&(ctx.end_idx + 1)).map_or(0, |ns| {
-            ns.iter()
-                .filter(|m| m.length() >= 2 && m.weight >= 220)
-                .map(|m| m.weight)
-                .max()
-                .unwrap_or(0)
-        });
-        let shatters_queshi = ctx
-            .dag
-            .get(&ctx.start_idx)
-            .is_some_and(|ns| ns.iter().any(|m| m.word == "確實"))
-            && !(max_shi_d010 >= 220 && max_shi_d010 > max_after_d010);
-        if matches!(curr_word, "卻" | "確" | "雀")
-            && !shatters_queshi
-            && prefix_words
-                .iter()
-                .rev()
-                .take(5)
-                .any(|&w| matches!(w, "雖然" | "雖" | "儘管" | "固然" | "就算" | "即使" | "明明" | "反而"))
-        {
-            if curr_word == "卻" {
-                bonus += 28.0;
-            } else {
-                bonus -= 28.0;
-            }
-        }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d011(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let curr_bopomofo = ctx.curr_bopomofo;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        let prev_word = ctx.prev_word;
-        // ── 構式十九：現代漢語同音易混字組之跨距框式介詞、時間量詞與論元槽位分流總表 (`C04` ~ `C21`) ──
-        // 1. `C04` 狀中助詞「地」vs. 定中助詞「的」分流（如：「開心地笑了」vs.「開心的事」）：
-        let prev_is_manner_adj = matches!(
-            prev_word,
-            "開心" | "高興" | "快樂" | "傷心" | "難過" | "興奮" | "緊張" | "得意" | "驕傲"
-                | "安靜" | "冷靜" | "禮貌" | "溫柔" | "熱情" | "大聲" | "小聲" | "輕聲"
-                | "用力" | "努力" | "認真" | "仔細" | "小心" | "偷偷" | "悄悄" | "慢慢"
-                | "漸漸" | "默默" | "靜靜" | "緊緊" | "輕輕" | "深深" | "遠遠" | "早早"
-                | "乖乖" | "好好" | "微笑" | "生氣" | "憤怒" | "驚訝" | "好奇"
-        );
-        if prev_is_manner_adj && matches!(curr_word, "地" | "的") && curr_bopomofo.starts_with("ㄉㄜ") {
-            let next_is_manner_verb = dag
-                .get(&end_idx)
-                .map(|ns| {
-                    ns.iter().any(|m| {
-                        matches!(
-                            m.word.as_str(),
-                            "笑" | "笑了" | "哭" | "哭了" | "說" | "說道" | "走" | "走了" | "跑"
-                                | "跳" | "看" | "看著" | "聽" | "聽著" | "點頭" | "搖頭" | "揮手"
-                                | "離開" | "回答" | "問" | "喊" | "叫" | "唱" | "吃"
-                        )
-                    })
-                })
-                .unwrap_or(false);
-            let next_is_event_noun = dag
-                .get(&end_idx)
-                .map(|ns| {
-                    ns.iter().any(|m| {
-                        matches!(
-                            m.word.as_str(),
-                            "事" | "事情" | "人" | "時候" | "日子" | "時光" | "笑容" | "樣子"
-                                | "模樣" | "表情" | "心情" | "消息" | "結局" | "回憶" | "地方"
-                                | "東西" | "生活"
-                        )
-                    })
-                })
-                .unwrap_or(false);
-            if next_is_manner_verb {
-                if curr_word == "地" {
-                    bonus += 34.0;
-                } else {
-                    bonus -= 28.0;
-                }
-            } else if next_is_event_noun {
-                if curr_word == "的" {
-                    bonus += 30.0;
-                } else {
-                    bonus -= 28.0;
-                }
-            }
-        }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d012(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -4480,44 +3151,7 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d013(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let curr_bopomofo = ctx.curr_bopomofo;
-        // 3. `C06` 疑問代詞「哪裡 (`ㄋㄚˇ ㄌㄧˇ`)」vs. 遠指代詞「那裡 (`ㄋㄚˋ ㄌㄧˇ`)」（壓抑教育部古破音「那 `ㄋㄚˇ`」干擾現代疑問句）：
-        if matches!(curr_word, "那" | "那裡" | "那邊" | "那兒") && curr_bopomofo.starts_with("ㄋㄚˇ") {
-            bonus -= 35.0;
-        }
-        if matches!(curr_word, "哪" | "哪裡" | "哪邊" | "哪兒") && curr_bopomofo.starts_with("ㄋㄚˇ") {
-            bonus += 20.0;
-        }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d014(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let prev2_word = ctx.prev2_word;
-        // 4. `C07` 時間量詞跨界防劫掠構式：`[數詞 (兩/一/三/半/幾...)] + [小時] + [後]` vs. 單稱名詞 `[小時候]`：
-        if WordPattern::is_numeric_token(prev_word) {
-            if curr_word == "小時候" {
-                bonus -= 35.0;
-            } else if curr_word == "小時" {
-                bonus += 32.0;
-            }
-        }
-        if prev_word == "小時" && WordPattern::is_numeric_token(prev2_word) {
-            if curr_word == "後" {
-                bonus += 32.0;
-            } else if curr_word == "候" {
-                bonus -= 35.0;
-            }
-        }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d015(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -4602,47 +3236,6 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d016(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        // 6. `C09` 情態副詞「必須 + 謂詞（必須去）」vs. 非謂形容詞「必需 + 名詞後綴（必需品）」：
-        if matches!(curr_word, "必須" | "必需") {
-            let next_is_pin_or_de = dag
-                .get(&end_idx)
-                .map(|ns| ns.iter().any(|m| matches!(m.word.as_str(), "品" | "的" | "物" | "營養")))
-                .unwrap_or(false);
-            let next_is_modal_vp = dag
-                .get(&end_idx)
-                .map(|ns| {
-                    ns.iter().any(|m| {
-                        matches!(
-                            m.word.as_str(),
-                            "去" | "要" | "在" | "把" | "將" | "被" | "對" | "向" | "從" | "先"
-                                | "馬上" | "立刻" | "趕快" | "盡快" | "親自" | "重新" | "繼續"
-                                | "遵守" | "完成" | "面對" | "承擔" | "負責" | "執行" | "配合"
-                        )
-                    })
-                })
-                .unwrap_or(false);
-            if next_is_pin_or_de {
-                if curr_word == "必需" {
-                    bonus += 34.0;
-                } else {
-                    bonus -= 30.0;
-                }
-            } else if next_is_modal_vp {
-                if curr_word == "必須" {
-                    bonus += 24.0;
-                } else {
-                    bonus -= 24.0;
-                }
-            }
-        }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d017(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -4741,35 +3334,6 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d019(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        // 9. `C14` 伴隨介詞「跟 + 人稱代詞（跟我來）」vs. 副詞「根本（根本不是）」：
-        if matches!(curr_word, "跟" | "根") {
-            let next_is_pronoun = dag
-                .get(&end_idx)
-                .map(|ns| {
-                    ns.iter().any(|m| {
-                        matches!(
-                            m.word.as_str(),
-                            "我" | "你" | "他" | "她" | "我們" | "你們" | "他們" | "大家" | "誰"
-                        )
-                    })
-                })
-                .unwrap_or(false);
-            if next_is_pronoun {
-                if curr_word == "跟" {
-                    bonus += 34.0;
-                } else {
-                    bonus -= 32.0;
-                }
-            }
-        }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d020(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -4868,66 +3432,6 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d021(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let prefix_words = ctx.prefix_words;
-        let curr_word = ctx.curr_word;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        // 11. `C16` 言談傳達及物動詞「反映（向主管反映問題）」vs. 刺激回應名詞/不及物動詞「反應（他的反應很快）」：
-        if matches!(curr_word, "反映" | "反應") {
-            let has_report_left = prefix_words
-                .iter()
-                .rev()
-                .take(3)
-                .any(|&w| matches!(w, "向" | "對" | "跟" | "替" | "如實" | "向上"));
-            let next_is_report_obj = dag
-                .get(&end_idx)
-                .map(|ns| {
-                    ns.iter().any(|m| {
-                        matches!(
-                            m.word.as_str(),
-                            "問題" | "意見" | "情況" | "實情" | "心聲" | "需求" | "民意" | "現況" | "事實" | "出來"
-                        )
-                    })
-                })
-                .unwrap_or(false);
-            let has_reaction_left = prefix_words.iter().rev().take(3).any(|&w| {
-                matches!(
-                    w,
-                    "他的" | "她的" | "我的" | "你的" | "身體" | "市場" | "第一" | "直覺"
-                        | "過敏" | "化學" | "連鎖" | "不良" | "本能" | "沒"
-                )
-            });
-            let next_is_reaction_pred = dag
-                .get(&end_idx)
-                .map(|ns| {
-                    ns.iter().any(|m| {
-                        matches!(
-                            m.word.as_str(),
-                            "很快" | "很慢" | "快" | "慢" | "熱烈" | "激烈" | "過度" | "冷淡"
-                                | "兩極" | "不及" | "過來" | "時間" | "速度" | "爐" | "很"
-                        )
-                    })
-                })
-                .unwrap_or(false);
-            if has_report_left || next_is_report_obj {
-                if curr_word == "反映" {
-                    bonus += 35.0;
-                } else {
-                    bonus -= 32.0;
-                }
-            } else if has_reaction_left || next_is_reaction_pred {
-                if curr_word == "反應" {
-                    bonus += 35.0;
-                } else {
-                    bonus -= 32.0;
-                }
-            }
-        }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d022(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -5006,64 +3510,6 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d023(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let prefix_words = ctx.prefix_words;
-        let curr_word = ctx.curr_word;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        let prev_word = ctx.prev_word;
-        // 13. `C18` 名詞「紀錄（打破世界紀錄／完整紀錄）」vs. 動詞「記錄（請記錄下來／分別記錄）」：
-        if matches!(curr_word, "紀錄" | "記錄") {
-            let right_has_verbal_aspect_or_obj = dag
-                .get(&end_idx)
-                .map(|ns| {
-                    ns.iter().any(|m| {
-                        matches!(
-                            m.word.as_str(),
-                            "下來" | "下" | "著" | "了" | "過" | "過程" | "點滴" | "生活" | "數據" | "資料" | "作成" | "做成"
-                        )
-                    })
-                })
-                .unwrap_or(false);
-            let has_record_noun_ctx = prefix_words.iter().rev().take(4).any(|&w| {
-                matches!(
-                    w,
-                    "打破" | "創下" | "刷新" | "保持" | "締造" | "破" | "創" | "世界" | "全國"
-                        | "奧運" | "歷史" | "大會" | "最高" | "最低" | "最新" | "最佳" | "個人"
-                        | "生涯" | "不良" | "犯罪" | "前科" | "出勤" | "通話" | "瀏覽" | "交易"
-                        | "醫療" | "觀看" | "作成" | "做成" | "書面" | "會議"
-                )
-            }) || (prev_word == "完整" && !right_has_verbal_aspect_or_obj)
-                || dag
-                    .get(&end_idx)
-                    .map(|ns| ns.iter().any(|m| matches!(m.word.as_str(), "片" | "保持人" | "檔")))
-                    .unwrap_or(false);
-            let has_record_verb_ctx = prefix_words.iter().rev().take(3).any(|&w| {
-                matches!(
-                    w,
-                    "請" | "先" | "再" | "會" | "要" | "能" | "已" | "詳細" | "忠實"
-                        | "清楚" | "隨時" | "據實" | "如實" | "分別" | "逐一" | "一一"
-                        | "幫忙" | "負責" | "自動" | "手動" | "親自"
-                )
-            }) || right_has_verbal_aspect_or_obj;
-            if has_record_noun_ctx && !has_record_verb_ctx {
-                if curr_word == "紀錄" {
-                    bonus += 35.0;
-                } else {
-                    bonus -= 32.0;
-                }
-            } else if has_record_verb_ctx && !has_record_noun_ctx {
-                if curr_word == "記錄" {
-                    bonus += 35.0;
-                } else {
-                    bonus -= 32.0;
-                }
-            }
-        }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d024(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -5265,37 +3711,6 @@ impl TransitionEngine {
         bonus.clamp(-35.0, 35.0)
     }
 
-    #[inline(never)]
-    fn slot_d028(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        let prev_word = ctx.prev_word;
-        // 24. `C13` 推測情態構式 `[好像/似乎/快/將] + [要] + [下雨/下/去/來/走/開始]` vs. 名詞「藥」：
-        if matches!(curr_word, "要" | "藥") && matches!(prev_word, "好像" | "似乎" | "快" | "將" | "正" | "還" | "都" | "也" | "又") {
-            let next_is_vp = dag
-                .get(&end_idx)
-                .map(|ns| {
-                    ns.iter().any(|m| {
-                        matches!(
-                            m.word.as_str(),
-                            "下雨" | "下雪" | "下" | "去" | "來" | "走" | "開始" | "結束" | "出發"
-                                | "睡" | "睡覺" | "吃" | "吃飯" | "看" | "買" | "做" | "說"
-                        )
-                    })
-                })
-                .unwrap_or(false);
-            if next_is_vp {
-                if curr_word == "要" {
-                    bonus += 32.0;
-                } else {
-                    bonus -= 30.0;
-                }
-            }
-        }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d029(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -5373,35 +3788,6 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d030(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        let prev_word = ctx.prev_word;
-        // 26. `C20` 程度肯斷副詞 `[絕對] + [沒/沒有/沒問題/不/不會/不能/不是/是/會/能/可以]` vs. 碎拆「覺 + 對」：
-        if curr_word == "絕對" {
-            let next_is_modal_or_neg = dag
-                .get(&end_idx)
-                .map(|ns| {
-                    ns.iter().any(|m| {
-                        matches!(
-                            m.word.as_str(),
-                            "沒" | "沒有" | "沒問題" | "不" | "不會" | "不能" | "不可" | "不可能"
-                                | "不是" | "是" | "會" | "能" | "可以" | "好" | "對" | "行" | "要"
-                        )
-                    })
-                })
-                .unwrap_or(false);
-            if next_is_modal_or_neg {
-                bonus += 34.0;
-            }
-        } else if prev_word == "覺" && curr_word == "對" {
-            bonus -= 32.0;
-        }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d031(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -7401,43 +5787,6 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d079(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let prefix_words = ctx.prefix_words;
-        let curr_word = ctx.curr_word;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        // ── 構式二十四：疑問代詞任指／虛指全稱與前後呼應連鎖構式 ──
-        // 1. `[無論/不論/不管/任憑]? × [誰/什麼/哪裡/哪兒/哪個/怎麼/怎樣/多少/何時] × [都/也] × [不/沒/會/能/可以/要/知道/一樣/行/好]`
-        // 2. 前後呼應連鎖：`[V1 + 誰/什麼/哪裡/哪兒/哪個/怎麼] ... [就] + [V2 + 誰/什麼/哪裡/哪兒/哪個/怎麼]`（防第二個「哪裡」退化為「那裡」）
-        if matches!(curr_word, "哪裡" | "那裡" | "哪個" | "那個") {
-            let has_prior_wh = prefix_words.iter().rev().take(6).any(|&w| {
-                matches!(w, "哪裡" | "哪兒" | "哪個" | "不論" | "無論" | "不管" | "任憑")
-            });
-            let right_has_dou_ye_or_jiu = dag
-                .get(&end_idx)
-                .map(|ns| {
-                    ns.iter().any(|m| {
-                        matches!(
-                            m.word.as_str(),
-                            "都" | "也" | "都不" | "都沒" | "都會" | "都能" | "都可以" | "也不"
-                                | "也沒" | "就" | "需要" | "有"
-                        )
-                    })
-                })
-                .unwrap_or(false);
-            let left_has_correlative_jiu = prefix_words.iter().rev().take(3).any(|&w| w == "就");
-            if (has_prior_wh && left_has_correlative_jiu) || (has_prior_wh && right_has_dou_ye_or_jiu) {
-                if matches!(curr_word, "哪裡" | "哪個") {
-                    bonus += 30.0;
-                } else {
-                    bonus -= 26.0;
-                }
-            }
-        }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d080(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -7549,31 +5898,6 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d081(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        use super::morpheme_ontology::{MorphemeClass as MC, MorphemeOntology};
-        let right_nodes: &[LatticeNode] = ctx.right_nodes_at_end;
-        let ont = MorphemeOntology::global();
-        let right_any = |cls: MC| right_nodes.iter().any(|m| ont.has_class(&m.word, cls));
-        let prev_is_number_de = Self::ctx31_prev_is_number_de(ctx.prev_word, ctx.prev2_word);
-            // 31-1. 「每週 vs 美洲」：右鄰為週期排程／配額名詞 ➔ 每週；左鄰為美洲方位修飾或右鄰為地理中心語 ➔ 美洲
-            if !self.is_rule_disabled("ctx31_meizhou") && matches!(curr_word, "每週" | "每周" | "美洲") {
-                let temporal_right = right_any(MC::PeriodicScheduleNoun);
-                let temporal_left = prev_is_number_de || matches!(prev_word, "剩下" | "最後" | "僅剩" | "只剩");
-                let geo_left = ont.has_class(prev_word, MC::AmericasGeoMod);
-                let geo_right = right_any(MC::AmericasGeoHead);
-                if temporal_right && !geo_left {
-                    let s = if temporal_left { 32.0 } else { 24.0 };
-                    if curr_word != "美洲" { bonus += s; } else { bonus -= s; }
-                } else if geo_left || geo_right {
-                    if curr_word == "美洲" { bonus += 24.0; } else { bonus -= 24.0; }
-                }
-            }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d082(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -7606,23 +5930,6 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d083(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        use super::morpheme_ontology::{MorphemeClass as MC, MorphemeOntology};
-        let right_nodes: &[LatticeNode] = ctx.right_nodes_at_end;
-        let ont = MorphemeOntology::global();
-        let right_any = |cls: MC| right_nodes.iter().any(|m| ont.has_class(&m.word, cls));
-            // 31-3. 「新 vs 心」：左鄰開啟／建立類動詞 × 右鄰文件／階段／介面名詞 ➔ 新
-            if !self.is_rule_disabled("ctx31_xin") && matches!(curr_word, "新" | "心" | "欣" | "辛" | "薪") {
-                if ont.has_class(prev_word, MC::NewStartVerb) && right_any(MC::NewObjectNoun) {
-                    if curr_word == "新" { bonus += 30.0; } else { bonus -= 30.0; }
-                }
-            }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d084(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -9966,39 +8273,6 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d159(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-            // (c) 「渴望 (344次, LO=+4.41)」vs「可望 (0次於心理名詞語境)」
-            if matches!(curr_word, "渴望" | "可望") {
-                let left_favors_kewang = matches!(
-                    prev_word,
-                    "的" | "之" | "是" | "總是" | "內心" | "心靈" | "強烈" | "深處" | "人類"
-                        | "人們" | "我們" | "他們" | "無限" | "對" | "充滿" | "懷著" | "有"
-                );
-                let right_favors_kewang = right_nodes_31_5.is_empty()
-                    || right_nodes_31_5.iter().any(|m| {
-                        matches!(
-                            m.word.as_str(),
-                            "的" | "得" | "得到" | "獲得" | "達成" | "與" | "和" | "及" | "是"
-                        )
-                    });
-                let right_favors_prospect = right_nodes_31_5.iter().any(|m| {
-                    matches!(m.word.as_str(), "在" | "於" | "明年" | "今年" | "年底" | "近期" | "突破" | "回升" | "降價")
-                });
-                if !right_favors_prospect && (left_favors_kewang || right_favors_kewang) {
-                    if curr_word == "渴望" {
-                        bonus += 28.0;
-                    } else {
-                        bonus -= 24.0;
-                    }
-                }
-            }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d160(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -10015,135 +8289,8 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d161(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-            // (e) 「意為 (410次, LO=+4.96)」vs「一位 (283次)」vs「意味 (12次)」
-            if matches!(curr_word, "意為" | "一位" | "意味") {
-                let right_is_zhe = right_nodes_31_5.iter().any(|m| m.word == "著");
-                let left_is_det_or_have = matches!(
-                    prev_word,
-                    "有" | "是" | "每" | "這" | "那" | "另" | "某" | "第" | "前" | "後" | "各" | "唯一" | "成為" | "做" | "當"
-                );
-                let right_is_person_noun = right_nodes_31_5.iter().any(|m| {
-                    matches!(
-                        m.word.as_str(),
-                        "人" | "大" | "偉大" | "老" | "老師" | "導師" | "上師" | "聖人" | "智者"
-                            | "學者" | "朋友" | "母親" | "父親" | "國王" | "女性" | "男性" | "虔誠"
-                            | "真正" | "精神" | "優秀" | "傑出" | "好" | "年長" | "年輕"
-                    )
-                });
-                let shatters_yiyi = prev_word == "亦"
-                    && (right_nodes_31_5.is_empty()
-                        || (ctx.start_idx >= 1
-                            && ctx.dag.get(&(ctx.start_idx - 1)).is_some_and(|ns| {
-                                ns.iter().any(|m| m.word == "意義")
-                            })));
-                let left_is_term_or_quote = !shatters_yiyi
-                    && matches!(
-                        prev_word,
-                        "梵文" | "拉丁文" | "字面" | "原" | "本" | "亦" | "即" | "詞" | "字"
-                            | "名詞" | "思考" | "薄伽梵"
-                    );
-                if shatters_yiyi && curr_word == "意為" {
-                    bonus -= 24.0;
-                } else if right_is_zhe {
-                    if curr_word == "意味" {
-                        bonus += 28.0;
-                    } else {
-                        bonus -= 24.0;
-                    }
-                } else if left_is_det_or_have || right_is_person_noun {
-                    if curr_word == "一位" {
-                        bonus += 26.0;
-                    } else {
-                        bonus -= 22.0;
-                    }
-                } else if left_is_term_or_quote {
-                    if curr_word == "意為" {
-                        bonus += 28.0;
-                    } else {
-                        bonus -= 24.0;
-                    }
-                }
-            }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d162(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let prefix_words = ctx.prefix_words;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-            // (f) 「視為 (LO=+3.64)」vs「是為 (LO=+4.49)」
-            if matches!(curr_word, "視為" | "是為") {
-                let left_favors_shiwei_regard = matches!(
-                    prev_word,
-                    "被" | "將其" | "將之" | "把他" | "把她" | "把牠" | "把它" | "皆應" | "都應"
-                        | "應" | "應該" | "可" | "可以" | "不可" | "不能" | "常被" | "不被"
-                        | "制度" | "的人"
-                ) || prefix_words.iter().rev().take(4).any(|&w| matches!(w, "將" | "把" | "被"));
-                let right_favors_shiwei_for = right_nodes_31_5.iter().any(|m| {
-                    matches!(m.word.as_str(), "了" | "什麼" | "何" | "誰" | "此" | "這個" | "自己" | "人類" | "社會" | "大眾")
-                });
-                if left_favors_shiwei_regard && !right_favors_shiwei_for {
-                    if curr_word == "視為" {
-                        bonus += 28.0;
-                    } else {
-                        bonus -= 24.0;
-                    }
-                } else if right_favors_shiwei_for {
-                    if curr_word == "是為" {
-                        bonus += 26.0;
-                    } else {
-                        bonus -= 22.0;
-                    }
-                }
-            }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d163(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-            // (g) 「是故（句首連詞：因此）」vs「事故（交通事故／意外事故）」與「元素」vs「原素」
-            if matches!(curr_word, "是故" | "事故") {
-                let left_is_accident_mod = matches!(
-                    prev_word,
-                    "交通" | "意外" | "重大" | "安全" | "車禍" | "核子" | "核能" | "工安" | "飛安"
-                        | "醫療" | "發生" | "肇事" | "場" | "起" | "件"
-                );
-                if left_is_accident_mod {
-                    if curr_word == "事故" {
-                        bonus += 28.0;
-                    } else {
-                        bonus -= 24.0;
-                    }
-                } else if prev_word.is_empty() && right_nodes_31_5.is_empty() {
-                    if curr_word == "是故" {
-                        bonus += 28.0;
-                    } else {
-                        bonus -= 24.0;
-                    }
-                }
-            }
-            if matches!(curr_word, "元素" | "原素") {
-                if curr_word == "元素" {
-                    bonus += 26.0;
-                } else {
-                    bonus -= 24.0;
-                }
-            }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d164(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -10372,39 +8519,6 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d168(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-            // (l) 單字樞紐「便 (ㄅㄧㄢˋ)」vs「變」：承接副詞語境
-            if matches!(curr_word, "便" | "變") {
-                let left_favors_bian_then = matches!(
-                    prev_word,
-                    "我們" | "你們" | "他們" | "她們" | "人們" | "父母們" | "憤怒" | "接著"
-                        | "隨後" | "自然" | "那時" | "這時" | "此時" | "從此" | "自此" | "於是"
-                        | "那麼" | "如此" | "否則" | "一旦" | "後" | "時"
-                );
-                let right_favors_bian_then = right_nodes_31_5.iter().any(|m| {
-                    matches!(
-                        m.word.as_str(),
-                        "無法" | "不能" | "不會" | "不再" | "不" | "沒" | "沒有" | "無" | "與"
-                            | "和" | "會" | "能" | "能夠" | "可" | "可以" | "要" | "將" | "開始"
-                            | "立刻" | "馬上" | "老實" | "一發" | "又" | "也" | "都" | "只" | "是"
-                            | "在" | "有" | "從" | "向" | "往" | "把" | "被"
-                    )
-                });
-                if left_favors_bian_then && right_favors_bian_then {
-                    if curr_word == "便" {
-                        bonus += 28.0;
-                    } else {
-                        bonus -= 24.0;
-                    }
-                }
-            }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d169(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -10747,543 +8861,29 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d177(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-            // 2. 「[系統/輸入+法/引擎/程式/架構/演算法/模組/技術/軟體/模型/專案/RuhI] + 核心 (+ 用/升級/功能...)」vs「和 + 新」
-            let prev_is_ime = prev_word.ends_with('法') && prev_word.contains("輸入");
-            let prev_is_tech_core_subj = prev_is_ime
-                || matches!(
-                    prev_word,
-                    "系統" | "引擎" | "程式" | "架構" | "模組" | "技術" | "軟體" | "模型" | "專案"
-                        | "RuhI" | "Ruhi"
-                )
-                || (prev_word.starts_with("演算") && prev_word.ends_with('法'))
-                || prev_word.ends_with("系統")
-                || prev_word.ends_with("引擎")
-                || prev_word.ends_with("架構");
-            if curr_word == "核心"
-                && (prev_is_tech_core_subj
-                    || right_nodes_31_5.iter().any(|m| {
-                        matches!(
-                            m.word.as_str(),
-                            "用" | "用看看" | "升級" | "功能" | "架構" | "演算法" | "技術" | "模組" | "價值" | "問題" | "概念" | "程式碼"
-                        )
-                    }))
-            {
-                bonus += 28.0;
-            }
-            if curr_word == "和"
-                && (prev_is_ime
-                    || matches!(
-                        prev_word,
-                        "系統" | "引擎" | "程式" | "架構" | "模組" | "技術" | "軟體" | "模型" | "專案"
-                    )
-                    || (prev_word.starts_with("演算") && prev_word.ends_with('法'))
-                    || prev_word.ends_with("系統")
-                    || prev_word.ends_with("引擎"))
-                && right_nodes_31_5.iter().any(|m| matches!(m.word.as_str(), "新" | "心" | "新生" | "新版"))
-            {
-                bonus -= 26.0;
-            }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d178(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-            // 3. 「，再 + 回報/搜尋/推進」vs「在」
-            if matches!(curr_word, "再" | "在")
-                && right_nodes_31_5.iter().any(|m| {
-                    matches!(m.word.as_str(), "回報" | "搜尋" | "推進")
-                })
-                && (prev_word.is_empty()
-                    || prev_word.ends_with('，')
-                    || prev_word.ends_with("看看")
-                    || prev_word.ends_with("一下")
-                    || matches!(prev_word, "應該" | "該" | "我們" | "兩名" | "名" | "先"))
-            {
-                if curr_word == "再" {
-                    bonus += 28.0;
-                } else {
-                    bonus -= 24.0;
-                }
-            }
-            // 3b. 條件介詞框「在 + [商業/利益] + 考量 + 下」vs「再」
-            if matches!(curr_word, "在" | "再")
-                && (matches!(prev_word, "最後" | "最終") || prev_word.ends_with("最後"))
-                && right_nodes_31_5.iter().any(|m| matches!(m.word.as_str(), "商業" | "利益"))
-            {
-                if curr_word == "在" {
-                    bonus += 26.0;
-                } else {
-                    bonus -= 24.0;
-                }
-            }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d179(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let prefix_words = ctx.prefix_words;
-        let curr_word = ctx.curr_word;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-            // 4. 「作 + 了 + 很好/好/最佳 + 的 + 示範/榜樣/表率」vs「做 + 了 + ... + 事 + 飯」
-            if curr_word == "示範"
-                && (matches!(
-                    prev_word,
-                    "的" | "好" | "很好" | "作" | "做" | "親自" | "教學" | "公開" | "最佳" | "錯誤" | "不良"
-                ) || prefix_words.iter().rev().take(4).any(|&w| matches!(w, "作" | "做" | "很好" | "好")))
-            {
-                bonus += 28.0;
-            }
-            if curr_word == "事"
-                && prev_word == "的"
-                && right_nodes_31_5.iter().any(|m| matches!(m.word.as_str(), "飯" | "範" | "犯" | "販"))
-            {
-                bonus -= 28.0;
-            }
-            if matches!(curr_word, "作" | "做") {
-                let mut has_shifan_ahead = false;
-                let mut queue = std::collections::VecDeque::new();
-                queue.push_back((end_idx, 0usize));
-                let mut visited = std::collections::HashSet::new();
-                visited.insert((end_idx, 0usize));
-                while let Some((idx, depth)) = queue.pop_front() {
-                    if depth > 4 {
-                        continue;
-                    }
-                    if let Some(nodes) = dag.get(&idx) {
-                        for node in nodes {
-                            if matches!(node.word.as_str(), "示範" | "榜樣" | "表率") {
-                                has_shifan_ahead = true;
-                                break;
-                            }
-                            if depth < 4 {
-                                let next_idx = idx + node.word.chars().count();
-                                if visited.insert((next_idx, depth + 1)) {
-                                    queue.push_back((next_idx, depth + 1));
-                                }
-                            }
-                        }
-                    }
-                    if has_shifan_ahead {
-                        break;
-                    }
-                }
-                if has_shifan_ahead {
-                    if curr_word == "作" {
-                        bonus += 28.0;
-                    } else {
-                        bonus -= 24.0;
-                    }
-                }
-            }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d180(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-            // 6. `語意分析.txt` 殘留病灶精準消歧（對話執行、凍結而中斷、習慣就不要、當成絕對目標、一個早上、把輸入法變聰明、奇妙方式給你看、檢查他完成得對不對、再高的牆擋不住、流向亮起來、燈還亮著、按Tab鍵合成與再按）
-            if curr_word == "執行"
-                && (matches!(prev_word, "對話" | "指令" | "腳本" | "命令")
-                    || prev_word.ends_with("對話"))
-            {
-                bonus += 26.0;
-            }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d181(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
 
-            if curr_word == "值"
-                && (prev_word == "對話" || prev_word.ends_with("對話"))
-                && right_nodes_31_5.iter().any(|m| m.word == "行")
-            {
-                bonus -= 24.0;
-            }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d182(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
 
-            if matches!(curr_word, "而" | "兒")
-                && (prev_word == "凍結" || prev_word.ends_with("凍結"))
-                && right_nodes_31_5.iter().any(|m| m.word == "中斷")
-            {
-                if curr_word == "而" {
-                    bonus += 26.0;
-                } else {
-                    bonus -= 24.0;
-                }
-            }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d183(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
 
-            if matches!(curr_word, "就" | "救")
-                && prev_word == "習慣"
-                && right_nodes_31_5.iter().any(|m| matches!(m.word.as_str(), "不要" | "別" | "不"))
-            {
-                if curr_word == "就" {
-                    bonus += 28.0;
-                } else {
-                    bonus -= 24.0;
-                }
-            }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d184(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
 
-            if curr_word == "習慣"
-                && prev_word == "舊"
-                && right_nodes_31_5.iter().any(|m| matches!(m.word.as_str(), "就" | "救"))
-            {
-                bonus += 28.0;
-            }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d185(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
 
-            if matches!(curr_word, "絕對" | "決對")
-                && (prev_word == "當成" || right_nodes_31_5.iter().any(|m| m.word == "目標"))
-            {
-                if curr_word == "絕對" {
-                    bonus += 28.0;
-                } else {
-                    bonus -= 24.0;
-                }
-            }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d186(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
 
-            if curr_word == "早上"
-                && matches!(prev_word, "一個" | "個" | "一" | "今天" | "明天" | "昨天" | "每天")
-            {
-                bonus += 28.0;
-            } else if curr_word == "澡"
-                && matches!(prev_word, "一個" | "個")
-                && right_nodes_31_5.iter().any(|m| m.word == "上")
-            {
-                bonus -= 26.0;
-            }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d187(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let prefix_words = ctx.prefix_words;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
 
-            if curr_word == "輸入法"
-                && matches!(prev_word, "把" | "將" | "讓" | "個" | "一個")
-            {
-                bonus += 28.0;
-            } else if curr_word == "髮辮"
-                && (right_nodes_31_5.iter().any(|m| m.word == "聰明")
-                    || prefix_words.iter().rev().take(3).any(|&w| matches!(w, "把" | "將")))
-            {
-                bonus -= 28.0;
-            }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d188(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
 
-            if curr_word == "方式"
-                && matches!(prev_word, "奇妙" | "這種" | "那種")
-            {
-                bonus += 28.0;
-            } else if curr_word == "方" && prev_word == "奇妙" {
-                bonus -= 26.0;
-            }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d189(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
 
-            if curr_word == "承德"
-                && (prev_word == "完" || right_nodes_31_5.iter().any(|m| m.word.starts_with('對')))
-            {
-                bonus -= 28.0;
-            }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d190(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
 
-            if matches!(curr_word, "他" | "塌") && prev_word == "檢查" {
-                if curr_word == "他" {
-                    bonus += 26.0;
-                } else {
-                    bonus -= 24.0;
-                }
-            }
-        bonus
-    }
-
-    #[inline(never)]
-    fn slot_d191(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let prev2_word = ctx.prev2_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-
-            if curr_word == "完成"
-                && (prev_word == "他" || prev2_word == "檢查")
-                && right_nodes_31_5.iter().any(|m| matches!(m.word.as_str(), "得" | "的"))
-            {
-                bonus += 28.0;
-            }
-        bonus
-    }
-
-    #[inline(never)]
-    fn slot_d192(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-
-            if matches!(curr_word, "得" | "的")
-                && prev_word == "完成"
-                && right_nodes_31_5.iter().any(|m| m.word.starts_with('對'))
-            {
-                if curr_word == "得" {
-                    bonus += 28.0;
-                } else {
-                    bonus -= 24.0;
-                }
-            }
-        bonus
-    }
-
-    #[inline(never)]
-    fn slot_d193(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let prev2_word = ctx.prev2_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-
-            if matches!(curr_word, "牆" | "強")
-                && ((prev_word == "的" && matches!(prev2_word, "高" | "厚" | "矮"))
-                    || right_nodes_31_5.iter().any(|m| m.word.starts_with('擋') || m.word.starts_with('攔')))
-            {
-                if curr_word == "牆" {
-                    bonus += 28.0;
-                } else {
-                    bonus -= 24.0;
-                }
-            }
-        bonus
-    }
-
-    #[inline(never)]
-    fn slot_d194(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-
-            if matches!(curr_word, "亮" | "量")
-                && matches!(
-                    prev_word,
-                    "流向" | "奔向" | "走向" | "望向" | "飛向" | "邁向" | "通向" | "湧向" | "飄向" | "向"
-                )
-                && right_nodes_31_5.iter().any(|m| matches!(m.word.as_str(), "起來" | "起" | "著"))
-            {
-                if curr_word == "亮" {
-                    bonus += 28.0;
-                } else {
-                    bonus -= 24.0;
-                }
-            }
-        bonus
-    }
-
-    #[inline(never)]
-    fn slot_d195(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-
-            if matches!(curr_word, "燈" | "登")
-                && right_nodes_31_5.is_empty()
-                && (prev_word.contains("在吹") || prev_word.contains("亮著"))
-            {
-                if curr_word == "燈" {
-                    bonus += 28.0;
-                } else {
-                    bonus -= 24.0;
-                }
-            }
-        bonus
-    }
-
-    #[inline(never)]
-    fn slot_d196(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-
-            if matches!(curr_word, "按" | "案")
-                && prev_word == "起來"
-                && right_nodes_31_5.is_empty()
-            {
-                if curr_word == "按" {
-                    bonus += 28.0;
-                } else {
-                    bonus -= 24.0;
-                }
-            }
-        bonus
-    }
-
-    #[inline(never)]
-    fn slot_d197(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-
-            if matches!(curr_word, "鍵" | "建")
-                && (prev_word.eq_ignore_ascii_case("tab")
-                    || right_nodes_31_5.iter().any(|m| m.word == "合成"))
-            {
-                if curr_word == "鍵" {
-                    bonus += 28.0;
-                } else {
-                    bonus -= 24.0;
-                }
-            }
-        bonus
-    }
-
-    #[inline(never)]
-    fn slot_d198(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-
-            if matches!(curr_word, "再按" | "在案") && right_nodes_31_5.is_empty() {
-                if curr_word == "再按" {
-                    bonus += 28.0;
-                } else {
-                    bonus -= 24.0;
-                }
-            }
-        bonus
-    }
-
-    #[inline(never)]
-    fn slot_d199(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let dag = ctx.dag;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-
-            if matches!(curr_word, "再" | "在")
-                && right_nodes_31_5.iter().any(|m| matches!(m.word.as_str(), "按" | "案"))
-                && right_nodes_31_5.iter().all(|m| {
-                    dag.get(&m.end_idx).map(|ns2| ns2.is_empty()).unwrap_or(true)
-                })
-            {
-                if curr_word == "再" {
-                    bonus += 28.0;
-                } else {
-                    bonus -= 24.0;
-                }
-            }
-        bonus
-    }
-
-    #[inline(never)]
-    fn slot_d200(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-
-            if matches!(curr_word, "按" | "案")
-                && prev_word == "再"
-                && right_nodes_31_5.is_empty()
-            {
-                if curr_word == "按" {
-                    bonus += 28.0;
-                } else {
-                    bonus -= 24.0;
-                }
-            }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d201(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -11397,23 +8997,6 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d203(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-            // (32) 伴隨動作體標記「拎 + 著」 vs 「林/臨/鄰 + 著」
-            if matches!(curr_word, "拎" | "林" | "臨" | "淋" | "鄰")
-                && right_nodes_31_5.iter().any(|m| m.word == "著")
-            {
-                if curr_word == "拎" {
-                    bonus += 28.0;
-                } else if matches!(curr_word, "林" | "臨" | "鄰") {
-                    bonus -= 24.0;
-                }
-            }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d204(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -11537,28 +9120,6 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d208(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let prefix_words = ctx.prefix_words;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-            // (37) 跨標點／並列語篇平行同態映射：前文已確立「第一句／最後一句」時鎖定「那一句」
-            if matches!(curr_word, "句" | "具" | "劇" | "據")
-                && matches!(
-                    prev_word,
-                    "一" | "兩" | "幾" | "那" | "這" | "哪" | "每一" | "這兩" | "那一"
-                )
-                && prefix_words.iter().any(|&w| w.contains('句'))
-            {
-                if curr_word == "句" {
-                    bonus += 28.0;
-                } else {
-                    bonus -= 24.0;
-                }
-            }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d209(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -11667,45 +9228,6 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d211(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-            // (b) 「符合」vs「服 + 合」及防止跨界「合一」拆碎「符合一般／配合一般／結合一起」
-            if curr_word == "符合" {
-                let left_ok = matches!(
-                    prev_word,
-                    "有" | "沒" | "沒有" | "不" | "也" | "都" | "很" | "更" | "最" | "要"
-                        | "能" | "能夠" | "可" | "可以" | "應" | "應該" | "是否" | "完全"
-                        | "相當" | "非常" | "確實" | "其實" | "算" | "算是"
-                );
-                let right_ok = right_nodes_31_5.iter().any(|m| {
-                    matches!(
-                        m.word.as_str(),
-                        "一般" | "標準" | "規範" | "條件" | "需求" | "規定" | "原則" | "邏輯"
-                            | "預期" | "習慣" | "資格" | "事實" | "實際" | "要求" | "期待"
-                    )
-                });
-                if left_ok || right_ok {
-                    bonus += 34.0;
-                }
-            } else if prev_word == "服" && curr_word == "合" {
-                bonus -= 35.0;
-            } else if curr_word == "合一"
-                && matches!(prev_word, "符" | "服" | "配" | "結" | "適" | "綜" | "聯" | "融")
-                && right_nodes_31_5.iter().any(|m| {
-                    matches!(
-                        m.word.as_str(),
-                        "般" | "樣" | "致" | "點" | "些" | "下" | "切" | "定" | "直" | "起"
-                    )
-                })
-            {
-                bonus -= 35.0;
-            }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d212(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -11785,123 +9307,9 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d214(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-            // (e) 「[開發/研究/討論/工作/教學/學習/觀察/評估/測試/設計/規劃/核心/主要] + 重點」vs「中點」
-            if matches!(curr_word, "重點" | "中點" | "終點" | "鐘點")
-                && matches!(
-                    prev_word,
-                    "開發" | "研究" | "討論" | "工作" | "教學" | "學習" | "觀察" | "評估"
-                        | "測試" | "設計" | "規劃" | "核心" | "主要" | "關鍵" | "今日" | "本週"
-                        | "本期" | "今年" | "未來" | "是" | "為"
-                )
-            {
-                if curr_word == "重點" {
-                    bonus += 34.0;
-                } else if curr_word == "中點" {
-                    bonus -= 28.0;
-                }
-            }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d215(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-            // (f) 「攻克 (動詞)」vs「功課 (名詞)」論元結構消歧與「先...再攻克」消歧
-            if matches!(curr_word, "攻克" | "功課" | "公克") {
-                let left_is_attack_adv = matches!(
-                    prev_word,
-                    "再" | "先" | "去" | "來" | "能" | "能夠" | "要" | "想" | "試圖" | "努力"
-                        | "逐步" | "一一" | "徹底" | "成功" | "順利" | "合力" | "共同" | "繼續"
-                );
-                let right_is_attack_obj = right_nodes_31_5.iter().any(|m| {
-                    matches!(
-                        m.word.as_str(),
-                        "最難" | "最難的" | "最後" | "最大" | "這道" | "這個" | "難關" | "難題"
-                            | "瓶頸" | "障礙" | "堡壘" | "目標" | "問題" | "項目" | "關卡"
-                            | "技術" | "單字" | "同音字" | "同音詞"
-                    ) || m.word.starts_with("最")
-                });
-                if left_is_attack_adv || right_is_attack_obj {
-                    if curr_word == "攻克" {
-                        bonus += 35.0;
-                    } else {
-                        bonus -= 32.0;
-                    }
-                }
-            } else if matches!(curr_word, "再" | "在")
-                && right_nodes_31_5.iter().any(|m| matches!(m.word.as_str(), "攻克"))
-            {
-                if curr_word == "再" {
-                    bonus += 35.0;
-                } else {
-                    bonus -= 32.0;
-                }
-            }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d216(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let curr_bopomofo = ctx.curr_bopomofo;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-            // (g) 「[詞長/長度/數值/大小/寬度/高度/權重/數量/結果/編號] + 為 (ㄨㄟˊ) + [<Numeric>]」vs「微/維/圍」
-            if matches!(curr_word, "為" | "微" | "維" | "圍" | "違" | "唯")
-                && (curr_bopomofo.is_empty() || curr_bopomofo == "ㄨㄟˊ")
-            {
-                let left_is_attr_noun = matches!(
-                    prev_word,
-                    "詞長" | "長度" | "數值" | "大小" | "寬度" | "高度" | "權重" | "數量"
-                        | "結果" | "編號" | "總數" | "平均" | "比例" | "機率" | "分數" | "設定"
-                        | "設" | "定" | "長" | "寬" | "高" | "值"
-                );
-                let right_is_num_or_val = right_nodes_31_5
-                    .iter()
-                    .any(|m| WordPattern::is_numeric_token(&m.word))
-                    || right_nodes_31_5.is_empty();
-                if left_is_attr_noun && right_is_num_or_val {
-                    if curr_word == "為" {
-                        bonus += 34.0;
-                    } else {
-                        bonus -= 28.0;
-                    }
-                }
-            }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d217(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-            // (h) 「[作為/做為] + [詞界/開發/重點/工具/標準/基礎/參考/依據]」防「作 + 微詞」跨界拆碎
-            if matches!(curr_word, "作為" | "做為")
-                && right_nodes_31_5.iter().any(|m| {
-                    matches!(
-                        m.word.as_str(),
-                        "詞界" | "詞長" | "開發" | "重點" | "工具" | "標準" | "基礎" | "參考"
-                            | "依據" | "代表" | "條件" | "目標" | "起點" | "橋樑" | "輸入"
-                    )
-                })
-            {
-                bonus += 34.0;
-            } else if prev_word == "作" && curr_word == "微詞" {
-                bonus -= 35.0;
-            }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d218(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -11942,46 +9350,6 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d219(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let curr_bopomofo = ctx.curr_bopomofo;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-            // (k) 方向介詞構式：「[未來/可能/正/正在/將/一直/共同/一起/逐步/邁步] + [朝著/朝] + [目標/方向/未來/前/3/4/...] + [邁進/前進/發展/走]」vs「潮著/潮」
-            if matches!(curr_word, "朝著" | "朝" | "潮")
-                && (curr_bopomofo.is_empty() || curr_bopomofo.starts_with("ㄔㄠˊ"))
-            {
-                let left_is_dir_adv = matches!(
-                    prev_word,
-                    "未來" | "可能" | "很可能" | "能" | "能夠" | "會" | "將" | "正" | "正在"
-                        | "一直" | "持續" | "共同" | "一起" | "逐步" | "一步步" | "繼續" | "要"
-                        | "也" | "都" | "已" | "已經"
-                );
-                let right_is_zhe_or_goal = right_nodes_31_5.iter().any(|m| {
-                    matches!(
-                        m.word.as_str(),
-                        "著" | "向" | "往" | "前" | "目標" | "方向" | "未來" | "理想" | "世界"
-                            | "國際" | "這" | "那" | "此" | "東" | "西" | "南" | "北" | "上" | "下"
-                    ) || WordPattern::is_numeric_token(&m.word)
-                });
-                if curr_word == "朝著" {
-                    bonus += if left_is_dir_adv || right_is_zhe_or_goal { 35.0 } else { 22.0 };
-                } else if curr_word == "朝" && (right_is_zhe_or_goal || left_is_dir_adv) {
-                    bonus += 34.0;
-                } else if curr_word == "潮"
-                    && (right_nodes_31_5.iter().any(|m| m.word == "著") || left_is_dir_adv)
-                {
-                    bonus -= 35.0;
-                }
-            } else if prev_word == "朝" && curr_word == "著" {
-                bonus += 34.0;
-            } else if prev_word == "潮" && curr_word == "著" {
-                bonus -= 35.0;
-            }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d220(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -12041,59 +9409,6 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d221(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-            // (m) 「構式語法 / 語法 / 演算法 / 方法 / 做法 / 寫法 / 想法 / 看法 / 說法 / 用法 / 句法 / 輸入法 / 無法 + 會 (ㄏㄨㄟˋ)」
-            //     阻斷跨詞界「法 + 會 -> 法會（佛教法會）」引發之骨牌拆碎效應（如「構式語法會比較合適」被拆為「夠是與 + 法會 + 比較合適」）
-            if matches!(curr_word, "構式語法" | "構式") {
-                let left_is_ling = matches!(
-                    prev_word,
-                    "分解" | "因式分解" | "寫成" | "改成" | "採用" | "透過" | "利用" | "使用"
-                        | "屬於" | "稱為" | "叫做" | "在" | "以" | "用" | "的"
-                );
-                let right_is_ling = right_nodes_31_5.iter().any(|m| {
-                    matches!(
-                        m.word.as_str(),
-                        "語法" | "會" | "能" | "可以" | "比較" | "更" | "是" | "的" | "中" | "槽位"
-                    )
-                });
-                if left_is_ling || right_is_ling {
-                    bonus += 35.0;
-                }
-            } else if prev_word == "夠" && curr_word == "是" {
-                bonus -= 35.0;
-            } else if prev_word == "構式" && curr_word == "語法" {
-                bonus += 35.0;
-            }
-            if curr_word == "法會" {
-                let left_is_fa_compound_prefix = matches!(
-                    prev_word,
-                    "語" | "與" | "雨" | "算" | "方" | "做" | "作" | "寫" | "想" | "看" | "說"
-                        | "用" | "句" | "詞" | "辦" | "入" | "無" | "立" | "守" | "合" | "設"
-                        | "讀" | "叫" | "弄" | "考" | "變" | "治" | "司" | "執" | "違"
-                ) || prev_word.ends_with("構式")
-                    || prev_word.ends_with("輸入")
-                    || prev_word.ends_with("演算");
-                let right_is_modal_pred = right_nodes_31_5.iter().any(|m| {
-                    matches!(
-                        m.word.as_str(),
-                        "比較" | "更" | "很" | "最" | "太" | "非常" | "相當" | "是" | "有"
-                            | "沒" | "不" | "能" | "可以" | "讓" | "使" | "自動" | "直接"
-                            | "影響" | "造成" | "導致" | "比" | "較" | "好" | "合適"
-                    )
-                });
-                if left_is_fa_compound_prefix || right_is_modal_pred {
-                    bonus -= 35.0;
-                }
-            } else if prev_word.ends_with('法') && curr_word == "會" {
-                bonus += 32.0;
-            }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d222(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -12250,66 +9565,6 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d225(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-            // (p) 多層級高頻雙字同音詞語法功能消歧（必須/必需、反映/反應、紀錄/記錄、制定/製定、截止/截至、度過/渡過、需要/須要）
-            if matches!(curr_word, "必須" | "必需") {
-                let right_is_noun_mod = right_nodes_31_5.iter().any(|m| {
-                    matches!(m.word.as_str(), "品" | "的" | "之" | "物" | "資" | "營養" | "條件")
-                });
-                let left_is_poss = matches!(prev_word, "生活" | "日常" | "民生" | "生存" | "所");
-                if right_is_noun_mod || left_is_poss {
-                    if curr_word == "必需" {
-                        bonus += 34.0;
-                    } else {
-                        bonus -= 28.0;
-                    }
-                } else if !right_nodes_31_5.is_empty() {
-                    if curr_word == "必須" {
-                        bonus += 26.0;
-                    } else {
-                        bonus -= 22.0;
-                    }
-                }
-            }
-            if matches!(curr_word, "截止" | "截至") {
-                let right_is_time_np = right_nodes_31_5.iter().any(|m| {
-                    matches!(
-                        m.word.as_str(),
-                        "目前" | "今日" | "今天" | "昨日" | "現在" | "本週" | "本月" | "今年"
-                            | "年底" | "月底" | "發稿" | "昨晚" | "今晨"
-                    ) || WordPattern::is_numeric_token(&m.word)
-                });
-                if right_is_time_np {
-                    if curr_word == "截至" {
-                        bonus += 34.0;
-                    } else {
-                        bonus -= 28.0;
-                    }
-                }
-            }
-            if matches!(curr_word, "制定" | "製定") {
-                let right_is_law_rule = right_nodes_31_5.iter().any(|m| {
-                    matches!(
-                        m.word.as_str(),
-                        "法律" | "法規" | "規範" | "標準" | "政策" | "制度" | "規則" | "計畫"
-                            | "策略" | "方針" | "守則" | "條例" | "憲法" | "章程"
-                    )
-                });
-                if right_is_law_rule {
-                    if curr_word == "制定" {
-                        bonus += 32.0;
-                    } else {
-                        bonus -= 26.0;
-                    }
-                }
-            }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d226(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -12429,74 +9684,7 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d228(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let curr_bopomofo = ctx.curr_bopomofo;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-            // (r2) 人際溝通構式「[彼此/互相] × [交] × [心]」與雙字同音詞「交心 vs 焦心」消歧（保護「令人焦心／互相教學」）
-            if matches!(curr_word, "交心" | "焦心" | "燋心") {
-                let left_is_reciprocal = matches!(
-                    prev_word,
-                    "彼此" | "互相" | "相互" | "促膝" | "推誠" | "坦誠"
-                );
-                let right_is_comm = right_nodes_31_5.iter().any(|m| {
-                    matches!(
-                        m.word.as_str(),
-                        "對話" | "話題" | "談話" | "聊天" | "交流" | "好友" | "朋友" | "知己"
-                    )
-                });
-                if left_is_reciprocal || right_is_comm {
-                    if curr_word == "交心" {
-                        bonus += 24.0;
-                    } else {
-                        bonus -= 24.0;
-                    }
-                }
-            } else if matches!(curr_word, "交" | "教" | "焦" | "膠")
-                && (curr_bopomofo.is_empty() || curr_bopomofo == "ㄐㄧㄠ")
-                && matches!(
-                    prev_word,
-                    "彼此" | "互相" | "相互" | "促膝" | "推誠" | "坦誠"
-                )
-                && right_nodes_31_5.iter().any(|m| m.word == "心")
-            {
-                if curr_word == "交" {
-                    bonus += 24.0;
-                } else {
-                    bonus -= 20.0;
-                }
-            }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d229(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let prev2_word = ctx.prev2_word;
-            // (s) 副詞／助動詞修飾「支援 (ㄓ ㄩㄢˊ)」動賓構式（防「正確之員」碎裂誤選）
-            if curr_word == "支援"
-                && matches!(
-                    prev_word,
-                    "正確" | "完整" | "全面" | "原生" | "正式" | "順暢" | "直接" | "自動"
-                        | "完全" | "能" | "可" | "可以" | "能夠" | "已" | "已經" | "不" | "未" | "有" | "沒"
-                )
-            {
-                bonus += 34.0;
-            } else if prev_word == "之" && curr_word == "員"
-                && matches!(
-                    prev2_word,
-                    "正確" | "完整" | "全面" | "原生" | "正式" | "順暢" | "直接" | "自動" | "完全"
-                )
-            {
-                bonus -= 34.0;
-            }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d230(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -12622,58 +9810,6 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d232(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let prev2_word = ctx.prev2_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-            // (v) 「有去」vs.「有趣」雙側句法框架
-            if matches!(curr_word, "有去" | "有趣") {
-                let is_experiential_go_ctx = (matches!(
-                    prev_word,
-                    "你" | "妳" | "您" | "我" | "他" | "她" | "我們" | "你們" | "他們" | "她們"
-                        | "大家" | "誰" | "有人" | "沒"
-                ) || (matches!(prev_word, "到底" | "究竟" | "還" | "也" | "曾經" | "都")
-                    && matches!(prev2_word, "你" | "妳" | "您" | "我" | "他" | "她")))
-                    && right_nodes_31_5.iter().any(|m| {
-                        matches!(m.word.as_str(), "過" | "嗎" | "看" | "找" | "問" | "買" | "吃" | "玩" | "試")
-                            || m.word.starts_with('那')
-                            || m.word.starts_with('這')
-                            || m.word.starts_with('哪')
-                    });
-                let is_interesting_adj_ctx = !is_experiential_go_ctx && {
-                    let left_is_degree = matches!(
-                        prev_word,
-                        "很" | "真" | "挺" | "超" | "非常" | "相當" | "頗" | "十分" | "極為"
-                            | "多麼" | "蠻" | "滿" | "太" | "更" | "最" | "這麼" | "那麼" | "更加"
-                    );
-                    let left_is_classifier = matches!(
-                        prev_word,
-                        "家" | "間" | "個" | "本" | "部" | "段" | "種" | "件" | "篇" | "則" | "場" | "名" | "位"
-                    );
-                    let right_has_de = right_nodes_31_5.iter().any(|m| {
-                        matches!(m.word.as_str(), "的" | "得" | "極了")
-                    });
-                    left_is_degree || (left_is_classifier && right_has_de)
-                };
-                if is_experiential_go_ctx {
-                    if curr_word == "有去" {
-                        bonus += 32.0;
-                    } else {
-                        bonus -= 28.0;
-                    }
-                } else if is_interesting_adj_ctx {
-                    if curr_word == "有趣" {
-                        bonus += 24.0;
-                    } else {
-                        bonus -= 22.0;
-                    }
-                }
-            }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d233(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -13212,140 +10348,7 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d243(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let dag = ctx.dag;
-        let prev_word = ctx.prev_word;
-        let prev2_word = ctx.prev2_word;
-        let start_idx = ctx.start_idx;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-            // (y3) 「滿常」vs.「滿長」程度副詞＋頻率副詞／維度形容詞構式
-            if prev_word == "滿" && matches!(curr_word, "常" | "長") {
-                let shatters_chang = dag
-                    .get(&start_idx)
-                    .map(|ns| {
-                        ns.iter().any(|m| {
-                            m.word.chars().count() >= 2
-                                && (m.word.starts_with('常') || m.word.starts_with('長'))
-                        })
-                    })
-                    .unwrap_or(false);
-                let right_is_vp = right_nodes_31_5.iter().any(|m| {
-                    matches!(
-                        m.word.as_str(),
-                        "書寫" | "寫" | "用" | "使用" | "去" | "來" | "看" | "看到" | "看見"
-                            | "聽" | "聽到" | "說" | "講" | "吃" | "喝" | "買" | "玩" | "做"
-                            | "出現" | "發生" | "遇到" | "碰到" | "忘記" | "出門" | "加班"
-                            | "運動" | "聯絡" | "聊天" | "提起" | "收到" | "穿" | "走" | "跑"
-                            | "在" | "有" | "會" | "被"
-                    )
-                }) && !right_nodes_31_5.iter().any(|m| {
-                    matches!(m.word.as_str(), "的" | "得" | "一段" | "一陣")
-                });
-                let is_dim_len = right_nodes_31_5.iter().any(|m| {
-                    matches!(m.word.as_str(), "的" | "一段")
-                }) || (right_nodes_31_5.is_empty()
-                    && matches!(
-                        prev2_word,
-                        "時間" | "距離" | "路" | "篇幅" | "隊伍" | "頭髮" | "壽命"
-                    ));
-                if !shatters_chang && right_is_vp {
-                    if curr_word == "常" {
-                        bonus += 30.0;
-                    } else {
-                        bonus -= 26.0;
-                    }
-                } else if !shatters_chang && is_dim_len {
-                    if curr_word == "長" {
-                        bonus += 24.0;
-                    } else {
-                        bonus -= 22.0;
-                    }
-                }
-            }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d244(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let prefix_words = ctx.prefix_words;
-        let curr_word = ctx.curr_word;
-        let dag = ctx.dag;
-        let prev_word = ctx.prev_word;
-        let start_idx = ctx.start_idx;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-            // (y4) 「舞弄」vs.「五弄」地址巷弄／動作框雙向分流（空間方位詞關閉地址作用域，防止誤抑「五弄裡舞弄」）
-            let is_wunong_num_nong = curr_word == "弄"
-                && (WordPattern::is_numeric_token(prev_word)
-                    || matches!(
-                        prev_word,
-                        "一" | "二" | "三" | "四" | "五" | "六" | "七" | "八" | "九" | "十" | "幾" | "某"
-                    ));
-            if is_wunong_num_nong || curr_word == "舞弄" {
-                let has_open_addr_anchor = {
-                    let mut found = false;
-                    for &w in prefix_words.iter().rev().take(6) {
-                        if matches!(
-                            w,
-                            "裡" | "內" | "中" | "口" | "旁" | "邊" | "對面" | "裡面" | "外面" | "附近"
-                        ) {
-                            break;
-                        }
-                        if w.ends_with('巷')
-                            || w.ends_with('弄')
-                            || w.ends_with('街')
-                            || w.ends_with('段')
-                            || w.ends_with('鄰')
-                            || (w.ends_with('路')
-                                && !matches!(
-                                    w,
-                                    "馬路" | "走路" | "上路" | "迷路" | "公路" | "鐵路" | "出路" | "退路" | "思路"
-                                ))
-                        {
-                            found = true;
-                            break;
-                        }
-                    }
-                    found
-                };
-                if is_wunong_num_nong {
-                    let has_wunong_in_lat = prev_word == "五"
-                        && start_idx >= 1
-                        && dag
-                            .get(&(start_idx - 1))
-                            .map(|ns| ns.iter().any(|m| m.word == "舞弄"))
-                            .unwrap_or(false);
-                    if has_open_addr_anchor {
-                        bonus += 26.0;
-                    } else if has_wunong_in_lat {
-                        bonus -= 28.0;
-                    }
-                } else {
-                    let left_is_wunong_ctx = matches!(
-                        prev_word,
-                        "晃腦" | "搖頭" | "正在" | "隨意" | "肆意" | "擅長" | "喜歡" | "不停" | "揮動"
-                    ) || prev_word.ends_with("晃腦");
-                    let right_is_wunong_ctx = right_nodes_31_5.iter().any(|m| {
-                        matches!(
-                            m.word.as_str(),
-                            "著" | "長尾" | "尾巴" | "刀" | "劍" | "槍" | "棍" | "棒" | "旗"
-                                | "權術" | "文墨" | "筆墨" | "玄虛" | "是非" | "爪子" | "他們" | "肢體"
-                        )
-                    });
-                    if left_is_wunong_ctx || right_is_wunong_ctx {
-                        bonus += 28.0;
-                    } else if has_open_addr_anchor
-                        && !matches!(prev_word, "裡" | "內" | "中" | "口" | "旁" | "邊" | "上" | "下")
-                    {
-                        bonus -= 28.0;
-                    }
-                }
-            }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d245(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -13424,95 +10427,6 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d246(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        let prev_word = ctx.prev_word;
-        let prev2_word = ctx.prev2_word;
-        let start_idx = ctx.start_idx;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-            // (y6) 植群花卉纖維叢：「滿＋樹/數」與「桐/同＋花」（保護「同花順／同花色／同時／同意」）
-            if prev_word == "滿" && matches!(curr_word, "樹" | "數") {
-                let shatters_shu = dag
-                    .get(&start_idx)
-                    .map(|ns| {
-                        ns.iter().any(|m| {
-                            m.word.chars().count() >= 2
-                                && (m.word.starts_with('數') || m.word.starts_with('樹'))
-                        })
-                    })
-                    .unwrap_or(false);
-                let is_tree_canopy = right_nodes_31_5.iter().any(|m| {
-                    matches!(
-                        m.word.as_str(),
-                        "盛開" | "開" | "開滿" | "繁花" | "花" | "桃花" | "櫻花" | "梅花"
-                            | "梨花" | "桂花" | "果" | "果實" | "紅" | "綠" | "黃" | "白" | "金"
-                            | "葉" | "落葉" | "枝" | "蟬" | "鳥"
-                    )
-                }) || (matches!(prev2_word, "在" | "走在" | "看" | "見" | "望" | "賞")
-                    && right_nodes_31_5.iter().any(|m| m.word == "的"));
-                if !shatters_shu && is_tree_canopy {
-                    if curr_word == "樹" {
-                        bonus += 32.0;
-                    } else {
-                        bonus -= 28.0;
-                    }
-                }
-            }
-            if matches!(curr_word, "桐" | "同")
-                && right_nodes_31_5.iter().any(|m| m.word == "花")
-            {
-                let shatters_tong = dag
-                    .get(&start_idx)
-                    .map(|ns| {
-                        ns.iter().any(|m| {
-                            m.word.chars().count() >= 2
-                                && (m.word.starts_with('同') || m.word.starts_with('桐'))
-                        })
-                    })
-                    .unwrap_or(false);
-                let is_poker_or_color = dag
-                    .get(&(end_idx + 1))
-                    .map(|ns| {
-                        ns.iter().any(|nd| {
-                            matches!(nd.word.as_str(), "順" | "大順" | "色" | "牌")
-                        })
-                    })
-                    .unwrap_or(false)
-                    || matches!(prev_word, "副" | "手" | "拿到" | "打出" | "湊成");
-                let is_blossom_ctx = matches!(
-                    prev_word,
-                    "盛開" | "開滿" | "滿樹" | "飄落" | "五月" | "客家" | "賞" | "白" | "油" | "看"
-                ) || dag
-                    .get(&(end_idx + 1))
-                    .map(|ns| {
-                        ns.iter().any(|nd| {
-                            matches!(
-                                nd.word.as_str(),
-                                "的" | "樹" | "樹蔭" | "林" | "季" | "祭" | "步道" | "雪" | "雨" | "開" | "落" | "飄"
-                            )
-                        })
-                    })
-                    .unwrap_or(false);
-                if !shatters_tong && is_poker_or_color {
-                    if curr_word == "同" {
-                        bonus += 28.0;
-                    } else {
-                        bonus -= 24.0;
-                    }
-                } else if !shatters_tong && is_blossom_ctx {
-                    if curr_word == "桐" {
-                        bonus += 32.0;
-                    } else {
-                        bonus -= 28.0;
-                    }
-                }
-            }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d247(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -13691,115 +10605,7 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d249(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let prefix_words = ctx.prefix_words;
-        let curr_word = ctx.curr_word;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        let prev_word = ctx.prev_word;
-        let start_idx = ctx.start_idx;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-            // (y9) 「均（全稱量化副詞）」vs.「軍／君／鈞／菌」主語—情態副詞框消歧
-            if matches!(curr_word, "均" | "軍" | "君" | "鈞" | "菌") {
-                let shatters_curr = dag
-                    .get(&start_idx)
-                    .map(|ns| ns.iter().any(|m| m.word.chars().count() >= 2))
-                    .unwrap_or(false);
-                let prev_last_ch = prev_word.chars().last();
-                let shatters_prev = start_idx >= 1
-                    && prev_last_ch.is_some_and(|lc| {
-                        dag.get(&(start_idx - 1))
-                            .map(|ns| {
-                                ns.iter().any(|m| {
-                                    m.end_idx >= end_idx
-                                        && m.word.chars().count() >= 2
-                                        && m.word.starts_with(lc)
-                                })
-                            })
-                            .unwrap_or(false)
-                    });
-                let prev_is_mil_single = matches!(
-                    prev_word,
-                    "國" | "美" | "日" | "共" | "敵" | "友" | "盟" | "陸" | "海" | "空"
-                        | "大" | "將" | "冠" | "亞" | "季" | "進" | "行" | "參" | "從" | "撤"
-                        | "駐" | "全" | "三" | "兩" | "各" | "我" | "俄" | "烏" | "英" | "法"
-                        | "德" | "韓"
-                );
-                let prev_ends_agentive = prev_word.chars().count() >= 2
-                    && (prev_word.ends_with('員') || prev_word.ends_with('者'));
-                let prev_is_group = matches!(
-                    prev_word,
-                    "雙方" | "各方" | "各界" | "大家" | "眾人" | "人人" | "民眾" | "學生"
-                        | "專家" | "員工" | "廠商" | "選手" | "代表" | "師生" | "男女" | "老少"
-                        | "上下" | "內外" | "各地" | "各國" | "各項" | "各種" | "各類" | "全體"
-                        | "全部" | "所有" | "上述" | "以上"
-                );
-                let has_universal_det_in_subj = prev_word.chars().count() >= 2
-                    && prefix_words.iter().rev().take(3).any(|&w| {
-                        matches!(
-                            w,
-                            "各" | "各項" | "各種" | "各類" | "各國" | "各地" | "所有" | "全部"
-                                | "全體"
-                        )
-                    });
-                let right_is_modal_or_aux = right_nodes_31_5.iter().any(|m| {
-                    matches!(
-                        m.word.as_str(),
-                        "能" | "能夠" | "可" | "可以" | "會" | "已" | "已經" | "有" | "無"
-                            | "未" | "不" | "須" | "必須" | "應" | "應該" | "需" | "為" | "是"
-                            | "屬" | "在" | "獲" | "獲得" | "得" | "享" | "享有" | "採" | "採用"
-                            | "具" | "具備" | "符合" | "依" | "依循"
-                    )
-                });
-                if !shatters_curr
-                    && !shatters_prev
-                    && !prev_is_mil_single
-                    && (prev_ends_agentive || prev_is_group || has_universal_det_in_subj)
-                    && right_is_modal_or_aux
-                {
-                    if curr_word == "均" {
-                        bonus += 34.0;
-                    } else {
-                        bonus -= 30.0;
-                    }
-                }
-            }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d250(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let curr_bopomofo = ctx.curr_bopomofo;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-            // (aa) V+到 後接結構助詞「的／地」分流（把剛剛想到的寫進來 vs 開心地寫／周到地安排）
-            if curr_bopomofo == "˙ㄉㄜ" && matches!(curr_word, "的" | "地") {
-                let prev_is_epistemic_dao = matches!(
-                    prev_word,
-                    "想到" | "看到" | "聽到" | "找到" | "拿到" | "買到" | "遇到" | "學到"
-                        | "查到" | "收到" | "提到" | "讀到" | "撿到" | "抓到" | "拍到" | "碰到"
-                        | "領到" | "賺到" | "記到" | "問到" | "猜到" | "寫到" | "畫到"
-                );
-                let right_is_loc_noun = right_nodes_31_5.iter().any(|m| {
-                    matches!(
-                        m.word.as_str(),
-                        "上" | "下" | "方" | "面" | "區" | "點" | "地方" | "地面"
-                    )
-                });
-                if prev_is_epistemic_dao && !right_is_loc_noun {
-                    if curr_word == "的" {
-                        bonus += 28.0;
-                    } else {
-                        bonus -= 28.0;
-                    }
-                }
-            }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d251(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -13847,128 +10653,7 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d252(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let prefix_words = ctx.prefix_words;
-        let curr_word = ctx.curr_word;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        let prev_word = ctx.prev_word;
-        let start_idx = ctx.start_idx;
-            // (ac) 「韓語諺文」專名保護 vs 「檢驗文件／經驗文字／討厭文學」詞網格跨度防護
-            if curr_word == "諺文" {
-                let prev_is_kr_or_script = matches!(
-                    prev_word,
-                    "韓" | "韓語" | "韓文" | "韓國" | "朝鮮" | "朝鮮語" | "北韓" | "南韓"
-                        | "訓民" | "拼寫" | "創製"
-                ) || prefix_words.iter().rev().take(3).any(|&w| {
-                    matches!(w, "韓" | "韓語" | "韓文" | "韓國" | "朝鮮")
-                });
-                let prev_last_ch = prev_word.chars().last();
-                let shatters_left = start_idx >= 1
-                    && prev_last_ch.is_some_and(|lc| {
-                        dag.get(&(start_idx - 1))
-                            .map(|ns| {
-                                ns.iter().any(|m| {
-                                    m.end_idx > start_idx
-                                        && m.word.chars().count() >= 2
-                                        && m.weight >= 180
-                                        && m.word.starts_with(lc)
-                                })
-                            })
-                            .unwrap_or(false)
-                    });
-                let shatters_right = dag
-                    .get(&(start_idx + 1))
-                    .map(|ns| {
-                        ns.iter().any(|m| {
-                            m.end_idx > end_idx
-                                && m.word.chars().count() >= 2
-                                && m.weight >= 180
-                                && m.word.starts_with('文')
-                        })
-                    })
-                    .unwrap_or(false);
-                if prev_is_kr_or_script && !shatters_left {
-                    bonus += 32.0;
-                } else if shatters_left || shatters_right {
-                    bonus -= 28.0;
-                }
-            }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d253(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let curr_bopomofo = ctx.curr_bopomofo;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-            // (ad) 時點／主語後「又」vs 方位「右」（我這時候又想到一件事情 vs 向右轉）
-            if curr_bopomofo == "ㄧㄡˋ" && matches!(curr_word, "又" | "右") {
-                let prev_is_temporal_or_subj = matches!(
-                    prev_word,
-                    "時候" | "這時候" | "那時候" | "這個時候" | "那個時候" | "這時"
-                        | "那時" | "此時" | "當時" | "有時候" | "有時" | "我" | "你"
-                        | "他" | "她"
-                        | "距離" | "差距" | "關係" | "比分" | "時間" | "價格" | "房價"
-                        | "物價" | "溫度" | "氣溫" | "難度" | "標準"
-                );
-                let right_is_you_verb_or_modal = right_nodes_31_5.iter().any(|m| {
-                    matches!(
-                        m.word.as_str(),
-                        "想到" | "想" | "想起" | "覺得" | "發現" | "看到" | "聽到" | "說"
-                            | "問" | "要" | "會" | "能" | "是" | "有" | "不" | "沒" | "忘"
-                            | "開始" | "多" | "少" | "來" | "去"
-                            | "拉" | "推" | "縮" | "變" | "升" | "降" | "漲" | "跌"
-                            | "破" | "創" | "提" | "被" | "把" | "將" | "讓"
-                    )
-                });
-                let right_is_you_dir = right_nodes_31_5.iter().any(|m| {
-                    matches!(
-                        m.word.as_str(),
-                        "轉" | "邊" | "側" | "方" | "手" | "腳" | "眼" | "拐"
-                            | "面" | "耳" | "臂" | "肩"
-                    )
-                });
-                if prev_is_temporal_or_subj && right_is_you_verb_or_modal && !right_is_you_dir {
-                    if curr_word == "又" {
-                        bonus += 28.0;
-                    } else {
-                        bonus -= 28.0;
-                    }
-                }
-            }
-            if matches!(curr_word, "向右" | "向左")
-                && right_nodes_31_5.iter().any(|m| {
-                    matches!(
-                        m.word.as_str(),
-                        "轉" | "拐" | "看" | "走" | "移" | "傾" | "偏" | "彎"
-                    )
-                })
-            {
-                bonus += 28.0;
-            } else if curr_bopomofo == "ㄒㄧㄤˋ"
-                && matches!(curr_word, "向" | "像")
-                && !matches!(prev_word, "好" | "就" | "真" | "太" | "更" | "不")
-                && right_nodes_31_5.iter().any(|m| {
-                    matches!(
-                        m.word.as_str(),
-                        "右轉" | "左轉" | "右拐" | "左拐" | "後轉" | "前走"
-                            | "右看" | "左看" | "右移" | "左移"
-                    )
-                })
-            {
-                if curr_word == "向" {
-                    bonus += 28.0;
-                } else {
-                    bonus -= 28.0;
-                }
-            }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d254(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -14024,157 +10709,9 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d256(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
 
-            // (ak) 修飾語「描述／敘述／闡述＋詞」vs 跨字撕裂「描＋數＋詞」
-            if curr_word == "詞"
-                && matches!(prev_word, "描述" | "敘述" | "闡述" | "修飾" | "提示" | "關聯" | "情感")
-            {
-                bonus += 24.0;
-            } else if curr_word == "數" && prev_word == "描" {
-                bonus -= 24.0;
-            }
-        bonus
-    }
 
-    #[inline(never)]
-    fn slot_d257(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let prefix_words = ctx.prefix_words;
-        let curr_word = ctx.curr_word;
-        let curr_bopomofo = ctx.curr_bopomofo;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-        let ont_tail = super::morpheme_ontology::MorphemeOntology::global();
 
-            // (am) 「亮出 (ㄌㄧㄤˋ ㄔㄨ)」vs「量 (ㄌㄧㄤˋ)＋出」聲調分工與牌戲語域「好牌 vs 好排」
-            const CARD_GAME_CTX_MASK: super::morpheme_ontology::MorphemeMask256 =
-                super::morpheme_ontology::MorphemeMask256::from_bit(71);
-            if matches!(curr_word, "量" | "亮") && curr_bopomofo == "ㄌㄧㄤˋ" {
-                let has_single_chu_not_compound = right_nodes_31_5.iter().any(|m| m.word == "出")
-                    && !right_nodes_31_5
-                        .iter()
-                        .any(|m| m.length() >= 2 && m.word.starts_with('出'));
-                if has_single_chu_not_compound {
-                    if curr_word == "量" {
-                        bonus -= 24.0;
-                    } else {
-                        bonus += 18.0;
-                    }
-                }
-            }
-            if curr_word == "好排"
-                || (curr_word == "牌" && prev_word == "好")
-                || (curr_word == "好" && right_nodes_31_5.iter().any(|m| m.word == "牌"))
-            {
-                let has_card_ctx_left = prefix_words
-                    .iter()
-                    .rev()
-                    .take(8)
-                    .any(|&w| ont_tail.has_any_class(w, CARD_GAME_CTX_MASK));
-                if has_card_ctx_left {
-                    if curr_word == "牌" {
-                        bonus += 24.0;
-                    } else if curr_word == "好" {
-                        bonus += 12.0;
-                    } else {
-                        bonus -= 24.0;
-                    }
-                }
-            }
-        bonus
-    }
-
-    #[inline(never)]
-    fn slot_d258(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let prefix_words = ctx.prefix_words;
-        let curr_word = ctx.curr_word;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-        let ont_tail = super::morpheme_ontology::MorphemeOntology::global();
-
-            // (an) 「在＋紙＋上」書寫載體與副詞「只」格位排除
-            const WRITING_CTX_MASK: super::morpheme_ontology::MorphemeMask256 =
-                super::morpheme_ontology::MorphemeMask256::from_bit(72);
-            if prev_word == "在" {
-                if curr_word == "只"
-                    && right_nodes_31_5
-                        .iter()
-                        .any(|m| matches!(m.word.as_str(), "上" | "裡" | "中" | "張" | "片"))
-                {
-                    bonus -= 18.0;
-                } else if curr_word == "紙"
-                    && right_nodes_31_5
-                        .iter()
-                        .any(|m| matches!(m.word.as_str(), "上" | "張" | "面"))
-                    && (prefix_words
-                        .iter()
-                        .rev()
-                        .take(12)
-                        .any(|&w| ont_tail.has_any_class(w, WRITING_CTX_MASK))
-                        || dag
-                            .get(&(end_idx + 1))
-                            .is_some_and(|nx| nx.iter().any(|m| ont_tail.has_any_class(&m.word, WRITING_CTX_MASK))))
-                {
-                    bonus += 22.0;
-                }
-            }
-        bonus
-    }
-
-    #[inline(never)]
-    fn slot_d259(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let end_idx = ctx.end_idx;
-        let dag = ctx.dag;
-        let prev_word = ctx.prev_word;
-        let right_nodes_31_5 = ctx.right_nodes_at_end;
-        let ont_tail = super::morpheme_ontology::MorphemeOntology::global();
-
-            // (ao) 繫詞程度構式「是＋極＋可分級謂語」vs 場所名詞「市集＋程度副詞」
-            const GRADABLE_PRED_MASK: super::morpheme_ontology::MorphemeMask256 =
-                super::morpheme_ontology::MorphemeMask256::from_bit(73);
-            const DEGREE_ADV_MASK: super::morpheme_ontology::MorphemeMask256 =
-                super::morpheme_ontology::MorphemeMask256::from_bit(74);
-            if curr_word == "是"
-                && right_nodes_31_5.iter().any(|m| m.word == "極")
-                && dag
-                    .get(&(end_idx + 1))
-                    .is_some_and(|nx| nx.iter().any(|m| ont_tail.has_any_class(&m.word, GRADABLE_PRED_MASK)))
-            {
-                bonus += 12.0;
-            } else if curr_word == "極"
-                && prev_word == "是"
-                && right_nodes_31_5
-                    .iter()
-                    .any(|m| ont_tail.has_any_class(&m.word, GRADABLE_PRED_MASK))
-            {
-                bonus += 24.0;
-            } else if curr_word == "及"
-                && prev_word.ends_with('是')
-                && right_nodes_31_5
-                    .iter()
-                    .any(|m| ont_tail.has_any_class(&m.word, DEGREE_ADV_MASK))
-            {
-                bonus -= 22.0;
-            } else if curr_word == "市集"
-                && right_nodes_31_5.iter().any(|m| {
-                    ont_tail.has_any_class(&m.word, DEGREE_ADV_MASK)
-                        || matches!(m.word.as_str(), "都" | "也" | "裡" | "內" | "上")
-                })
-            {
-                bonus += 18.0;
-            }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d260(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -15001,59 +11538,6 @@ impl TransitionEngine {
         bonus
     }
 
-    #[inline(never)]
-    fn slot_d266(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        let ont = super::morpheme_ontology::MorphemeOntology::global();
-        const BIT_MODAL_GAN_PRED: super::morpheme_ontology::MorphemeMask256 =
-            super::morpheme_ontology::MorphemeMask256::from_bit(93);
-
-        // (aq) 情態助動詞 `[不/也不] × [敢]` vs. 感受經歷動詞 `感`（守護 `不感興趣`）
-        let right_is_gan_exp = ctx.right_nodes_at_end.iter().any(|m| {
-            matches!(
-                m.word.as_str(),
-                "興趣" | "到" | "恩" | "謝" | "動" | "嘆" | "慨" | "覺" | "受" | "念" | "傷" | "染"
-            )
-        }) || ctx.dag.get(&ctx.start_idx).is_some_and(|ns| {
-            ns.iter()
-                .any(|m| m.length() >= 2 && m.weight >= 250 && m.word.starts_with('感'))
-        });
-        let right_is_modal_vp = !right_is_gan_exp
-            && ctx
-                .right_nodes_at_end
-                .iter()
-                .any(|m| ont.has_any_class(&m.word, BIT_MODAL_GAN_PRED));
-
-        if matches!(curr_word, "不敢" | "不感") && right_is_modal_vp {
-            if curr_word == "不敢" {
-                bonus += 24.0;
-            } else {
-                bonus -= 26.0;
-            }
-        } else if matches!(curr_word, "敢" | "感" | "趕")
-            && (prev_word == "不"
-                || prev_word.ends_with('不')
-                || matches!(
-                    prev_word,
-                    "沒" | "也沒" | "都沒" | "怎" | "誰" | "哪" | "很" | "太" | "真" | "超" | "好"
-                ))
-        {
-            if right_is_gan_exp {
-                if curr_word == "敢" {
-                    bonus -= 24.0;
-                }
-            } else if right_is_modal_vp {
-                if curr_word == "敢" {
-                    bonus += 28.0;
-                } else {
-                    bonus -= 24.0;
-                }
-            }
-        }
-        bonus
-    }
 
     #[inline(never)]
     fn slot_d267(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -15492,40 +11976,6 @@ impl TransitionEngine {
         bonus.clamp(-35.0, 35.0)
     }
 
-    #[inline(never)]
-    fn slot_d270(&self, ctx: &SubRuleCtx<'_>) -> f64 {
-        let mut bonus = 0.0f64;
-        let curr_word = ctx.curr_word;
-        let prev_word = ctx.prev_word;
-        if ctx.end_idx >= 3 && matches!(curr_word, "而言" | "而延") {
-            if matches!(
-                prev_word,
-                "女" | "幼" | "嬰" | "孩" | "孤" | "胎" | "男" | "健" | "寵"
-            ) {
-                let shatters_er_noun = ctx.dag.get(&(ctx.end_idx - 3)).is_some_and(|ns| {
-                    ns.iter().any(|m| {
-                        m.word.chars().count() == 2
-                            && m.word.starts_with(prev_word)
-                            && m.word.ends_with('兒')
-                    })
-                });
-                if shatters_er_noun {
-                    bonus -= 22.0;
-                }
-            }
-        } else if ctx.end_idx >= 3 && matches!(curr_word, "序言" | "敘言" | "緒言") {
-            if prev_word == "女" {
-                let shatters_nuxu = ctx
-                    .dag
-                    .get(&(ctx.end_idx - 3))
-                    .is_some_and(|ns| ns.iter().any(|m| m.word == "女婿"));
-                if shatters_nuxu {
-                    bonus -= 22.0;
-                }
-            }
-        }
-        bonus.clamp(-35.0, 35.0)
-    }
 
     #[inline(never)]
     fn slot_d271(&self, ctx: &SubRuleCtx<'_>) -> f64 {
@@ -20389,37 +16839,20 @@ impl TransitionEngine {
 }
 
 static DISPATCH_SPECS: &[DispatchSlotSpec] = &[
-    DispatchSlotSpec { rule_id: "cjk_sub_topo_02_ui_select_container", words: &["列", "匡", "區", "取", "哐", "圈", "格", "框", "欄", "盒", "眶", "窗", "筐", "表", "誆", "誑", "選", "鈕", "鍵", "頁", "項"], eval: TransitionEngine::slot_d000 },
     DispatchSlotSpec { rule_id: "cjk_sub_topo_03_tool_prep_action", words: &["中鍵", "以", "動", "勾", "勾選", "匡", "取", "右擊", "右鍵", "哐", "圈", "圈選", "左鍵", "快捷鍵", "手勢", "手指", "拉", "拉動", "拖", "拖曳", "拿", "擊", "方向鍵", "曳", "框", "框選", "標記", "游標", "滑鼠", "滾動", "滾輪", "熱鍵", "用", "眶", "移動", "空白鍵", "筐", "藉", "觸控板", "觸控筆", "誆", "選", "選取", "鍵盤", "雙擊", "靠", "點", "點擊", "點選"], eval: TransitionEngine::slot_d001 },
-    DispatchSlotSpec { rule_id: "cjk_sub_topo_04_spatial_prep_container", words: &["列", "匡", "區", "哐", "格", "框", "欄", "盒", "眶", "窗", "筐", "表", "誆", "頁"], eval: TransitionEngine::slot_d002 },
-    DispatchSlotSpec { rule_id: "cjk_sub_topo_05_directional_pair", words: &["往", "枉", "網"], eval: TransitionEngine::slot_d003 },
     DispatchSlotSpec { rule_id: "cjk_sub_topo_09_chang_adv", words: &["太常", "太長", "常", "很常", "很長", "更常", "更長", "最常", "最長", "長"], eval: TransitionEngine::slot_d004 },
-    DispatchSlotSpec { rule_id: "cjk_sub_topo_11a_zai_loc_frame", words: &["不再", "不在", "再", "在"], eval: TransitionEngine::slot_d005 },
     DispatchSlotSpec { rule_id: "cjk_sub_topo_11b_zai_vs_zai", words: &["再", "在"], eval: TransitionEngine::slot_d006 },
-    DispatchSlotSpec { rule_id: "cjk_sub_topo_13_v_bu_v_question", words: &["不", "來", "信", "假", "像", "去", "吃", "多", "大", "好", "對", "小", "少", "快", "想", "愛", "慢", "懂", "敢", "是", "會", "甜", "看", "真", "算", "肯", "能", "行", "要", "該", "貴", "辣", "近", "遠"], eval: TransitionEngine::slot_d007 },
-    DispatchSlotSpec { rule_id: "cjk_sub_topo_14a_qide_vs_de", words: &["耆德", "騎"], eval: TransitionEngine::slot_d008 },
-    DispatchSlotSpec { rule_id: "cjk_sub_topo_14b_xiaodao_vs_bao", words: &["孝道", "笑"], eval: TransitionEngine::slot_d009 },
-    DispatchSlotSpec { rule_id: "cjk_sub_topo_17_correlative_800words", words: &["一樣", "不同", "也", "兜", "卻", "差不多", "才", "材", "相反", "相同", "相近", "確", "裁", "財", "都", "雀", "類似"], eval: TransitionEngine::slot_d010 },
-    DispatchSlotSpec { rule_id: "cjk_sub_topo_19_c04_de_di", words: &["地", "的"], eval: TransitionEngine::slot_d011 },
     DispatchSlotSpec { rule_id: "cjk_sub_topo_19_c05_yi", words: &["以", "已"], eval: TransitionEngine::slot_d012 },
-    DispatchSlotSpec { rule_id: "cjk_sub_topo_19_c06_nali", words: &["哪", "哪兒", "哪裡", "哪邊", "那", "那兒", "那裡", "那邊"], eval: TransitionEngine::slot_d013 },
-    DispatchSlotSpec { rule_id: "cjk_sub_topo_19_c07_xiaoshi", words: &["候", "小時", "小時候", "後"], eval: TransitionEngine::slot_d014 },
     DispatchSlotSpec { rule_id: "cjk_sub_topo_19_c08_zuo", words: &["作", "做"], eval: TransitionEngine::slot_d015 },
-    DispatchSlotSpec { rule_id: "cjk_sub_topo_19_c09_bixu", words: &["必需", "必須"], eval: TransitionEngine::slot_d016 },
     DispatchSlotSpec { rule_id: "cjk_sub_topo_19_c10_dai", words: &["帶", "戴"], eval: TransitionEngine::slot_d017 },
     DispatchSlotSpec { rule_id: "cjk_sub_topo_19_c11_ma", words: &["嗎", "嘛"], eval: TransitionEngine::slot_d018 },
-    DispatchSlotSpec { rule_id: "cjk_sub_topo_19_c14_gen", words: &["根", "跟"], eval: TransitionEngine::slot_d019 },
     DispatchSlotSpec { rule_id: "cjk_sub_topo_19_c15_xinli", words: &["心理", "心裡"], eval: TransitionEngine::slot_d020 },
-    DispatchSlotSpec { rule_id: "cjk_sub_topo_19_c16_fanying", words: &["反應", "反映"], eval: TransitionEngine::slot_d021 },
     DispatchSlotSpec { rule_id: "cjk_sub_topo_19_c17_quanli", words: &["權利", "權力"], eval: TransitionEngine::slot_d022 },
-    DispatchSlotSpec { rule_id: "cjk_sub_topo_19_c18_jilu", words: &["紀錄", "記錄"], eval: TransitionEngine::slot_d023 },
     DispatchSlotSpec { rule_id: "cjk_sub_topo_19_c20_zoujin", words: &["走近", "走進", "近", "進"], eval: TransitionEngine::slot_d024 },
     DispatchSlotSpec { rule_id: "cjk_sub_topo_19_c01_zaijia", words: &["再加", "加", "在家", "家"], eval: TransitionEngine::slot_d025 },
     DispatchSlotSpec { rule_id: "cjk_sub_topo_19_c05_ni", words: &["你", "擬", "擬去"], eval: TransitionEngine::slot_d026 },
     DispatchSlotSpec { rule_id: "cjk_sub_topo_19_c12_zuozai", words: &["作", "做", "坐", "坐在", "座"], eval: TransitionEngine::slot_d027 },
-    DispatchSlotSpec { rule_id: "cjk_sub_topo_19_c13_yao_rain", words: &["藥", "要"], eval: TransitionEngine::slot_d028 },
     DispatchSlotSpec { rule_id: "cjk_sub_topo_19_c17_xiang", words: &["像", "向", "相", "項"], eval: TransitionEngine::slot_d029 },
-    DispatchSlotSpec { rule_id: "cjk_sub_topo_19_c20_juedui", words: &["對", "絕對"], eval: TransitionEngine::slot_d030 },
     DispatchSlotSpec { rule_id: "cjk_sub_topo_20_261021_long_cases", words: &["文具", "文句"], eval: TransitionEngine::slot_d031 },
     DispatchSlotSpec { rule_id: "cjk_sub_topo_20_261021_long_cases", words: &["上", "尚"], eval: TransitionEngine::slot_d032 },
     DispatchSlotSpec { rule_id: "cjk_sub_topo_20_261021_long_cases", words: &["疊", "碟", "蝶", "跌"], eval: TransitionEngine::slot_d033 },
@@ -20468,11 +16901,8 @@ static DISPATCH_SPECS: &[DispatchSlotSpec] = &[
     DispatchSlotSpec { rule_id: "cjk_sub_topo_22_261021_deep_cases", words: &["使用者", "再", "再度", "再次", "又", "受騙", "向隅", "困擾", "夜長夢多", "大家", "將來", "影響", "往後", "忘記", "打擾", "日後", "浪費", "混淆", "爭議", "發生", "節外生枝", "耽誤", "臨時", "誤會", "造成", "遺忘", "遺漏", "重蹈覆轍", "錯失", "麻煩"], eval: TransitionEngine::slot_d076 },
     DispatchSlotSpec { rule_id: "cjk_sub_topo_22_261021_deep_cases", words: &["地", "得", "的"], eval: TransitionEngine::slot_d077 },
     DispatchSlotSpec { rule_id: "cjk_sub_topo_22_261021_deep_cases", words: &["城市", "程式"], eval: TransitionEngine::slot_d078 },
-    DispatchSlotSpec { rule_id: "cjk_sub_topo_24_wh_indefinite", words: &["哪個", "哪裡", "那個", "那裡"], eval: TransitionEngine::slot_d079 },
     DispatchSlotSpec { rule_id: "cjk_sub_topo_26_choice_heshi", words: &["世", "也不", "也不會", "也不願", "也要", "事", "事合", "勢", "合", "合適", "和", "在於", "室合", "式", "式合", "戰", "是", "是合", "是和", "是因為", "站", "站在", "視", "試", "適合"], eval: TransitionEngine::slot_d080 },
-    DispatchSlotSpec { rule_id: "cjk_sub_ctx31_1_meizhou", words: &["每周", "每週", "美洲"], eval: TransitionEngine::slot_d081 },
     DispatchSlotSpec { rule_id: "cjk_sub_ctx31_2_sheng", words: &["剩", "勝"], eval: TransitionEngine::slot_d082 },
-    DispatchSlotSpec { rule_id: "cjk_sub_ctx31_3_xin", words: &["心", "新", "欣", "薪", "辛"], eval: TransitionEngine::slot_d083 },
     DispatchSlotSpec { rule_id: "cjk_sub_ctx31_4a_dai", words: &["代", "帶", "待", "怠", "戴", "殆", "袋", "貸"], eval: TransitionEngine::slot_d084 },
     DispatchSlotSpec { rule_id: "cjk_sub_ctx31_4b_dai_tail", words: &["候", "十", "厚", "吼", "實", "後", "時", "石", "食"], eval: TransitionEngine::slot_d085 },
     DispatchSlotSpec { rule_id: "cjk_sub_ctx31_4c_shu_tree", words: &["數", "束", "樹", "術", "述"], eval: TransitionEngine::slot_d086 },
@@ -20548,16 +16978,11 @@ static DISPATCH_SPECS: &[DispatchSlotSpec] = &[
     DispatchSlotSpec { rule_id: "cjk_sub_guard_31_8_daily_boundaries", words: &["候選", "在", "在後", "後選"], eval: TransitionEngine::slot_d156 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9a_zai", words: &["在", "載", "載往"], eval: TransitionEngine::slot_d157 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9b_biande", words: &["得", "懂得", "懂的", "的", "變得", "變的"], eval: TransitionEngine::slot_d158 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9c_kewang", words: &["可望", "渴望"], eval: TransitionEngine::slot_d159 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9d_jiezhu", words: &["借助", "藉助"], eval: TransitionEngine::slot_d160 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9e_yiwei", words: &["一位", "意味", "意為"], eval: TransitionEngine::slot_d161 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9f_shiwei", words: &["是為", "視為"], eval: TransitionEngine::slot_d162 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9g_shigu", words: &["事故", "元素", "原素", "是故"], eval: TransitionEngine::slot_d163 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9h_jiao", words: &["教", "較"], eval: TransitionEngine::slot_d164 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9i_yi", words: &["以", "已"], eval: TransitionEngine::slot_d165 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9j_wei", words: &["位", "味", "未", "為"], eval: TransitionEngine::slot_d166 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9k_yi", words: &["一", "亦", "意", "義", "議"], eval: TransitionEngine::slot_d167 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9l_bian", words: &["便", "變"], eval: TransitionEngine::slot_d168 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9m_zi_shen_zheng", words: &["名字", "字串", "字元", "字典", "字尾", "字彙", "字根", "字母", "字首"], eval: TransitionEngine::slot_d169 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9m_zi_shen_zheng", words: &["字", "自"], eval: TransitionEngine::slot_d170 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9m_zi_shen_zheng", words: &["什", "神"], eval: TransitionEngine::slot_d171 },
@@ -20566,62 +16991,25 @@ static DISPATCH_SPECS: &[DispatchSlotSpec] = &[
     DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9n_zhishi_fenzi", words: &["知識份子", "知識分子"], eval: TransitionEngine::slot_d174 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9o_hua_suffix", words: &["劃", "化", "畫", "話"], eval: TransitionEngine::slot_d175 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p1_xin_de", words: &["心", "新", "欣", "的", "薪", "辛"], eval: TransitionEngine::slot_d176 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p2_hexin", words: &["和", "核心"], eval: TransitionEngine::slot_d177 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p3_zai_huibao", words: &["再", "在"], eval: TransitionEngine::slot_d178 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p4_zuole_shifan", words: &["事", "作", "做", "示範"], eval: TransitionEngine::slot_d179 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p6_yuyi_fenxi", words: &["執行"], eval: TransitionEngine::slot_d180 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p6_yuyi_fenxi", words: &["值"], eval: TransitionEngine::slot_d181 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p6_yuyi_fenxi", words: &["兒", "而"], eval: TransitionEngine::slot_d182 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p6_yuyi_fenxi", words: &["就", "救"], eval: TransitionEngine::slot_d183 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p6_yuyi_fenxi", words: &["習慣"], eval: TransitionEngine::slot_d184 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p6_yuyi_fenxi", words: &["決對", "絕對"], eval: TransitionEngine::slot_d185 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p6_yuyi_fenxi", words: &["早上", "澡"], eval: TransitionEngine::slot_d186 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p6_yuyi_fenxi", words: &["輸入法", "髮辮"], eval: TransitionEngine::slot_d187 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p6_yuyi_fenxi", words: &["方", "方式"], eval: TransitionEngine::slot_d188 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p6_yuyi_fenxi", words: &["承德"], eval: TransitionEngine::slot_d189 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p6_yuyi_fenxi", words: &["他", "塌"], eval: TransitionEngine::slot_d190 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p6_yuyi_fenxi", words: &["完成"], eval: TransitionEngine::slot_d191 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p6_yuyi_fenxi", words: &["得", "的"], eval: TransitionEngine::slot_d192 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p6_yuyi_fenxi", words: &["強", "牆"], eval: TransitionEngine::slot_d193 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p6_yuyi_fenxi", words: &["亮", "量"], eval: TransitionEngine::slot_d194 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p6_yuyi_fenxi", words: &["燈", "登"], eval: TransitionEngine::slot_d195 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p6_yuyi_fenxi", words: &["按", "案"], eval: TransitionEngine::slot_d196 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p6_yuyi_fenxi", words: &["建", "鍵"], eval: TransitionEngine::slot_d197 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p6_yuyi_fenxi", words: &["再按", "在案"], eval: TransitionEngine::slot_d198 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p6_yuyi_fenxi", words: &["再", "在"], eval: TransitionEngine::slot_d199 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p6_yuyi_fenxi", words: &["按", "案"], eval: TransitionEngine::slot_d200 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_31_9p7_keyi_you", words: &["元", "具", "劇", "原", "句", "可以", "員", "單句", "單據", "園", "圓", "已有", "援", "據", "源", "緣"], eval: TransitionEngine::slot_d201 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_r31_jiancha", words: &["察看", "檢查", "請柬"], eval: TransitionEngine::slot_d202 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_r32_lin_zhe", words: &["拎", "林", "淋", "臨", "鄰"], eval: TransitionEngine::slot_d203 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_r33_hua_bi", words: &["化", "圖", "塗", "彼", "比", "畫", "筆", "話", "途", "鄙"], eval: TransitionEngine::slot_d204 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_r34_cai_keng", words: &["彩", "採", "睬", "踩"], eval: TransitionEngine::slot_d205 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_r35_daozhi", words: &["導致", "島"], eval: TransitionEngine::slot_d206 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_r36_yueshi_juede", words: &["覺得"], eval: TransitionEngine::slot_d207 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_r37_nayiju", words: &["具", "劇", "句", "據"], eval: TransitionEngine::slot_d208 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_r38_nide_shide", words: &["主意", "主義", "了", "人", "他", "令", "但是", "你", "使", "催", "其", "叫", "她", "它", "我", "的", "解決", "讓"], eval: TransitionEngine::slot_d209 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_r39a_jian", words: &["件", "劍", "建", "漸", "箭", "見", "鍵"], eval: TransitionEngine::slot_d210 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_r39b_fuhe", words: &["合", "合一", "符合"], eval: TransitionEngine::slot_d211 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_r39c_chuli", words: &["李", "理", "禮", "處理", "裡"], eval: TransitionEngine::slot_d212 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_r39d_zhong_zhengque", words: &["中正", "正在", "正常", "正式", "正當", "正確", "正面"], eval: TransitionEngine::slot_d213 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_r39e_zhongdian", words: &["中點", "終點", "重點", "鐘點"], eval: TransitionEngine::slot_d214 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_r39f_gongke", words: &["公克", "再", "功課", "在", "攻克"], eval: TransitionEngine::slot_d215 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_r39g_wei_num", words: &["唯", "圍", "微", "為", "維", "違"], eval: TransitionEngine::slot_d216 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_r39h_zuowei", words: &["作為", "做為", "微詞"], eval: TransitionEngine::slot_d217 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_r39i_rengjiu", words: &["仍舊", "以此", "就", "此", "為"], eval: TransitionEngine::slot_d218 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_r39k_chaozhe", words: &["朝", "朝著", "潮", "著"], eval: TransitionEngine::slot_d219 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_r39l_ruoshi", words: &["弱勢", "弱視", "若是"], eval: TransitionEngine::slot_d220 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_r39m_fahui", words: &["是", "會", "構式", "構式語法", "法會", "語法"], eval: TransitionEngine::slot_d221 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_r39n_an_jian", words: &["十", "實", "岸", "岸上", "拾", "按", "時", "暗", "案", "石", "識", "食"], eval: TransitionEngine::slot_d222 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_r39n2_anjian_case", words: &["按鍵", "案件"], eval: TransitionEngine::slot_d223 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_r39o_buzhishi", words: &["世", "之事", "事", "勢", "式", "是", "氏", "知事", "祇是", "視", "試"], eval: TransitionEngine::slot_d224 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_r39p_multi_homophones", words: &["制定", "必需", "必須", "截止", "截至", "製定"], eval: TransitionEngine::slot_d225 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_r39q_shijiu", words: &["核心", "石臼"], eval: TransitionEngine::slot_d226 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_r39r_xin_model", words: &["心", "新", "欣", "薪", "辛"], eval: TransitionEngine::slot_d227 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_r39r2_jiaoxin", words: &["交", "交心", "教", "焦", "焦心", "燋心", "膠"], eval: TransitionEngine::slot_d228 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_r39s_zhiyuan", words: &["員", "支援"], eval: TransitionEngine::slot_d229 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_r39t_shaohou", words: &["客", "片刻", "稍候", "稍後"], eval: TransitionEngine::slot_d230 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_r39u_yixia", words: &["下", "以", "以下", "以前", "前", "已"], eval: TransitionEngine::slot_d231 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_r39v_youqu", words: &["有去", "有趣"], eval: TransitionEngine::slot_d232 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_r39w_bianzhi", words: &["編制", "編織", "編製"], eval: TransitionEngine::slot_d233 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_rx_dev_7", words: &["街段", "階段"], eval: TransitionEngine::slot_d234 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_rx_dev_7", words: &["個字", "個自", "各自"], eval: TransitionEngine::slot_d235 },
@@ -20632,34 +17020,21 @@ static DISPATCH_SPECS: &[DispatchSlotSpec] = &[
     DispatchSlotSpec { rule_id: "cjk_sub_guard_rx_dev_7", words: &["及", "極", "極低", "極佳", "極大", "極高"], eval: TransitionEngine::slot_d240 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_ry1_juzi_fengli", words: &["句子", "鋒利", "鋸子", "風力"], eval: TransitionEngine::slot_d241 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_ry2_anxu", words: &["按", "案", "需"], eval: TransitionEngine::slot_d242 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_ry3_manchang", words: &["常", "長"], eval: TransitionEngine::slot_d243 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_ry4_wunong", words: &["弄", "舞弄"], eval: TransitionEngine::slot_d244 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_ry5_changwei", words: &["常委", "長尾"], eval: TransitionEngine::slot_d245 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_ry6_tonghua", words: &["同", "數", "桐", "樹"], eval: TransitionEngine::slot_d246 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_ry7_classifier_np", words: &["一支", "一枝", "一隻", "支", "枝", "隻"], eval: TransitionEngine::slot_d247 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_ry8_zhuyi", words: &["助益", "注意"], eval: TransitionEngine::slot_d248 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_ry9_jun", words: &["君", "均", "菌", "軍", "鈞"], eval: TransitionEngine::slot_d249 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_raa_vdao_de", words: &["地", "的"], eval: TransitionEngine::slot_d250 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_rab_guazai", words: &["卸載", "宰", "掛載"], eval: TransitionEngine::slot_d251 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_rac_yanwen", words: &["諺文"], eval: TransitionEngine::slot_d252 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_rad_you", words: &["像", "又", "右", "向", "向右", "向左"], eval: TransitionEngine::slot_d253 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_rae_la", words: &["啦", "瘌"], eval: TransitionEngine::slot_d254 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_rag_de_di", words: &["的"], eval: TransitionEngine::slot_d255 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_rak_miao_shu_ci", words: &["數", "詞"], eval: TransitionEngine::slot_d256 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_ram_liang_chu_and_cards", words: &["亮", "好", "好排", "牌", "量"], eval: TransitionEngine::slot_d257 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_ran_zai_zhi_shang", words: &["只", "紙"], eval: TransitionEngine::slot_d258 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_rao_shiji_vs_shi_ji", words: &["及", "市集", "是", "極"], eval: TransitionEngine::slot_d259 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_p1c2_pronoun_animacy", words: &["他", "他們", "塌", "她", "她們", "它", "它們", "牠", "牠們"], eval: TransitionEngine::slot_d260 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_p1c2_zai_aspect", words: &["不在", "再", "在", "是在", "現在"], eval: TransitionEngine::slot_d261 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_p1c2_shi_thing_copula", words: &["人世", "事", "事實", "傳世", "是", "是時", "時", "救世", "織物", "視", "視為", "調適", "適用"], eval: TransitionEngine::slot_d262 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_p1c2_wei_copula_slot", words: &["一味", "位", "味", "意味", "為", "曹魏"], eval: TransitionEngine::slot_d263 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_sfp_cohesion", words: &["嗎", "吧", "呢", "啊", "啦", "嘛", "呀", "哇", "囉", "喔", "唷", "耶"], eval: TransitionEngine::slot_d264 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_rap_yishang_ganying", words: &["上", "上映", "以上", "以內", "以下", "應", "椅", "硬"], eval: TransitionEngine::slot_d265 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_raq_bugan_vs_bugan", words: &["不感", "不敢", "感", "敢", "趕"], eval: TransitionEngine::slot_d266 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_rar_shiquan_leilei_buyu", words: &["不虞", "事權", "布雷", "快要", "愉快", "累", "都是", "雷", "魚"], eval: TransitionEngine::slot_d267 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_ras_yefang_xiangyong_xuyuan_zhanghao", words: &["也", "任一", "任意", "享用", "各院", "想用", "帳戶", "帳號", "野放", "開花帳", "院", "願"], eval: TransitionEngine::slot_d268 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_rat_manxue_vs_manxie", words: &["滿血"], eval: TransitionEngine::slot_d269 },
-    DispatchSlotSpec { rule_id: "cjk_sub_guard_rau_kinship_compound_shatter", words: &["序言", "敘言", "而言", "而延", "緒言"], eval: TransitionEngine::slot_d270 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_rav_xiqi_danque_tongzhi", words: &["但卻", "卻", "同志", "期貨", "確實", "稀奇", "童稚"], eval: TransitionEngine::slot_d271 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_raw_yuhui_qianxian", words: &["淺顯", "與會", "語彙"], eval: TransitionEngine::slot_d272 },
     DispatchSlotSpec { rule_id: "cjk_sub_guard_rax_dual_vde_degree_laide", words: &["來得", "來的", "做得", "做的", "唱的", "寫得", "寫的", "得", "想得", "想的", "的", "畫的", "說得", "說的", "讀的", "過得", "過的"], eval: TransitionEngine::slot_d273 },
