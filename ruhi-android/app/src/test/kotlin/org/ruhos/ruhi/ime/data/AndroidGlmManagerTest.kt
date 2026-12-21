@@ -1,7 +1,12 @@
 package org.ruhos.ruhi.ime.data
 
+import com.sun.net.httpserver.HttpServer
 import java.io.File
+import java.net.InetSocketAddress
 import java.nio.file.Files
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -140,5 +145,121 @@ class AndroidGlmManagerTest {
       )
     assertFalse(jOverride.getBoolean("enable_neural_reranker"))
     assertEquals(3L, jOverride.getLong("glm_reload_epoch"))
+  }
+
+  private fun sha256Bytes(bytes: ByteArray): String =
+    MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+  @Test
+  fun testHttp206ByteRangeResumeAndRetrySuccess() {
+    val payload = ByteArray(1024) { i -> ((i * 37 + 13) and 0xFF).toByte() }
+    val half = payload.size / 2
+    val reqCount = AtomicInteger(0)
+    val secondRange = AtomicReference<String?>(null)
+
+    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    server.createContext("/rlnm_zh_tw.bin") { exchange ->
+      val n = reqCount.incrementAndGet()
+      val range = exchange.requestHeaders.getFirst("Range")
+      if (n == 1) {
+        // 模擬連線中斷：宣稱送完整長度但只送出一半就關閉串流
+        exchange.sendResponseHeaders(200, payload.size.toLong())
+        exchange.responseBody.use { out ->
+          out.write(payload, 0, half)
+          out.flush()
+        }
+      } else {
+        secondRange.set(range)
+        val start = range?.removePrefix("bytes=")?.substringBefore('-')?.toIntOrNull() ?: 0
+        val tail = payload.copyOfRange(start, payload.size)
+        exchange.responseHeaders.add("Content-Range", "bytes $start-${payload.size - 1}/${payload.size}")
+        exchange.sendResponseHeaders(206, tail.size.toLong())
+        exchange.responseBody.use { out ->
+          out.write(tail)
+          out.flush()
+        }
+      }
+    }
+    server.start()
+    val tmpDir = Files.createTempDirectory("ruhi_glm_resume").toFile()
+    try {
+      val port = server.address.port
+      val manifest =
+        GlmManifest(
+          schemaVersion = 1,
+          glmVersion = "1.0.0",
+          minGlmVersion = "1.0.0",
+          releaseTag = "glm-v1.0.0",
+          packZipFilename = "",
+          downloadBaseUrl = "http://127.0.0.1:$port",
+          files = listOf(GlmFileSpec("rlnm_zh_tw.bin", payload.size.toLong(), sha256Bytes(payload))),
+        )
+      val res =
+        AndroidGlmManager.downloadAndInstallCore(
+          dataDir = tmpDir,
+          manifest = manifest,
+          networkGuard = {},
+          isCancelled = { false },
+          onProgress = {},
+          retryBackoffMs = longArrayOf(10L, 10L, 10L),
+        )
+      assertTrue("resume download should succeed: ${res.exceptionOrNull()}", res.isSuccess)
+      assertEquals(2, reqCount.get())
+      assertEquals("bytes=$half-", secondRange.get())
+      assertEquals(sha256Bytes(payload), AndroidGlmManager.sha256File(File(tmpDir, "rlnm_zh_tw.bin")))
+      assertEquals(GlmStatusKind.UP_TO_DATE, AndroidGlmManager.inspectStatus(tmpDir, manifest).status)
+    } finally {
+      server.stop(0)
+      tmpDir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun testHttp200FallbackOverwritesWithoutDoubling() {
+    val payload = ByteArray(512) { i -> ((i * 19 + 5) and 0xFF).toByte() }
+    val seenRange = AtomicReference<String?>(null)
+    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    server.createContext("/rlnm_zh_tw.bin") { exchange ->
+      seenRange.set(exchange.requestHeaders.getFirst("Range"))
+      // 模擬不支援 Range 的伺服器直接回傳 200 完整檔案
+      exchange.sendResponseHeaders(200, payload.size.toLong())
+      exchange.responseBody.use { out ->
+        out.write(payload)
+        out.flush()
+      }
+    }
+    server.start()
+    val tmpDir = Files.createTempDirectory("ruhi_glm_200fb").toFile()
+    try {
+      File(tmpDir, "rlnm_zh_tw.bin.part").writeBytes(payload.copyOfRange(0, 128))
+      val port = server.address.port
+      val manifest =
+        GlmManifest(
+          schemaVersion = 1,
+          glmVersion = "1.0.0",
+          minGlmVersion = "1.0.0",
+          releaseTag = "glm-v1.0.0",
+          packZipFilename = "",
+          downloadBaseUrl = "http://127.0.0.1:$port",
+          files = listOf(GlmFileSpec("rlnm_zh_tw.bin", payload.size.toLong(), sha256Bytes(payload))),
+        )
+      val res =
+        AndroidGlmManager.downloadAndInstallCore(
+          dataDir = tmpDir,
+          manifest = manifest,
+          networkGuard = {},
+          isCancelled = { false },
+          onProgress = {},
+          retryBackoffMs = longArrayOf(10L),
+        )
+      assertTrue("200 fallback should succeed: ${res.exceptionOrNull()}", res.isSuccess)
+      assertEquals("bytes=128-", seenRange.get())
+      val outFile = File(tmpDir, "rlnm_zh_tw.bin")
+      assertEquals(payload.size.toLong(), outFile.length())
+      assertEquals(sha256Bytes(payload), AndroidGlmManager.sha256File(outFile))
+    } finally {
+      server.stop(0)
+      tmpDir.deleteRecursively()
+    }
   }
 }

@@ -3,9 +3,11 @@ package org.ruhos.ruhi.ime.data
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import java.io.EOFException
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -65,10 +67,14 @@ data class GlmDownloadProgress(
   val overallTotal: Long,
 )
 
+internal class HttpStatusException(val code: Int, message: String) : IOException(message)
+
 object AndroidGlmManager {
   const val MANIFEST_FILENAME = "glm_manifest.json"
   const val INSTALLED_STATE_FILENAME = "glm_installed.json"
   private const val MAX_REDIRECTS = 6
+  private const val MAX_RETRIES = 3
+  private val RETRY_BACKOFF_MS = longArrayOf(1500L, 3000L, 5000L)
   private const val CONNECT_TIMEOUT_MS = 15_000
   private const val READ_TIMEOUT_MS = 30_000
   private const val BUFFER_BYTES = 64 * 1024
@@ -178,6 +184,24 @@ object AndroidGlmManager {
     } catch (_: Throwable) {
     }
     return FALLBACK_MANIFEST
+  }
+
+  /** 計算目前已下載完成之有效模型檔與合法 `.part` 暫存檔總位元組數（供斷點續傳進度顯示）。 */
+  fun partialBytesInDir(dataDir: File, manifest: GlmManifest = loadManifest(dataDir)): Long {
+    var total = 0L
+    for (spec in manifest.files) {
+      val target = File(dataDir, spec.name)
+      val part = File(dataDir, "${spec.name}.part")
+      if (target.isFile && (spec.size <= 0L || target.length() == spec.size)) {
+        total += target.length()
+      } else if (part.isFile) {
+        val len = part.length()
+        if (len > 0L && (spec.size <= 0L || len <= spec.size)) {
+          total += len
+        }
+      }
+    }
+    return total
   }
 
   /** 純 JVM 狀態檢查（供 Android 執行期與單元測試共用）。 */
@@ -292,11 +316,31 @@ object AndroidGlmManager {
     wifiOnly: Boolean,
     isCancelled: () -> Boolean,
     onProgress: (GlmDownloadProgress) -> Unit,
+  ): Result<Unit> =
+    downloadAndInstallCore(
+      dataDir = dataDir,
+      manifest = manifest,
+      networkGuard = {
+        if (wifiOnly && !isWifiOrUnmetered(context)) {
+          throw IllegalStateException("目前已啟用「僅於 Wi-Fi 環境下載」，請先連線 Wi-Fi 或關閉該限制後重試。")
+        }
+      },
+      isCancelled = isCancelled,
+      onProgress = onProgress,
+    )
+
+  internal fun downloadAndInstallCore(
+    dataDir: File,
+    manifest: GlmManifest,
+    networkGuard: () -> Unit,
+    isCancelled: () -> Boolean,
+    onProgress: (GlmDownloadProgress) -> Unit,
+    retryBackoffMs: LongArray = RETRY_BACKOFF_MS,
   ): Result<Unit> {
-    if (wifiOnly && !isWifiOrUnmetered(context)) {
-      return Result.failure(
-        IllegalStateException("目前已啟用「僅於 Wi-Fi 環境下載」，請先連線 Wi-Fi 或關閉該限制後重試。")
-      )
+    try {
+      networkGuard()
+    } catch (t: Throwable) {
+      return Result.failure(t)
     }
     if (!dataDir.exists() && !dataDir.mkdirs()) {
       return Result.failure(IllegalStateException("無法建立模型資料目錄：${dataDir.absolutePath}"))
@@ -343,47 +387,79 @@ object AndroidGlmManager {
         }
 
         val urlStr = "$baseUrl/${spec.name}"
-        downloadSingleWithRedirects(
-          urlStr = urlStr,
-          destPart = part,
-          expectedSize = spec.size,
-          isCancelled = isCancelled,
-        ) { fileBytes, fileTotal ->
-          val effTotal = if (fileTotal > 0L) fileTotal else spec.size
-          onProgress(
-            GlmDownloadProgress(
-              fileIndex = idx + 1,
-              totalFiles = manifest.files.size,
-              fileName = spec.name,
-              fileDownloaded = fileBytes,
-              fileTotal = effTotal,
-              overallDownloaded = completedBefore + fileBytes,
-              overallTotal = overallTotal.coerceAtLeast(completedBefore + fileBytes),
+        var attempt = 0
+        while (true) {
+          try {
+            if (isCancelled()) throw InterruptedException("使用者已取消下載")
+            if (attempt > 0) networkGuard()
+
+            downloadSingleWithRedirects(
+              urlStr = urlStr,
+              destPart = part,
+              expectedSize = spec.size,
+              isCancelled = isCancelled,
+            ) { fileBytes, fileTotal ->
+              val effTotal = if (fileTotal > 0L) fileTotal else spec.size
+              onProgress(
+                GlmDownloadProgress(
+                  fileIndex = idx + 1,
+                  totalFiles = manifest.files.size,
+                  fileName = spec.name,
+                  fileDownloaded = fileBytes,
+                  fileTotal = effTotal,
+                  overallDownloaded = completedBefore + fileBytes,
+                  overallTotal = overallTotal.coerceAtLeast(completedBefore + fileBytes),
+                )
+              )
+            }
+
+            if (spec.size > 0L && part.length() != spec.size) {
+              if (part.length() < spec.size) {
+                throw EOFException("${spec.name} 連線提早中斷（已下載 ${part.length()} / ${spec.size} bytes）")
+              }
+              part.delete()
+              throw IllegalStateException(
+                "${spec.name} 檔案大小不符（預期 ${spec.size}，實際 ${part.length()}）"
+              )
+            }
+            val actualHash = sha256File(part)
+            if (spec.sha256.isNotBlank() && !actualHash.equals(spec.sha256, ignoreCase = true)) {
+              part.delete()
+              throw IllegalStateException("${spec.name} SHA-256 校驗失敗，已自動捨棄損毀檔案。")
+            }
+
+            if (!part.renameTo(target)) {
+              part.copyTo(target, overwrite = true)
+              part.delete()
+            }
+            recordsObj.put(
+              spec.name,
+              JSONObject().put("size", target.length()).put("sha256", actualHash),
             )
-          )
+            completedBefore += target.length()
+            break
+          } catch (e: InterruptedException) {
+            throw e
+          } catch (e: HttpStatusException) {
+            val retryableHttp = e.code == 416 || e.code == 429 || e.code >= 500
+            if (!retryableHttp || attempt >= MAX_RETRIES) {
+              throw e
+            }
+            if (e.code == 416 && part.exists()) {
+              part.delete()
+            }
+            val waitMs = retryBackoffMs.getOrElse(attempt) { retryBackoffMs.lastOrNull() ?: 1500L }
+            attempt += 1
+            sleepCancellable(waitMs, isCancelled)
+          } catch (e: IOException) {
+            if (attempt >= MAX_RETRIES) {
+              throw e
+            }
+            val waitMs = retryBackoffMs.getOrElse(attempt) { retryBackoffMs.lastOrNull() ?: 1500L }
+            attempt += 1
+            sleepCancellable(waitMs, isCancelled)
+          }
         }
-
-        if (spec.size > 0L && part.length() != spec.size) {
-          part.delete()
-          throw IllegalStateException(
-            "${spec.name} 檔案大小不符（預期 ${spec.size}，實際 ${part.length()}）"
-          )
-        }
-        val actualHash = sha256File(part)
-        if (spec.sha256.isNotBlank() && !actualHash.equals(spec.sha256, ignoreCase = true)) {
-          part.delete()
-          throw IllegalStateException("${spec.name} SHA-256 校驗失敗，已自動捨棄損毀檔案。")
-        }
-
-        if (!part.renameTo(target)) {
-          part.copyTo(target, overwrite = true)
-          part.delete()
-        }
-        recordsObj.put(
-          spec.name,
-          JSONObject().put("size", target.length()).put("sha256", actualHash),
-        )
-        completedBefore += target.length()
       }
 
       val stateJson =
@@ -400,9 +476,33 @@ object AndroidGlmManager {
       cleanupPartialFiles(dataDir, manifest)
       Result.failure(e)
     } catch (t: Throwable) {
-      cleanupPartialFiles(dataDir, manifest)
-      Result.failure(t)
+      // 網路錯誤保留 .part 暫存檔，讓使用者再次點擊時直接從斷點續傳
+      val hasPartial = partialBytesInDir(dataDir, manifest) > 0L
+      val msg =
+        if (hasPartial && t is IOException) {
+          "${t.message ?: "下載中斷"}（已保留下載進度，再次點擊即可從斷點續傳）"
+        } else {
+          t.message ?: "下載失敗"
+        }
+      Result.failure(IllegalStateException(msg, t))
     }
+  }
+
+  private fun sleepCancellable(waitMs: Long, isCancelled: () -> Boolean) {
+    var remaining = waitMs.coerceAtLeast(0L)
+    while (remaining > 0L) {
+      if (isCancelled()) throw InterruptedException("使用者已取消下載")
+      val step = minOf(remaining, 150L)
+      Thread.sleep(step)
+      remaining -= step
+    }
+  }
+
+  private fun parseContentRangeTotal(header: String?): Long? {
+    if (header.isNullOrBlank()) return null
+    val slash = header.lastIndexOf('/')
+    if (slash < 0 || slash + 1 >= header.length) return null
+    return header.substring(slash + 1).trim().toLongOrNull()
   }
 
   private fun downloadSingleWithRedirects(
@@ -412,10 +512,22 @@ object AndroidGlmManager {
     isCancelled: () -> Boolean,
     onBytes: (Long, Long) -> Unit,
   ) {
+    if (destPart.isFile) {
+      val existingLen = destPart.length()
+      if (expectedSize > 0L && existingLen > expectedSize) {
+        destPart.delete()
+      } else if (expectedSize > 0L && existingLen == expectedSize) {
+        onBytes(existingLen, expectedSize)
+        return
+      }
+    }
+    val existingBytes = if (destPart.isFile) destPart.length() else 0L
+
     var currentUrl = urlStr
     var conn: HttpURLConnection? = null
     try {
       var redirects = 0
+      var responseCode: Int
       while (true) {
         if (isCancelled()) throw InterruptedException("使用者已取消下載")
         val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
@@ -424,35 +536,54 @@ object AndroidGlmManager {
           readTimeout = READ_TIMEOUT_MS
           requestMethod = "GET"
           setRequestProperty("User-Agent", "RuhI-Android-IME/1.0")
+          setRequestProperty("Accept-Encoding", "identity")
+          if (existingBytes > 0L) {
+            setRequestProperty("Range", "bytes=$existingBytes-")
+          }
         }
         conn = c
-        val code = c.responseCode
-        if (code in listOf(301, 302, 303, 307, 308)) {
+        responseCode = c.responseCode
+        if (responseCode in listOf(301, 302, 303, 307, 308)) {
           val loc = c.getHeaderField("Location")
-            ?: throw IllegalStateException("伺服器重導向缺少 Location（HTTP $code）")
+            ?: throw HttpStatusException(responseCode, "伺服器重導向缺少 Location（HTTP $responseCode）")
           c.disconnect()
           conn = null
           redirects += 1
           if (redirects > MAX_REDIRECTS) {
-            throw IllegalStateException("下載重導向次數過多（>$MAX_REDIRECTS）")
+            throw IOException("下載重導向次數過多（>$MAX_REDIRECTS）")
           }
           currentUrl = URL(URL(currentUrl), loc).toString()
           continue
         }
-        if (code !in 200..299) {
-          throw IllegalStateException("下載失敗：HTTP $code（$urlStr）")
+        if (responseCode == HttpURLConnection.HTTP_PARTIAL || responseCode == HttpURLConnection.HTTP_OK) {
+          break
         }
-        break
+        if (responseCode == 416) {
+          if (destPart.exists()) destPart.delete()
+          throw HttpStatusException(416, "續傳範圍不符（HTTP 416），將自動重新下載")
+        }
+        throw HttpStatusException(responseCode, "下載失敗：HTTP $responseCode（$urlStr）")
       }
 
       val activeConn = conn
-      val contentLen = activeConn.contentLengthLong.takeIf { it > 0L } ?: expectedSize
-      if (destPart.exists()) destPart.delete()
+      val resuming = responseCode == HttpURLConnection.HTTP_PARTIAL && existingBytes > 0L
+      val bodyLen = activeConn.contentLengthLong
+      val contentTotal =
+        if (resuming) {
+          parseContentRangeTotal(activeConn.getHeaderField("Content-Range"))
+            ?: if (bodyLen > 0L) existingBytes + bodyLen else expectedSize
+        } else {
+          if (bodyLen > 0L) bodyLen else expectedSize
+        }
+
       val buf = ByteArray(BUFFER_BYTES)
-      var totalRead = 0L
+      var totalRead = if (resuming) existingBytes else 0L
       var lastEmitMs = 0L
+      if (resuming) {
+        onBytes(totalRead, contentTotal)
+      }
       activeConn.inputStream.use { input ->
-        FileOutputStream(destPart).use { output ->
+        FileOutputStream(destPart, resuming).use { output ->
           while (true) {
             if (isCancelled()) throw InterruptedException("使用者已取消下載")
             val n = input.read(buf)
@@ -462,13 +593,13 @@ object AndroidGlmManager {
             val now = System.currentTimeMillis()
             if (now - lastEmitMs >= 120L) {
               lastEmitMs = now
-              onBytes(totalRead, contentLen)
+              onBytes(totalRead, contentTotal)
             }
           }
           output.fd.sync()
         }
       }
-      onBytes(totalRead, contentLen)
+      onBytes(totalRead, contentTotal)
     } finally {
       conn?.disconnect()
     }

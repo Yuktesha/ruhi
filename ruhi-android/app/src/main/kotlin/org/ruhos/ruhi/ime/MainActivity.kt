@@ -1,11 +1,13 @@
 package org.ruhos.ruhi.ime
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.TextView
 import android.widget.Toast
@@ -1258,12 +1260,26 @@ private fun GlmModelsCard(
   var report by remember {
     mutableStateOf(AndroidGlmManager.inspectStatus(RuhiAssetManager.getDataDir(context), manifest))
   }
+  var partialBytes by remember {
+    mutableStateOf(AndroidGlmManager.partialBytesInDir(RuhiAssetManager.getDataDir(context), manifest))
+  }
   var downloading by remember { mutableStateOf(false) }
   var progress by remember { mutableStateOf<GlmDownloadProgress?>(null) }
   var statusMessage by remember { mutableStateOf<String?>(null) }
   val cancelFlag = remember { AtomicBoolean(false) }
   val executor = remember {
     Executors.newSingleThreadExecutor { r -> Thread(r, "ruhi-glm-dl").apply { isDaemon = true } }
+  }
+  DisposableEffect(downloading) {
+    val window = (context as? Activity)?.window
+    if (downloading) {
+      window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    } else {
+      window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+    onDispose {
+      window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
   }
   DisposableEffect(Unit) {
     onDispose {
@@ -1294,8 +1310,14 @@ private fun GlmModelsCard(
             "已安裝 v${report.installedVersion}（自動相容運作中），已有新版 v${report.expectedVersion} 可選配更新。"
           GlmStatusKind.OUTDATED ->
             "本機模型版本 v${report.installedVersion} 低於最低需求 v${report.minVersion}，目前自動安全降級為純離線核心引擎，建議更新。"
-          GlmStatusKind.MISSING ->
-            "尚未安裝選配模型（目前使用輕量離線核心引擎，完整運作免下載；如欲啟用需約 ${"%.0f".format(totalMb)} MB）。"
+          GlmStatusKind.MISSING -> {
+            if (partialBytes > 0L) {
+              val cachedMb = partialBytes / (1024.0 * 1024.0)
+              "尚未完成下載（已暫存 ${"%.1f".format(cachedMb)} / ${"%.0f".format(totalMb)} MB，支援斷點續傳；目前使用輕量離線核心引擎）。"
+            } else {
+              "尚未安裝選配模型（目前使用輕量離線核心引擎，完整運作免下載；如欲啟用需約 ${"%.0f".format(totalMb)} MB）。"
+            }
+          }
         }
 
       Text(
@@ -1388,7 +1410,14 @@ private fun GlmModelsCard(
           if (showDownloadBtn) {
             val btnLabel =
               when (report.status) {
-                GlmStatusKind.MISSING -> "下載雙專家模型 (~${"%.0f".format(totalMb)} MB)"
+                GlmStatusKind.MISSING -> {
+                  if (partialBytes > 0L) {
+                    val cachedMb = partialBytes / (1024.0 * 1024.0)
+                    "繼續下載（已暫存 ${"%.1f".format(cachedMb)} / ${"%.0f".format(totalMb)} MB）"
+                  } else {
+                    "下載雙專家模型 (~${"%.0f".format(totalMb)} MB)"
+                  }
+                }
                 GlmStatusKind.OUTDATED -> "升級必要模型 (~${"%.0f".format(totalMb)} MB)"
                 GlmStatusKind.UPDATE_AVAILABLE -> "更新至 v${report.expectedVersion}"
                 GlmStatusKind.UP_TO_DATE -> "已是最新版"
@@ -1420,6 +1449,7 @@ private fun GlmModelsCard(
                     downloading = false
                     progress = null
                     report = AndroidGlmManager.inspectStatus(dataDir, manifest)
+                    partialBytes = AndroidGlmManager.partialBytesInDir(dataDir, manifest)
                     if (res.isSuccess) {
                       updateSettings {
                         it.copy(
@@ -1446,6 +1476,7 @@ private fun GlmModelsCard(
                 val dataDir = RuhiAssetManager.getDataDir(context)
                 val freed = AndroidGlmManager.deleteInstalledModels(dataDir, manifest)
                 report = AndroidGlmManager.inspectStatus(dataDir, manifest)
+                partialBytes = AndroidGlmManager.partialBytesInDir(dataDir, manifest)
                 updateSettings {
                   it.copy(
                     enableNeuralReranker = false,
