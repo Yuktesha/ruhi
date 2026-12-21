@@ -1,5 +1,31 @@
 # 如喜（RuhI）通用智慧型輸入法 — 改版說明 (Changelog)
 
+## v0.9.261221 (2026-12-21) — 統一日期版號、BiSem-70M v3、GLMs 獨立分包、跨句前文感知、純顯式個人適應暨三平台聚焦
+
+### 🏷️ 統一顯示版號與官方三平台聚焦
+- **全平台顯示版號統一為 `0.9.<YYMMDD>[.<n>]`（本次 `v0.9.261221`）**：同步更新 Windows（[`about_dialog.rs`](ruhi-tsf/src/about_dialog.rs)、[`ruhi-settings`](ruhi-settings/src/main.rs)、[`ruhi_setup.iss`](installer/ruhi_setup.iss) `VersionInfoVersion = 0.9.26.1221`）、Linux（[`PKGBUILD`](ruhi-linux/packaging/PKGBUILD)、[`ibus-rs`](ruhi-linux/ibus-rs/src/main.rs)、[`ruhi.xml`](ruhi-linux/ibus/ruhi.xml)）與 Android（[`build.gradle.kts`](ruhi-android/app/build.gradle.kts) `versionCode = 26122100`，並於 [`MainActivity.kt`](ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/MainActivity.kt) 改由 `PackageManager` 動態讀取版號）。
+- **官方支援範圍收斂為 Windows、Linux、Android 三平台**：封存並移除歷史 macOS/Swift 原型，全線聚焦三大正式維護平台。
+
+### 🧠 BiSem-70M v3、Phase D 規則大瘦身與 GLMs 獨立分包
+- **部署 `BiSem-70M v3`（`w = 0.08`）暨 `RNC1` `[SPAN]`／短代詞重排**：強化跨句代詞共指（`他/她/牠/它`、Binding-B 三代詞、`他們/牠們`、伴隨寵物賓語護欄與歐漢邊界 `[SPAN]` 消歧），同時完成 Zero-Leakage `v4` 資料管線與防猴子 5 道閘門驗證腳本（生產線嚴守實測最佳之 `v3`）。
+- **Phase D 消融守門規則大瘦身**：安全退役 85 條冗餘規則／轉移／線索表（淨減 `-3,502` 行，`dev` GPU CER 由 `1.66%` 降至 `1.61%`，`p50` 延遲 `-27.8%`）。
+- **雙專家 GLMs 獨立分包（`glm-v1.0.0`）與按需下載**：將約 `270.94 MB` 跨平台共用權重檔（`rlnm_zh_tw.bin`、`rlnm_zh_tw_r2l.bin`、`bisem_zh_tw.glmb`）與主程式解耦，發布包預設改為輕量版並隨附最新 [`glm_manifest.json`](ruhi_lexicon/data/glm_manifest.json)，僅於全新安裝缺檔或版本過舊時經使用者同意下載；同步新增跨平台漫遊 USB 啟動器（[`package_portable_usb.py`](scripts/package_portable_usb.py)）與雲端漫遊架構規格。
+
+### 🌐 跨句前文感知、純顯式個人語意適應與泛語言同碼詞網格
+- **跨平台游標前文感知（`set_surrounding_prefix`）**：打通 Core（[`neural_reranker.rs`](ruhi-core/src/router/neural_reranker.rs)）、Linux IBus / Fcitx5（[`sys_ffi.rs`](ruhi-linux/ibus-rs/src/sys_ffi.rs)、[`main.rs`](ruhi-linux/ibus-rs/src/main.rs)、[`ruhi_fcitx5.cpp`](ruhi-linux/src/ruhi_fcitx5.cpp)）、Windows TSF（[`edit_session.rs`](ruhi-tsf/src/edit_session.rs) 以原生 COM `ITfRangeGetTextVtbl` 零 ABI 變動讀取前文）與 Android IME（`getTextBeforeCursor(96, 0)`）。
+- **純顯式改選本地個人適應（[`cache_lm.rs`](ruhi-core/src/router/cache_lm.rs)）**：新增多字對照項 `P`、雙字前後文 `L2`/`R2`、同儕競爭閘門、`EDGE_TOTAL_CLAMP = 24.0`、跨句前文回退、一鍵反轉與被動送出防護（避免「以及 → 已極」被動污染），並新增 `enable_recent_cache` 開關。
+- **泛語言同碼詞網格（Phase 0–2）暨雙語／構式修正**：實作 `Amad ⇄ A沒` 雙線性上下文仲裁與 `↓` 候選、`F2A`／`Fmad` 防吞字、句首 `們/門` 護欄、離合動賓中插雙向橋接、Q 鍵單字切片崩潰修復、Win11 記事本 `OnKeyUp` 單按 Shift 切換、[`rejected_readings.tsv`](ruhi_lexicon/data/rejected_readings.tsv) 攔截古籍動詞破音 `衣(ㄧˋ)`（根治「編譯 → 編衣」，完整保留 `衣錦還鄉` 等成語）。
+
+### 🖥️ Linux / Android 輸入座體驗精進
+- **Linux**：輸入座支援高度上限捲動與焦點防誤清守護，同步啟用 `gpu-wgpu`（Vulkan）重排側車。
+- **Android**：新增目標 App 感知顯示模式、智慧送出按鍵策略與候選詞列頭碼即時翻頁／滑動手勢。
+
+### 🧪 `v0.9.261221` 品質驗證總結（Ubuntu / Linux 端）
+- **靜態與詞庫驗證**：`lint_scoring_rules.py` **`0` 違規**、雙份 `lexicon_core.tsv` 位元組完全一致、`ruhi_eval --set dev --gate` **`PASS`**（離線 CER **`2.9963%`** / `1,344` 字錯 / 整句命中 **`77.14%`**，`2,808 / 3,640`，較基準淨減 `-222` 字錯）。
+- **自動化單元測試（Rust 合計 `568 passed; 0 failed`）**：`ruhi-core --lib` **`450 passed; 0 failed; 9 ignored`**（單執行緒 48 音節基準 **`20.126 ms < 55.0 ms`**）、`ruhi-session --lib` **`65 passed; 0 failed`**、`ruhi-settings` **`44 passed; 0 failed`**（`37 lib + 5 main + 2 ruhi_backup`）、`ibus-rs` **`9 passed; 0 failed`**。
+
+---
+
 ## v0.9.26.12.18 (2026-12-18) — GOLD 雙專家神經架構、Stage 5/6 個人與群集活詞庫、原生 `ibus-rs` 暨 Windows Portable 單一權威路徑
 
 ### 🧠 GOLD 階層式神經架構（Stage 0–4：`Deep-XL 105M` ＋ `BiSem-70M` 雙專家）

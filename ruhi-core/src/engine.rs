@@ -33828,4 +33828,51 @@ mod tests {
 
         let _ = std::fs::remove_file(&tmp_path);
     }
+
+    #[test]
+    fn test_bianyi_no_archaic_yi4_hijack_and_idiom_preserved_261221() {
+        let mut engine = RuhiEngine::new_with_data_dir("../ruhi_lexicon/data");
+        let type_seq = |eng: &mut RuhiEngine, mode: &str, keys: &str| -> String {
+            eng.reset_buffer();
+            eng.last_committed_word.clear();
+            eng.set_keyboard_mode(mode);
+            let mut out = String::new();
+            for ch in keys.chars() {
+                out.push_str(&eng.process_key(ch).committed_chunk);
+            }
+            out.push_str(&eng.composed_sentence);
+            eng.reset_buffer();
+            out
+        };
+
+        for (mode, qu_bian_yi, yi4, yi_jin_huan_xiang) in [
+            ("standard", "fm41u0 u4", "u4", "u4rup3cj06vu; "),
+            ("hsu", "vujbem ej", "ej", "ejjenfhxmdcek "),
+        ] {
+            let decoded_qu_bian_yi = type_seq(&mut engine, mode, qu_bian_yi);
+            assert_eq!(
+                decoded_qu_bian_yi, "去編譯",
+                "mode={mode}: 去編譯 should not be hijacked by archaic 衣(ㄧˋ), got {decoded_qu_bian_yi}"
+            );
+
+            engine.reset_buffer();
+            engine.last_committed_word.clear();
+            engine.set_keyboard_mode(mode);
+            for ch in yi4.chars() {
+                engine.process_key(ch);
+            }
+            assert!(
+                !engine.current_candidates.iter().any(|w| w == "衣"),
+                "mode={mode}: standalone ㄧˋ candidates must not include archaic 衣, got {:?}",
+                engine.current_candidates
+            );
+            engine.reset_buffer();
+
+            let decoded_idiom = type_seq(&mut engine, mode, yi_jin_huan_xiang);
+            assert_eq!(
+                decoded_idiom, "衣錦還鄉",
+                "mode={mode}: idiom 衣錦還鄉 must remain intact, got {decoded_idiom}"
+            );
+        }
+    }
 }

@@ -1,4 +1,4 @@
-# RuhI 現況交接書（v0.9.26.12.18｜2026-12-18 三平台聯合發布整備完成）
+# RuhI 現況交接書（v0.9.261221｜2026-12-21 Ubuntu 端定版封裝完成，待 Windows 補編與發佈）
 
 > 本文件為每次新對話啟動時應優先閱讀的單一權威實況摘要，取代過時之過渡期筆記。  
 > 更早期歷程仍留存於 [`CHANGELOG.md`](../CHANGELOG.md) 與 [`RUHI_V1_BENCHMARK_REPORT.md`](RUHI_V1_BENCHMARK_REPORT.md)，使用者操作手冊請見 [`USER_MANUAL.md`](USER_MANUAL.md)。
@@ -7,19 +7,19 @@
 
 ## 一、目前穩定基準點（Milestone Snapshot）
 
-- **目前釋出基準（`RuhI v0.9.26.12.18` 三平台齊備，待指示發布 GitHub Release）**：Windows 端已產出 Portable ZIP 與 Inno Setup 安裝程式；Ubuntu 端接手補齊 `ruhi-android`（外接鍵盤手機／平板自動切換、底部 35% 封頂停駐與所見即所得 `0.90×–1.60×` 行距微調，`e0aa555` / `6850725`，`59 passed`）並於全套品質閘門（`ruhi-core` 418、`gpu-wgpu` `glmb` 3、`ruhi-session` 49、`ruhi-settings` 35、`ibus-rs` 5、`ruhi_eval --gate PASS`、`_lib_rs` 56）通過後，完成 Linux（`gpu-wgpu` 啟用之 `.tar.gz` ＋ `.deb`）與 Android（`arm64.apk`，`versionCode = 18`）補編，三平台產物及統一 `SHA256SUMS.txt`、`RELEASE_NOTES_v0.9.26.12.18.md` 皆已存入共用發佈暫存槽 `RUHOS_SSD/releases/ruhi/v0.9.26.12.18/`。
-- **2026-12-17 活躍雙向神經模型與詞庫執行期產物（已暫存至 `E:\models\ruhi\` / `RUHOS_SSD/models/ruhi/`，附 `SHA256SUMS.txt`）**：
+- **目前釋出基準（`RuhI v0.9.261221`｜官方三平台聚焦：Windows / Linux / Android，待 Windows 補編）**：
+  - 統一顯示版號為 `0.9.<YYMMDD>[.<n>]`（本次 `v0.9.261221`，Win32 `VersionInfoVersion = 0.9.26.1221`，Android `versionCode = 26122100`）；已封存並移除歷史 macOS/Swift 原型（Git 定點 `6341890`）。
+  - 本版整合 `BiSem-70M v3`（`w = 0.08`）、Phase D 消融守門規則大瘦身（`-3,502` 行）、獨立 GLMs 發布包（`glm-v1.0.0`）、跨平台跨句前文感知（`set_surrounding_prefix`）、純顯式改選 `cache_lm` 個人適應（`P`/`L2`/`R2`＋同儕閘門＋被動送出防護）、泛語言同碼詞網格（Phase 0–2），以及古籍破音 `衣(ㄧˋ)` 黑名單攔截（根治「編譯 → 編衣」）。
+  - Ubuntu 端驗證通過：`lint_scoring_rules.py` **`0` 違規**、`lexicon_core.tsv` 雙份一致、`ruhi_eval --set dev --gate` **`PASS`**（離線 CER **`2.9963%`** / `1,344` 字錯 / 整句 **`77.14%`**，`2,808 / 3,640`）；Rust 測試合計 **`568 passed; 0 failed`**（`ruhi-core` `450` 含 48 音節基準 `20.126 ms`、`ruhi-session` `65`、`ruhi-settings` `44`、`ibus-rs` `9`）。
+- **2026-12-21 活躍雙向神經模型與詞庫執行期產物（已暫存至 `RUHOS_SSD/models/ruhi/` 與 `RUHOS_SSD/releases/ruhi/glm-v1.0.0/`，附 `SHA256SUMS.txt`）**：
   - **正向主專家 (`Deep-XL 105M L2R Q8`, `rlnm_zh_tw.bin`)**：SHA-256 `0a76c67103dea11544dfa2bb93fe11d21ae2fc8d7d0d8465dedbeeef3f6ebfc9`
   - **逆向主專家 (`Deep-XL 105M R2L Q8`, `rlnm_zh_tw_r2l.bin`)**：SHA-256 `b58f7fe9693fb576e56669e47d24c3f3ce3fdf963f88f4a481cb8588eef2ed93`
-  - **雙向語意／詞性專家 (`BiSem-70M Q8 GLMB0001`, `bisem_zh_tw.glmb`)**：SHA-256 `5f100718aa23c67783082b94ad509c745c1f479d192aec868bf061792c033005`
-  - **最新編譯 `mmap` 核心索引 (`RLXC0001`, `lexicon_core.bin`)**：SHA-256 `4cfd9b228a54da48bf6e5a86e0c1ee776aa16aea037214c5eeeb540c0c8277bc`
-  - *(註：`v0.9.26.12.16` 發佈基線保留之 `C6` 模型與舊版 `lexicon_core.bin` 歷史校驗碼仍留存於 `CHANGELOG.md` 與 `RUHI_V1_BENCHMARK_REPORT.md`)*
-- **核心詞庫、本體論與統計底盤校驗碼**：
-  - **核心詞庫正本**：[`lexicon_core.tsv`](../ruhi_lexicon/data/lexicon_core.tsv)（`8,193,807` 位元組、SHA-256 `a10d9953a6a0e9457bf3b494824abe5b5cdc1fb84179c4664869506a830afa2c`）
-  - **核心詞庫 `mmap` 索引（`RLXC0001`）**：`lexicon_core.bin`（由 `ruhi_lexbin` 自正本編譯產出，不入 Git 版控；`28,783,580` 位元組／`27.45 MB`、`228,143` 筆詞條、SHA-256 `f26b0b6654bbc88c6592bf26f9e68c3c990c44faf2537bf73d06926a9caff26f`）
-  - **詞素本體論**：[`morpheme_ontology.json`](../ruhi_lexicon/data/morpheme_ontology.json)（`65,929` 位元組、SHA-256 `e70c3ad095fb37e76a6a2984e479b46ac4ceb75e21a8c82827c227aaf7f752eb`）
-  - **詞三元統計模型**：[`ngram_zh_tw.bin`](../ruhi_lexicon/data/ngram_zh_tw.bin)（`52,783,272` 位元組、SHA-256 `da032b2087c024f6b0b5dfddc583c6e6d1c838a0b9169dcf1fb345e2842905ca`）
-  - **四處資料鏡像同步**：[`ruhi_lexicon/data/`](../ruhi_lexicon/data/)、[`data/`](../data/)、[`scripts/data/`](../scripts/data/) 與 [`dist/data/`](../dist/data/) 全數檔案位元組完全一致，且通過 `lint_scoring_rules.py --full` 零違規檢核。
+  - **雙向語意／詞性專家 (`BiSem-70M v3 Q8 GLMB0001`, `bisem_zh_tw.glmb`)**：SHA-256 `032fde30dc21967046eda82903649200346b598e77160754eba3c832ca5d5eb8`
+  - **最新核心詞庫正本 (`lexicon_core.tsv`)**：SHA-256 `1d553edddc91076e53278fbe44a2f8229e4b4c2ead1749c8f11a9cd2a1d98bf2`（已移除古籍動詞破音 `衣	ㄧˋ	599`，保留 `衣錦還鄉` 等完整成語）
+  - **最新編譯 `mmap` 核心索引 (`RLXC0001`, `lexicon_core.bin`)**：SHA-256 `df16a7b00d76d72a4b7932475aab7411df904b259314ac3c3b4a84c57b9d30df`（`228,148` 筆詞條、`27.45 MB`）
+  - **詞三元統計模型 (`ngram_zh_tw.bin`)**：SHA-256 `da032b2087c024f6b0b5dfddc583c6e6d1c838a0b9169dcf1fb345e2842905ca`
+  - **詞素本體論 (`morpheme_ontology.json`)**：SHA-256 `e70c3ad095fb37e76a6a2984e479b46ac4ceb75e21a8c82827c227aaf7f752eb`
+  - **雙份核心詞庫同步**：[`ruhi_lexicon/data/lexicon_core.tsv`](../ruhi_lexicon/data/lexicon_core.tsv) 與 [`data/lexicon_core.tsv`](../data/lexicon_core.tsv) 位元組完全一致。
 - **預設線上參數**：
   - `enable_neural_reranker = true`、`neural_reranker_lambda = 4.5`、`neural_reranker_timeout_ms = 35`、`DEFAULT_MAX_TRIE_NODES = 200`
   - `variant_memory_enabled = true`、`variant_preset = "general"`（支援 `general`／`official_tw`／`custom`）
