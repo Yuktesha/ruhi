@@ -3,7 +3,7 @@
 
 #define MyAppName "RuhI 如喜通用智慧型輸入法"
 #ifndef MyAppVersion
-#define MyAppVersion "0.9.261221"
+#define MyAppVersion "0.9.261221.1"
 #endif
 #define MyAppPublisher "RuhOS Community"
 #define MyAppURL "https://github.com/Yuktesha/ruhi"

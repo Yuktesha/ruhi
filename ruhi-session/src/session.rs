@@ -194,6 +194,8 @@ pub struct RuhiSessionConfig {
     pub neural_reranker_exe_path: String,
     #[serde(default)]
     pub neural_reranker_model_path: String,
+    #[serde(default)]
+    pub glm_reload_epoch: u64,
     #[serde(default = "default_space_behavior")]
     pub space_behavior: String,
     #[serde(default = "default_q_cycle_max")]
@@ -247,6 +249,7 @@ impl Default for RuhiSessionConfig {
             neural_reranker_timeout_ms: default_neural_timeout_ms(),
             neural_reranker_exe_path: String::new(),
             neural_reranker_model_path: String::new(),
+            glm_reload_epoch: 0,
             space_behavior: default_space_behavior(),
             q_cycle_max: default_q_cycle_max(),
             shift_down_mode: default_shift_down_mode(),
@@ -349,6 +352,7 @@ pub struct RuhiSession {
     bound_runtime_engine_key: usize,
     mounted_extensions_key: usize,
     neural_reranker_configured: bool,
+    last_glm_reload_epoch: u64,
     korean_dubeolsik_enabled: bool,
     backspace_mode: String,
     deleted_words: HashSet<String>,
@@ -580,6 +584,7 @@ impl RuhiSession {
             bound_runtime_engine_key: 0,
             mounted_extensions_key: 0,
             neural_reranker_configured: false,
+            last_glm_reload_epoch: 0,
             korean_dubeolsik_enabled,
             backspace_mode,
             deleted_words: initial_deleted_words,
@@ -684,28 +689,45 @@ impl RuhiSession {
             .korean
             .set_dubeolsik_mode(self.korean_dubeolsik_enabled);
 
-        if config.enable_neural_reranker {
-            ruhi::router::neural_reranker::set_runtime_config(
-                true,
+        #[cfg(target_os = "android")]
+        {
+            let force_reload = config.glm_reload_epoch != self.last_glm_reload_epoch;
+            let active = ruhi::router::neural_reranker::configure_in_process_from_data_dir(
+                std::path::Path::new(&self.data_dir),
+                config.enable_neural_reranker,
                 config.neural_reranker_lambda,
-                config.neural_reranker_timeout_ms,
+                0.08,
+                force_reload,
             );
-            self.neural_reranker_configured = true;
-        } else if self.neural_reranker_configured {
-            ruhi::router::neural_reranker::set_runtime_config(
-                false,
-                config.neural_reranker_lambda,
-                config.neural_reranker_timeout_ms,
-            );
-            self.neural_reranker_configured = false;
+            self.last_glm_reload_epoch = config.glm_reload_epoch;
+            self.neural_reranker_configured = active;
         }
-        // 若設定檔指定了外掛神經重排 sidecar 執行檔或模型路徑（例如 macOS .app 套件內部路徑），同步更新路由路徑
-        let exe_trimmed = config.neural_reranker_exe_path.trim();
-        let model_trimmed = config.neural_reranker_model_path.trim();
-        if !exe_trimmed.is_empty() || !model_trimmed.is_empty() {
-            let exe_opt = (!exe_trimmed.is_empty()).then(|| PathBuf::from(exe_trimmed));
-            let model_opt = (!model_trimmed.is_empty()).then(|| PathBuf::from(model_trimmed));
-            ruhi::router::neural_reranker::set_sidecar_paths(exe_opt, model_opt);
+        #[cfg(not(target_os = "android"))]
+        {
+            if config.enable_neural_reranker {
+                ruhi::router::neural_reranker::set_runtime_config(
+                    true,
+                    config.neural_reranker_lambda,
+                    config.neural_reranker_timeout_ms,
+                );
+                self.neural_reranker_configured = true;
+            } else if self.neural_reranker_configured {
+                ruhi::router::neural_reranker::set_runtime_config(
+                    false,
+                    config.neural_reranker_lambda,
+                    config.neural_reranker_timeout_ms,
+                );
+                self.neural_reranker_configured = false;
+            }
+            // 若設定檔指定了外掛神經重排 sidecar 執行檔或模型路徑（例如外部套件內部路徑），同步更新路由路徑
+            let exe_trimmed = config.neural_reranker_exe_path.trim();
+            let model_trimmed = config.neural_reranker_model_path.trim();
+            if !exe_trimmed.is_empty() || !model_trimmed.is_empty() {
+                let exe_opt = (!exe_trimmed.is_empty()).then(|| PathBuf::from(exe_trimmed));
+                let model_opt = (!model_trimmed.is_empty()).then(|| PathBuf::from(model_trimmed));
+                ruhi::router::neural_reranker::set_sidecar_paths(exe_opt, model_opt);
+            }
+            self.last_glm_reload_epoch = config.glm_reload_epoch;
         }
 
         if config.mount_extensions && !self.mount_extensions {
@@ -9425,5 +9447,17 @@ pub(crate) mod tests {
                 "negative guard seq={seq:?} failed"
             );
         }
+    }
+
+    #[test]
+    fn test_glm_reload_epoch_backward_compat() {
+        let legacy_json = r#"{"chinese_keyboard_mode":"hsu","enable_neural_reranker":true}"#;
+        let cfg: RuhiSessionConfig = serde_json::from_str(legacy_json).unwrap();
+        assert!(cfg.enable_neural_reranker);
+        assert_eq!(cfg.glm_reload_epoch, 0);
+
+        let updated_json = r#"{"chinese_keyboard_mode":"hsu","enable_neural_reranker":true,"glm_reload_epoch":7}"#;
+        let cfg2: RuhiSessionConfig = serde_json::from_str(updated_json).unwrap();
+        assert_eq!(cfg2.glm_reload_epoch, 7);
     }
 }

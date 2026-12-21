@@ -5961,7 +5961,7 @@ impl RuhiStudioApp {
             ui.label(
                 egui::RichText::new(format!(
                     "核心版本：RuhI v{} (Native Rust + GOLD — ruhi-core + ruhi-tsf + ruhi-settings + atg_lib)",
-                    "0.9.261221"
+                    "0.9.261221.1"
                 ))
                 .strong(),
             );

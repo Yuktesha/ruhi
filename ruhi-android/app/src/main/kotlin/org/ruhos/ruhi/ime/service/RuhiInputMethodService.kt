@@ -218,6 +218,11 @@ class RuhiInputMethodService : InputMethodService() {
     engineExecutor.execute {
       try {
         val dataDir = RuhiAssetManager.ensureExtracted(applicationContext)
+        val glmReport =
+          org.ruhos.ruhi.ime.data.AndroidGlmManager.inspectStatus(
+            dataDir,
+            org.ruhos.ruhi.ime.data.AndroidGlmManager.loadManifest(applicationContext),
+          )
         val handle =
           RuhiNativeBridge.nativeCreate(
             dataDir.absolutePath,
@@ -225,6 +230,7 @@ class RuhiInputMethodService : InputMethodService() {
               initialModeOverride = initMode,
               chineseModeOverride = targetCn,
               autoLiveHeadcodeOverride = nextSoftVisible && settings.softKeyboardAutoHeadcodeCandidates,
+              neuralRerankerEnabledOverride = settings.enableNeuralReranker && glmReport.isUsable,
             ),
           )
         if (handle != 0L) {
@@ -804,16 +810,23 @@ class RuhiInputMethodService : InputMethodService() {
     if (engineReady && engineHandle != 0L && (forceSyncEngine || configChanged || visibilityChanged)) {
       appliedConfigVersion = latestCfg.configVersion
       val initOverride = if (latestKeyboardMode == "english") "english" else targetCn
-      val cfgJson =
-        latestCfg.toEngineConfigJson(
-          initialModeOverride = initOverride,
-          chineseModeOverride = targetCn,
-          autoLiveHeadcodeOverride =
-            nextSoftVisible && latestCfg.softKeyboardAutoHeadcodeCandidates,
-        )
+      val autoHcOverride = nextSoftVisible && latestCfg.softKeyboardAutoHeadcodeCandidates
       engineExecutor.execute {
         val h = engineHandle
         if (h == 0L) return@execute
+        val dataDir = RuhiAssetManager.getDataDir(applicationContext)
+        val glmReport =
+          org.ruhos.ruhi.ime.data.AndroidGlmManager.inspectStatus(
+            dataDir,
+            org.ruhos.ruhi.ime.data.AndroidGlmManager.loadManifest(applicationContext),
+          )
+        val cfgJson =
+          latestCfg.toEngineConfigJson(
+            initialModeOverride = initOverride,
+            chineseModeOverride = targetCn,
+            autoLiveHeadcodeOverride = autoHcOverride,
+            neuralRerankerEnabledOverride = latestCfg.enableNeuralReranker && glmReport.isUsable,
+          )
         var snap = EngineSnapshot.fromJson(RuhiNativeBridge.nativeApplyConfig(h, cfgJson))
         if (latestKeyboardMode != "english" && latestKeyboardMode != targetCn) {
           val switched =

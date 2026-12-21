@@ -1,5 +1,16 @@
 # 如喜（RuhI）通用智慧型輸入法 — 改版說明 (Changelog)
 
+## v0.9.261221.1 (2026-12-21) — Android 選配雙專家 GLMs 按需下載、預設僅 Wi-Fi 與雙門檻舊版自動相容
+
+### 📱 Android 選配雙專家 GLMs（`Deep-XL 105M` L2R+R2L ＋ `BiSem-70M v3`，`versionCode = 26122101`）
+- **純行程內 ARM64 NEON 雙專家推論（[`neural_reranker.rs`](ruhi-core/src/router/neural_reranker.rs)、[`session.rs`](ruhi-session/src/session.rs)）**：於全域 `OnceLock` 旁表擴充 `in_process_bisem_model` 與 `configure_in_process_from_data_dir`（嚴守零 `RuhiTextService` COM ABI 結構變動），支援免 IPC 側車於行程內直接執行雙向 `Deep-XL 105M`＋`BiSem-70M`（Top-4 Critic 評分與 `probe_slot_pos` 探針），缺檔或關閉時零崩潰卸載回退離線引擎；新增 `glm_reload_epoch` 支援下載／移除後熱重載。
+- **輕量 APK 按需下載管理器（[`AndroidGlmManager.kt`](ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/data/AndroidGlmManager.kt)、[`RuhiPrefs.kt`](ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/config/RuhiPrefs.kt)、[`MainActivity.kt`](ruhi-android/app/src/main/kotlin/org/ruhos/ruhi/ime/MainActivity.kt)）**：APK 維持輕量僅內嵌 `glm_manifest.json`，新增 `INTERNET`／`ACCESS_NETWORK_STATE` 權限與「雙專家 AI 語意分析師」設定卡片，**預設僅於 Wi-Fi 環境下載**，並透過跨主機 HTTP 重導向下載至 `.part`、串流 SHA-256 校驗後原子替換與一鍵移除釋放空間。
+- **雙門檻版本自動相容策略**：`min_glm_version <= 本機版本 < glm_version` 時**自動相容舊版照常運作**並溫和提示新版可選配更新；低於 `min_glm_version` 或缺檔時自動安全降級回離線核心引擎，不中斷輸入。
+- **統一版號升版為 `v0.9.261221.1`**：同步更新 Windows、Linux 與 Android（`versionCode = 26122101`）顯示版號，維持 Win32 `VersionInfoVersion = 0.9.26.1221`。
+- **品質驗證（Ubuntu / Linux 端）**：`lint_scoring_rules.py` **`0` 違規**、`lexicon_core.tsv` 雙份一致、`ruhi_eval --set dev --gate` **`PASS`**（CER **`3.00%`** / `1,344` 字錯 / 整句 **`77.14%`**）；Rust 測試合計 **`572 passed; 0 failed`**（`ruhi-core` `451`、`ruhi-session` `66`、`ruhi-android-jni` `2`、`ruhi-settings` `44`、`ibus-rs` `9`）；Android `:app:testDebugUnitTest`（含新增 `AndroidGlmManagerTest`）全數通過。
+
+---
+
 ## v0.9.261221 (2026-12-21) — 統一日期版號、BiSem-70M v3、GLMs 獨立分包、跨句前文感知、純顯式個人適應暨三平台聚焦
 
 ### 🏷️ 統一顯示版號與官方三平台聚焦

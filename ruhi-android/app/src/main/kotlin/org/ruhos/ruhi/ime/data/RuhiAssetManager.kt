@@ -19,6 +19,7 @@ object RuhiAssetManager {
       "patterns_user.jsonl",
       "feature_weights.tsv",
       "morpheme_ontology.json",
+      "glm_manifest.json",
       "ngram_zh_tw.bin",
       "symbols.tsv",
       "symbol_tree.tsv",

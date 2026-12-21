@@ -40,6 +40,9 @@ data class RuhiImeSettings(
   val variantMemoryEnabled: Boolean = true,
   val variantPreset: String = "general",
   val classicalMode: String = "auto",
+  val enableNeuralReranker: Boolean = false,
+  val glmWifiOnlyDownload: Boolean = true,
+  val glmReloadEpoch: Long = 0L,
   val floatingXFraction: Float = 0.5f,
   val floatingYFraction: Float = 0.78f,
   val configVersion: Long = 1L,
@@ -85,6 +88,7 @@ data class RuhiImeSettings(
     initialModeOverride: String? = null,
     chineseModeOverride: String? = null,
     autoLiveHeadcodeOverride: Boolean? = null,
+    neuralRerankerEnabledOverride: Boolean? = null,
   ): String {
     val orderedLangs = listOf("en", "sa_am", "fr", "de", "es").filter { westernLanguages.contains(it) }
     val langsJson = JSONArray()
@@ -109,6 +113,10 @@ data class RuhiImeSettings(
       .put("variant_memory_enabled", variantMemoryEnabled)
       .put("variant_preset", variantPreset)
       .put("classical_mode", classicalMode)
+      .put("enable_neural_reranker", neuralRerankerEnabledOverride ?: enableNeuralReranker)
+      .put("neural_reranker_lambda", 4.5)
+      .put("neural_reranker_timeout_ms", 35)
+      .put("glm_reload_epoch", glmReloadEpoch)
       .put("auto_live_headcode_candidates", autoLiveHeadcodeOverride ?: false)
       .toString()
   }
@@ -196,6 +204,9 @@ object RuhiPrefs {
   private const val KEY_VARIANT_MEMORY_ENABLED = "variant_memory_enabled"
   private const val KEY_VARIANT_PRESET = "variant_preset"
   private const val KEY_CLASSICAL_MODE = "classical_mode"
+  private const val KEY_ENABLE_NEURAL_RERANKER = "enable_neural_reranker"
+  private const val KEY_GLM_WIFI_ONLY_DOWNLOAD = "glm_wifi_only_download"
+  private const val KEY_GLM_RELOAD_EPOCH = "glm_reload_epoch"
   private const val KEY_FLOATING_X_FRACTION = "floating_x_fraction"
   private const val KEY_FLOATING_Y_FRACTION = "floating_y_fraction"
   private const val KEY_VERSION = "config_version"
@@ -504,6 +515,9 @@ object RuhiPrefs {
         variantMemoryEnabled = sp.getBoolean(KEY_VARIANT_MEMORY_ENABLED, true),
         variantPreset = normalizeVariantPreset(sp.getString(KEY_VARIANT_PRESET, "general")),
         classicalMode = normalizeClassicalMode(sp.getString(KEY_CLASSICAL_MODE, "auto")),
+        enableNeuralReranker = sp.getBoolean(KEY_ENABLE_NEURAL_RERANKER, false),
+        glmWifiOnlyDownload = sp.getBoolean(KEY_GLM_WIFI_ONLY_DOWNLOAD, true),
+        glmReloadEpoch = sp.getLong(KEY_GLM_RELOAD_EPOCH, 0L),
         floatingXFraction = sp.getFloat(KEY_FLOATING_X_FRACTION, 0.5f),
         floatingYFraction = sp.getFloat(KEY_FLOATING_Y_FRACTION, 0.78f),
         configVersion = sp.getLong(KEY_VERSION, 1L),
@@ -551,6 +565,9 @@ object RuhiPrefs {
       .putBoolean(KEY_VARIANT_MEMORY_ENABLED, next.variantMemoryEnabled)
       .putString(KEY_VARIANT_PRESET, next.variantPreset)
       .putString(KEY_CLASSICAL_MODE, next.classicalMode)
+      .putBoolean(KEY_ENABLE_NEURAL_RERANKER, next.enableNeuralReranker)
+      .putBoolean(KEY_GLM_WIFI_ONLY_DOWNLOAD, next.glmWifiOnlyDownload)
+      .putLong(KEY_GLM_RELOAD_EPOCH, next.glmReloadEpoch)
       .putFloat(KEY_FLOATING_X_FRACTION, next.floatingXFraction)
       .putFloat(KEY_FLOATING_Y_FRACTION, next.floatingYFraction)
       .putLong(KEY_VERSION, next.configVersion)

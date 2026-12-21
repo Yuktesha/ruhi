@@ -1,4 +1,4 @@
-# RuhI 現況交接書（v0.9.261221｜2026-12-21 Ubuntu 端定版封裝完成，待 Windows 補編與發佈）
+# RuhI 現況交接書（v0.9.261221.1｜2026-12-21 Ubuntu 端定版封裝完成，待 Windows 補編與發佈）
 
 > 本文件為每次新對話啟動時應優先閱讀的單一權威實況摘要，取代過時之過渡期筆記。  
 > 更早期歷程仍留存於 [`CHANGELOG.md`](../CHANGELOG.md) 與 [`RUHI_V1_BENCHMARK_REPORT.md`](RUHI_V1_BENCHMARK_REPORT.md)，使用者操作手冊請見 [`USER_MANUAL.md`](USER_MANUAL.md)。
@@ -7,10 +7,10 @@
 
 ## 一、目前穩定基準點（Milestone Snapshot）
 
-- **目前釋出基準（`RuhI v0.9.261221`｜官方三平台聚焦：Windows / Linux / Android，待 Windows 補編）**：
-  - 統一顯示版號為 `0.9.<YYMMDD>[.<n>]`（本次 `v0.9.261221`，Win32 `VersionInfoVersion = 0.9.26.1221`，Android `versionCode = 26122100`）；已封存並移除歷史 macOS/Swift 原型（Git 定點 `6341890`）。
-  - 本版整合 `BiSem-70M v3`（`w = 0.08`）、Phase D 消融守門規則大瘦身（`-3,502` 行）、獨立 GLMs 發布包（`glm-v1.0.0`）、跨平台跨句前文感知（`set_surrounding_prefix`）、純顯式改選 `cache_lm` 個人適應（`P`/`L2`/`R2`＋同儕閘門＋被動送出防護）、泛語言同碼詞網格（Phase 0–2），以及古籍破音 `衣(ㄧˋ)` 黑名單攔截（根治「編譯 → 編衣」）。
-  - Ubuntu 端驗證通過：`lint_scoring_rules.py` **`0` 違規**、`lexicon_core.tsv` 雙份一致、`ruhi_eval --set dev --gate` **`PASS`**（離線 CER **`2.9963%`** / `1,344` 字錯 / 整句 **`77.14%`**，`2,808 / 3,640`）；Rust 測試合計 **`568 passed; 0 failed`**（`ruhi-core` `450` 含 48 音節基準 `20.126 ms`、`ruhi-session` `65`、`ruhi-settings` `44`、`ibus-rs` `9`）。
+- **目前釋出基準（`RuhI v0.9.261221.1`｜官方三平台聚焦：Windows / Linux / Android，待 Windows 補編）**：
+  - 統一顯示版號為 `0.9.<YYMMDD>[.<n>]`（本次 `v0.9.261221.1`，Win32 `VersionInfoVersion = 0.9.26.1221`，Android `versionCode = 26122101`）；已封存並移除歷史 macOS/Swift 原型（Git 定點 `6341890`）。
+  - 本版於 `v0.9.261221`（`BiSem-70M v3`、Phase D 規則瘦身、獨立 `glm-v1.0.0` 分包、跨句前文感知、純顯式 `cache_lm`、泛語言同碼詞網格、攔截古籍破音 `衣(ㄧˋ)`）之上，新增 **Android 輕量 APK 選配雙專家 GLMs 按需下載**（預設僅 Wi-Fi、SHA-256 校驗、雙門檻舊版自動相容與 ARM64 純行程內 NEON 推論，`OnceLock` 旁表零 COM ABI 變動）。
+  - Ubuntu 端驗證通過：`lint_scoring_rules.py` **`0` 違規**、`lexicon_core.tsv` 雙份一致、`ruhi_eval --set dev --gate` **`PASS`**（離線 CER **`2.9963%`** / `1,344` 字錯 / 整句 **`77.14%`**，`2,808 / 3,640`）；Rust 測試合計 **`572 passed; 0 failed`**（`ruhi-core` `451`、`ruhi-session` `66`、`ruhi-android-jni` `2`、`ruhi-settings` `44`、`ibus-rs` `9`）；Android `:app:testDebugUnitTest`（含 `AndroidGlmManagerTest`）通過。
 - **2026-12-21 活躍雙向神經模型與詞庫執行期產物（已暫存至 `RUHOS_SSD/models/ruhi/` 與 `RUHOS_SSD/releases/ruhi/glm-v1.0.0/`，附 `SHA256SUMS.txt`）**：
   - **正向主專家 (`Deep-XL 105M L2R Q8`, `rlnm_zh_tw.bin`)**：SHA-256 `0a76c67103dea11544dfa2bb93fe11d21ae2fc8d7d0d8465dedbeeef3f6ebfc9`
   - **逆向主專家 (`Deep-XL 105M R2L Q8`, `rlnm_zh_tw_r2l.bin`)**：SHA-256 `b58f7fe9693fb576e56669e47d24c3f3ce3fdf963f88f4a481cb8588eef2ed93`

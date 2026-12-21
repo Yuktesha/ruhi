@@ -35,6 +35,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -64,9 +65,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 import org.ruhos.ruhi.ime.config.RuhiImeSettings
 import org.ruhos.ruhi.ime.config.RuhiPrefs
+import org.ruhos.ruhi.ime.data.AndroidGlmManager
+import org.ruhos.ruhi.ime.data.GlmDownloadProgress
+import org.ruhos.ruhi.ime.data.GlmStatusKind
 import org.ruhos.ruhi.ime.data.RuhiAssetManager
 import org.ruhos.ruhi.ime.service.HardwareKeyboardAppPolicy
 import org.ruhos.ruhi.ime.service.HardwareSendStrategy
@@ -860,6 +866,12 @@ private fun RuhiSettingsScreen() {
       }
     }
 
+    // 4B. 雙專家 AI 語意分析師（GLMs，選配離線加速）
+    GlmModelsCard(
+      settings = settings,
+      updateSettings = { transform -> updateSettings(transform) },
+    )
+
     // 5. 偏好設定區
     Card(modifier = Modifier.fillMaxWidth()) {
       Column(
@@ -1232,5 +1244,237 @@ private fun resolveAppVersionName(context: Context): String =
         @Suppress("DEPRECATION")
         context.packageManager.getPackageInfo(context.packageName, 0)
       }
-    pkgInfo.versionName?.takeIf { it.isNotBlank() } ?: "0.9.261221"
-  }.getOrDefault("0.9.261221")
+    pkgInfo.versionName?.takeIf { it.isNotBlank() } ?: "0.9.261221.1"
+  }.getOrDefault("0.9.261221.1")
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GlmModelsCard(
+  settings: RuhiImeSettings,
+  updateSettings: ((RuhiImeSettings) -> RuhiImeSettings) -> Unit,
+) {
+  val context = LocalContext.current
+  val manifest = remember { AndroidGlmManager.loadManifest(context) }
+  var report by remember {
+    mutableStateOf(AndroidGlmManager.inspectStatus(RuhiAssetManager.getDataDir(context), manifest))
+  }
+  var downloading by remember { mutableStateOf(false) }
+  var progress by remember { mutableStateOf<GlmDownloadProgress?>(null) }
+  var statusMessage by remember { mutableStateOf<String?>(null) }
+  val cancelFlag = remember { AtomicBoolean(false) }
+  val executor = remember {
+    Executors.newSingleThreadExecutor { r -> Thread(r, "ruhi-glm-dl").apply { isDaemon = true } }
+  }
+  DisposableEffect(Unit) {
+    onDispose {
+      cancelFlag.set(true)
+      executor.shutdownNow()
+    }
+  }
+
+  val totalMb = manifest.totalBytes / (1024.0 * 1024.0)
+  val installedMb = report.totalInstalledBytes / (1024.0 * 1024.0)
+
+  Card(modifier = Modifier.fillMaxWidth()) {
+    Column(
+      modifier = Modifier.padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Text(
+        text = "雙專家 AI 語意分析師（GLMs，選配離線加速）",
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+      )
+
+      val statusSummary =
+        when (report.status) {
+          GlmStatusKind.UP_TO_DATE ->
+            "已安裝最新相容模型 v${report.installedVersion}（${"%.1f".format(installedMb)} MB，${report.presentFiles}/${report.totalFiles} 檔）。"
+          GlmStatusKind.UPDATE_AVAILABLE ->
+            "已安裝 v${report.installedVersion}（自動相容運作中），已有新版 v${report.expectedVersion} 可選配更新。"
+          GlmStatusKind.OUTDATED ->
+            "本機模型版本 v${report.installedVersion} 低於最低需求 v${report.minVersion}，目前自動安全降級為純離線核心引擎，建議更新。"
+          GlmStatusKind.MISSING ->
+            "尚未安裝選配模型（目前使用輕量離線核心引擎，完整運作免下載；如欲啟用需約 ${"%.0f".format(totalMb)} MB）。"
+        }
+
+      Text(
+        text = statusSummary,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text("啟用雙專家語意分析師", style = MaterialTheme.typography.bodyMedium)
+          Text(
+            "Deep-XL 105M 雙向 + BiSem-70M（ARM64 本機離線推論）",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Switch(
+          checked = settings.enableNeuralReranker && report.isUsable,
+          enabled = report.isUsable && !downloading,
+          onCheckedChange = { checked ->
+            updateSettings { it.copy(enableNeuralReranker = checked) }
+          },
+        )
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text("僅於 Wi-Fi 環境下載模型", style = MaterialTheme.typography.bodyMedium)
+          Text(
+            "預設開啟，避免消耗行動網路流量",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Switch(
+          checked = settings.glmWifiOnlyDownload,
+          enabled = !downloading,
+          onCheckedChange = { checked ->
+            updateSettings { it.copy(glmWifiOnlyDownload = checked) }
+          },
+        )
+      }
+
+      if (downloading) {
+        val p = progress
+        val frac =
+          if (p != null && p.overallTotal > 0L) {
+            (p.overallDownloaded.toFloat() / p.overallTotal.toFloat()).coerceIn(0f, 1f)
+          } else {
+            0f
+          }
+        LinearProgressIndicator(
+          progress = { frac },
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+          text =
+            if (p != null) {
+              "下載中（${p.fileIndex}/${p.totalFiles}）${p.fileName}：${"%.1f".format(p.overallDownloaded / (1024.0 * 1024.0))} / ${"%.1f".format(p.overallTotal / (1024.0 * 1024.0))} MB"
+            } else {
+              "準備連線下載中…"
+            },
+          style = MaterialTheme.typography.bodySmall,
+        )
+      }
+
+      if (!statusMessage.isNullOrBlank()) {
+        Text(
+          text = statusMessage!!,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.primary,
+        )
+      }
+
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        if (!downloading) {
+          val showDownloadBtn = report.status != GlmStatusKind.UP_TO_DATE
+          if (showDownloadBtn) {
+            val btnLabel =
+              when (report.status) {
+                GlmStatusKind.MISSING -> "下載雙專家模型 (~${"%.0f".format(totalMb)} MB)"
+                GlmStatusKind.OUTDATED -> "升級必要模型 (~${"%.0f".format(totalMb)} MB)"
+                GlmStatusKind.UPDATE_AVAILABLE -> "更新至 v${report.expectedVersion}"
+                GlmStatusKind.UP_TO_DATE -> "已是最新版"
+              }
+            Button(
+              onClick = {
+                val wifiOnly = settings.glmWifiOnlyDownload
+                cancelFlag.set(false)
+                downloading = true
+                progress = null
+                statusMessage = null
+                val appCtx = context.applicationContext
+                val dataDir = RuhiAssetManager.ensureExtracted(appCtx)
+                executor.execute {
+                  val res =
+                    AndroidGlmManager.downloadAndInstall(
+                      context = appCtx,
+                      dataDir = dataDir,
+                      manifest = manifest,
+                      wifiOnly = wifiOnly,
+                      isCancelled = { cancelFlag.get() },
+                      onProgress = { prog ->
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                          progress = prog
+                        }
+                      },
+                    )
+                  android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    downloading = false
+                    progress = null
+                    report = AndroidGlmManager.inspectStatus(dataDir, manifest)
+                    if (res.isSuccess) {
+                      updateSettings {
+                        it.copy(
+                          enableNeuralReranker = true,
+                          glmReloadEpoch = it.glmReloadEpoch + 1L,
+                        )
+                      }
+                      statusMessage = "模型下載與 SHA-256 校驗完成，已啟用雙專家語意分析師！"
+                      Toast.makeText(context, "雙專家模型安裝完成", Toast.LENGTH_SHORT).show()
+                    } else {
+                      statusMessage = res.exceptionOrNull()?.message ?: "下載失敗，請稍後再試。"
+                    }
+                  }
+                }
+              }
+            ) {
+              Text(btnLabel)
+            }
+          }
+
+          if (report.presentFiles > 0) {
+            OutlinedButton(
+              onClick = {
+                val dataDir = RuhiAssetManager.getDataDir(context)
+                val freed = AndroidGlmManager.deleteInstalledModels(dataDir, manifest)
+                report = AndroidGlmManager.inspectStatus(dataDir, manifest)
+                updateSettings {
+                  it.copy(
+                    enableNeuralReranker = false,
+                    glmReloadEpoch = it.glmReloadEpoch + 1L,
+                  )
+                }
+                statusMessage = "已移除本機模型，釋放 ${"%.1f".format(freed / (1024.0 * 1024.0))} MB。"
+              }
+            ) {
+              Text("移除本機模型（釋放空間）")
+            }
+          }
+        } else {
+          OutlinedButton(
+            onClick = {
+              cancelFlag.set(true)
+              statusMessage = "正在取消下載並清理暫存檔…"
+            }
+          ) {
+            Text("取消下載")
+          }
+        }
+      }
+
+      Text(
+        text = "隱私說明：預設 100% 離線不連網，僅於手動點擊下載時連線至官方 GitHub Release（${manifest.releaseTag}）並執行 SHA-256 校驗；舊版相容模型仍可繼續運作。",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+  }
+}

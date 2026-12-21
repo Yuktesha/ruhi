@@ -387,6 +387,9 @@ struct RuntimeState {
     cfg: NeuralRerankerConfig,
     in_process_model: Option<Arc<RlnmModel>>,
     in_process_r2l_model: Option<Arc<RlnmModel>>,
+    in_process_bisem_model: Option<Arc<super::glmb::GlmbModel>>,
+    in_process_bisem_weight: f32,
+    in_process_loaded_dir: Option<std::path::PathBuf>,
     in_process_factors: Option<Arc<RlnmNeuralFactorPack>>,
     in_process_r2l_factors: Option<Arc<RlnmNeuralFactorPack>>,
     last_pipe_failure: Option<Instant>,
@@ -590,6 +593,9 @@ fn state() -> &'static RwLock<RuntimeState> {
             cfg: NeuralRerankerConfig::default(),
             in_process_model: None,
             in_process_r2l_model: None,
+            in_process_bisem_model: None,
+            in_process_bisem_weight: 0.08,
+            in_process_loaded_dir: None,
             in_process_factors: None,
             in_process_r2l_factors: None,
             last_pipe_failure: None,
@@ -677,12 +683,138 @@ pub fn set_in_process_model(model: Option<Arc<RlnmModel>>, lambda: f64) {
         g.cfg.lambda = lambda.clamp(0.0, 10.0);
         if model.is_none() {
             g.in_process_r2l_model = None;
+            g.in_process_bisem_model = None;
+            g.in_process_loaded_dir = None;
             g.in_process_factors = None;
             g.in_process_r2l_factors = None;
         }
         g.in_process_model = model;
         g.last_pipe_failure = None;
     }
+}
+
+pub fn set_in_process_bisem_model(
+    model: Option<Arc<super::glmb::GlmbModel>>,
+    weight: f32,
+) {
+    if let Ok(mut g) = state().write() {
+        g.in_process_bisem_model = model;
+        g.in_process_bisem_weight = if weight.is_finite() {
+            weight.clamp(0.0, 1.0)
+        } else {
+            0.08
+        };
+    }
+}
+
+/// 依本機資料目錄載入或卸載純行程內雙專家 GLMs（`rlnm_zh_tw.bin` + 選配 `rlnm_zh_tw_r2l.bin` / `bisem_zh_tw.glmb`），
+/// 供行動裝置（Android ARM64 NEON）免 IPC 側車執行；缺檔或讀取失敗一律靜默停用並回傳 `false`。
+pub fn configure_in_process_from_data_dir(
+    data_dir: &std::path::Path,
+    enabled: bool,
+    lambda: f64,
+    bisem_weight: f32,
+    force_reload: bool,
+) -> bool {
+    let clamped_lambda = if lambda.is_finite() {
+        lambda.clamp(0.0, 10.0)
+    } else {
+        4.5
+    };
+    let clamped_bisem_w = if bisem_weight.is_finite() {
+        bisem_weight.clamp(0.0, 1.0)
+    } else {
+        0.08
+    };
+    if !enabled {
+        if let Ok(mut g) = state().write() {
+            g.cfg.enabled = false;
+            g.cfg.lambda = clamped_lambda;
+            g.in_process_model = None;
+            g.in_process_r2l_model = None;
+            g.in_process_bisem_model = None;
+            g.in_process_bisem_weight = clamped_bisem_w;
+            g.in_process_loaded_dir = None;
+            g.in_process_factors = None;
+            g.in_process_r2l_factors = None;
+            g.last_pipe_failure = None;
+        }
+        return false;
+    }
+
+    if !force_reload {
+        if let Ok(mut g) = state().write() {
+            if g.in_process_loaded_dir.as_deref() == Some(data_dir) && g.in_process_model.is_some() {
+                g.cfg.enabled = true;
+                g.cfg.lambda = clamped_lambda;
+                g.in_process_bisem_weight = clamped_bisem_w;
+                return true;
+            }
+        }
+    }
+
+    let l2r_path = data_dir.join("rlnm_zh_tw.bin");
+    let l2r_model = match RlnmModel::open(&l2r_path) {
+        Ok(m) => Arc::new(m),
+        Err(_) => {
+            if let Ok(mut g) = state().write() {
+                g.cfg.enabled = false;
+                g.in_process_model = None;
+                g.in_process_r2l_model = None;
+                g.in_process_bisem_model = None;
+                g.in_process_loaded_dir = None;
+            }
+            return false;
+        }
+    };
+    let r2l_path = data_dir.join("rlnm_zh_tw_r2l.bin");
+    let r2l_model = if r2l_path.is_file() {
+        RlnmModel::open(&r2l_path).ok().map(Arc::new)
+    } else {
+        None
+    };
+    let bisem_path = data_dir.join("bisem_zh_tw.glmb");
+    let bisem_model = if bisem_path.is_file() {
+        super::glmb::GlmbModel::open(&bisem_path).ok().map(Arc::new)
+    } else {
+        None
+    };
+
+    if let Ok(mut g) = state().write() {
+        g.cfg.enabled = true;
+        g.cfg.lambda = clamped_lambda;
+        g.in_process_model = Some(l2r_model);
+        g.in_process_r2l_model = r2l_model;
+        g.in_process_bisem_model = bisem_model;
+        g.in_process_bisem_weight = clamped_bisem_w;
+        g.in_process_loaded_dir = Some(data_dir.to_path_buf());
+        g.in_process_factors = None;
+        g.in_process_r2l_factors = None;
+        g.last_pipe_failure = None;
+        true
+    } else {
+        false
+    }
+}
+
+fn select_top_inproc_bisem_indices(scores: &[f32]) -> Vec<usize> {
+    const INPROC_BISEM_MAX_CANDS: usize = 4;
+    let mut rest: Vec<usize> = (1..scores.len()).collect();
+    rest.sort_by(|&a, &b| {
+        scores[b]
+            .partial_cmp(&scores[a])
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.cmp(&b))
+    });
+    let mut kept = Vec::with_capacity(scores.len().min(INPROC_BISEM_MAX_CANDS));
+    kept.push(0);
+    for idx in rest {
+        if kept.len() >= INPROC_BISEM_MAX_CANDS {
+            break;
+        }
+        kept.push(idx);
+    }
+    kept
 }
 
 pub fn set_in_process_r2l_model(model: Option<Arc<RlnmModel>>) {
@@ -957,7 +1089,18 @@ pub fn query_probe_slot_pos_ipc(
     right_ctx: &str,
     timeout_ms: u16,
 ) -> Option<ProbeSlotPosResult> {
-    let pipe_name = current_config().pipe_name;
+    let (pipe_name, inproc_bisem) = {
+        let g = state().read().ok()?;
+        let bm = if g.cfg.enabled {
+            g.in_process_bisem_model.clone()
+        } else {
+            None
+        };
+        (g.cfg.pipe_name.clone(), bm)
+    };
+    if let Some(bm) = inproc_bisem {
+        return Some(bm.probe_slot_pos(prefix, left_ctx, right_ctx));
+    }
     query_probe_slot_pos_ipc_on(&pipe_name, prefix, left_ctx, right_ctx, timeout_ms)
 }
 
@@ -1086,10 +1229,19 @@ pub fn decode_bisem_critic_response(payload: &[u8]) -> Option<(u64, u8, Vec<f32>
 
 /// 透過本機側車 IPC 單獨查詢 BiSem-70M Critic 評分（離線／停用／逾時靜默回傳 `None`）。
 pub fn query_bisem_critic_ipc(prefix: &str, cands: &[&str], timeout_ms: u16) -> Option<Vec<f32>> {
-    if !is_enabled() || cands.is_empty() {
+    if cands.is_empty() {
         return None;
     }
-    let pipe_name = current_config().pipe_name;
+    let (pipe_name, inproc_bisem) = {
+        let g = state().read().ok()?;
+        if !g.cfg.enabled {
+            return None;
+        }
+        (g.cfg.pipe_name.clone(), g.in_process_bisem_model.clone())
+    };
+    if let Some(bm) = inproc_bisem {
+        return Some(bm.score_critic_batch(prefix, cands));
+    }
     query_bisem_critic_ipc_on(&pipe_name, prefix, cands, timeout_ms)
 }
 
@@ -2032,7 +2184,15 @@ pub fn rerank_nbest_if_enabled_with_context(
         return None;
     }
 
-    let (cfg, inproc_opt, inproc_r2l_opt, inproc_fac_opt, inproc_r2l_fac_opt) = {
+    let (
+        cfg,
+        inproc_opt,
+        inproc_r2l_opt,
+        inproc_bisem_opt,
+        inproc_bisem_w,
+        inproc_fac_opt,
+        inproc_r2l_fac_opt,
+    ) = {
         let g = state().read().ok()?;
         if !g.cfg.enabled {
             return None;
@@ -2041,6 +2201,8 @@ pub fn rerank_nbest_if_enabled_with_context(
             g.cfg.clone(),
             g.in_process_model.clone(),
             g.in_process_r2l_model.clone(),
+            g.in_process_bisem_model.clone(),
+            g.in_process_bisem_weight,
             g.in_process_factors.clone(),
             g.in_process_r2l_factors.clone(),
         )
@@ -2113,7 +2275,7 @@ pub fn rerank_nbest_if_enabled_with_context(
             Vec::new()
         };
         let model_key = Arc::as_ptr(model) as usize;
-        TLS_INPROC_CACHES.with(|cell| {
+        let neural_scores_inproc = TLS_INPROC_CACHES.with(|cell| {
             let mut map = cell.borrow_mut();
             let cache = map.entry(model_key).or_insert_with(|| model.alloc_kv_cache());
             if let Some(ref r2l_model) = inproc_r2l_opt {
@@ -2171,7 +2333,24 @@ pub fn rerank_nbest_if_enabled_with_context(
                     &active_l2r,
                 )
             }
-        })
+        });
+        let mut combined_scores = neural_scores_inproc;
+        if let Some(ref bm) = inproc_bisem_opt {
+            if inproc_bisem_w > 0.0 && cand_refs.len() >= 2 && combined_scores.len() == cand_refs.len() {
+                let top_indices = select_top_inproc_bisem_indices(&combined_scores);
+                let top_cands: Vec<&str> = top_indices.iter().map(|&i| cand_refs[i]).collect();
+                let bi = bm.score_critic_batch(prefix_clean, &top_cands);
+                if bi.len() == top_indices.len() && bi[0].is_finite() {
+                    let b0 = bi[0];
+                    for (&orig_idx, &bv) in top_indices.iter().zip(bi.iter()) {
+                        if orig_idx > 0 && bv.is_finite() {
+                            combined_scores[orig_idx] += inproc_bisem_w * (bv - b0);
+                        }
+                    }
+                }
+            }
+        }
+        combined_scores
     } else {
         score_via_pipe(&cfg, prefix_clean, &cand_refs)?
     };
@@ -2935,5 +3114,38 @@ mod tests {
         assert_eq!(collapse_latin_runs_to_span("這個小女孩很喜歡Monyo。"), "這個小女孩很喜歡[SPAN]。");
         assert_eq!(collapse_latin_runs_to_span("Á沒是個青年"), "Á沒是個青年");
         assert_eq!(collapse_latin_runs_to_span("Ámad是個青年"), "[SPAN]是個青年");
+    }
+
+    #[test]
+    fn test_in_process_from_data_dir_fallback_unload_and_bisem_dispatch() {
+        let _guard = lock_reranker_test();
+        let empty_dir = std::env::temp_dir().join(format!(
+            "ruhi_inproc_empty_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&empty_dir);
+        std::fs::create_dir_all(&empty_dir).unwrap();
+
+        assert!(!configure_in_process_from_data_dir(&empty_dir, true, 4.5, 0.08, true));
+        assert!(!is_enabled());
+        assert!(!configure_in_process_from_data_dir(&empty_dir, false, 4.5, 0.08, false));
+        assert!(!is_enabled());
+        let _ = std::fs::remove_dir_all(&empty_dir);
+
+        let bisem_path = std::path::Path::new("../ruhi_lexicon/data/bisem_zh_tw.glmb");
+        if bisem_path.is_file() {
+            let bm = Arc::new(super::super::glmb::GlmbModel::open(bisem_path).unwrap());
+            set_runtime_config(true, 4.5, 35);
+            set_in_process_bisem_model(Some(bm), 0.08);
+            let scores = query_bisem_critic_ipc("據說", &["Amad昨天回來", "A沒昨天回來"], 35)
+                .expect("in-process bisem critic should serve without IPC");
+            assert_eq!(scores.len(), 2);
+            assert!(scores[0].is_finite() && scores[1].is_finite());
+            let probe = query_probe_slot_pos_ipc("", "據說", "昨天回來", 35)
+                .expect("in-process bisem probe should serve without IPC");
+            assert_eq!(probe.pos_probs.len(), 6);
+            set_in_process_model(None, 4.5);
+            assert!(!is_enabled());
+        }
     }
 }

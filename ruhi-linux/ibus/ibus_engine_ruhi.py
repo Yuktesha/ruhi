@@ -2455,7 +2455,7 @@ class RuhiIBusApp:
             comp = IBus.Component.new(
                 "org.freedesktop.IBus.RuhI",
                 "RuhI (如喜) Universal Chinese Input Method",
-                "0.9.261221",
+                "0.9.261221.1",
                 "Apache-2.0",
                 "RuhOS Community",
                 "https://github.com/Yuktesha/ruhi",
