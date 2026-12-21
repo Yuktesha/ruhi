@@ -801,6 +801,48 @@ impl TransitionEngine {
         self.apply_rule_score("vo_separable_lookback", best_vo_bonus)
     }
 
+    /// 唯讀檢查 `(prefix_words, curr_word)` 是否匹配 `vo_separable_lookback`（不寫入 `active_trace`）
+    pub(crate) fn has_vo_lookback_match(&self, prefix_words: &[&str], curr_word: &str) -> bool {
+        if self.is_rule_disabled("vo_separable_lookback") || prefix_words.is_empty() {
+            return false;
+        }
+        let n = prefix_words.len();
+        let Some(last_c) = curr_word.chars().last() else {
+            return false;
+        };
+        let Some(cand_indices) = self.vo_by_end_char.get(&last_c) else {
+            return false;
+        };
+        let curr_chars = curr_word.chars().count();
+        for &pair_idx in cand_indices {
+            let pair = &self.vo_pairs[pair_idx];
+            let is_obj_match = pair.object == curr_word
+                || (curr_chars <= 3
+                    && curr_word.ends_with(pair.object.as_str())
+                    && !self.function_words.contains(curr_word));
+            if is_obj_match {
+                let lookback_limit = pair.max_distance.min(n);
+                for offset in 1..=lookback_limit {
+                    let w = prefix_words[n - offset];
+                    let is_verb_match = if w == pair.verb {
+                        true
+                    } else if let Some(rest) = w.strip_prefix(pair.verb.as_str()) {
+                        matches!(
+                            rest,
+                            "了" | "過" | "著" | "個" | "完" | "上" | "到" | "好" | "成" | "出" | "起" | "下"
+                        ) || (rest == "一下" && pair.object != "病")
+                    } else {
+                        false
+                    };
+                    if is_verb_match {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// 檢查 `(verb, obj)` 是否為 `vo_pairs` 註冊之合法離合動賓搭配（O(1) 尾字索引查詢，零配置）
     #[inline]
     pub(crate) fn has_exact_vo_pair(&self, verb: &str, obj: &str) -> bool {

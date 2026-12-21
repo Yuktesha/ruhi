@@ -1709,7 +1709,19 @@ impl ViterbiRouter {
                                     &backward,
                                 );
 
-                                b += engine.calculate_vo_lookback_bonus(lookback_slice, &node.word);
+                                let vo_lb_subsumed = word_len_u == 1
+                                    && nodes.iter().any(|k| {
+                                        k.length() >= 2
+                                            && k.weight >= 380
+                                            && !k.word.ends_with([
+                                                '的', '得', '地', '了', '著', '過', '嗎', '呢', '吧',
+                                                '啊', '呀',
+                                            ])
+                                            && !engine.has_vo_lookback_match(lookback_slice, &k.word)
+                                    });
+                                if !vo_lb_subsumed {
+                                    b += engine.calculate_vo_lookback_bonus(lookback_slice, &node.word);
+                                }
                                 let gctx = if prev_idx < 32 {
                                     geo_ctxs[prev_idx].as_ref()
                                 } else {
@@ -2391,7 +2403,20 @@ impl ViterbiRouter {
                 );
                 let lb_start = prefix_words.len().saturating_sub(12);
                 let lb_slice = &prefix_words[lb_start..];
-                let _ = transitions.calculate_vo_lookback_bonus(lb_slice, &node.word);
+                let vo_lb_subsumed = node.length() == 1
+                    && dag.get(&node.start_idx).is_some_and(|ns| {
+                        ns.iter().any(|k| {
+                            k.length() >= 2
+                                && k.weight >= 380
+                                && !k.word.ends_with([
+                                    '的', '得', '地', '了', '著', '過', '嗎', '呢', '吧', '啊', '呀',
+                                ])
+                                && !transitions.has_vo_lookback_match(lb_slice, &k.word)
+                        })
+                    });
+                if !vo_lb_subsumed {
+                    let _ = transitions.calculate_vo_lookback_bonus(lb_slice, &node.word);
+                }
                 let _ = transitions.calculate_hierarchical_construction_bonus(
                     lb_slice,
                     &node.word,

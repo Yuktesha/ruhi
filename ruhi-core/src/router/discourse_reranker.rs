@@ -1018,8 +1018,29 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
                 || (left1 == "與" && right_ctx.contains("無關")));
 
         // (A) 動物指代：僅當動物先行詞位於代詞左側或為直接繫詞／動物量詞補語時觸發（防止「他馬騎得很好」主賓混淆）；
-        // 若該動物名詞係由較早人類主詞以伴隨動詞（「帶著／牽著／抱著…」）引介之從屬賓語，且無言語／心理補語切換，
-        // 則於人類愛戀修飾、非寵物領屬或人類移動後續視角中讓位予人類主詞（「看見她心愛的少年Amad」）。
+        // 若該動物名詞係由較早人類主詞以伴隨動詞（「帶著／牽著／抱著…」）引介之從屬賓語（含歐漢混打切開之同一未完子句 `open_clause_prefix`），
+        // 且無言語／心理補語切換，則於人類愛戀修飾、非寵物領屬或人類移動後續視角中讓位予人類主詞（「看見她心愛的少年Amad」）。
+        let prefix_trimmed = prefix_text.trim_end();
+        let open_clause_prefix = if prefix_trimmed.is_empty()
+            || prefix_trimmed.ends_with(['，', ',', '。', '！', '？', '；', ';', '：', ':', '\n', '\r'])
+        {
+            ""
+        } else {
+            prefix_trimmed
+                .rsplit_once(['，', ',', '。', '！', '？', '；', ';', '：', ':', '\n', '\r'])
+                .map_or(prefix_trimmed, |(_, tail)| tail)
+        };
+        let earliest_human_end_in_open_prefix: Option<usize> = if open_clause_prefix.is_empty() {
+            None
+        } else {
+            FEMALE_GENERAL_CUES
+                .iter()
+                .chain(FEMALE_SPOUSE_CUES.iter())
+                .chain(MALE_CUES.iter())
+                .filter_map(|&cue| open_clause_prefix.find(cue).map(|pos| (pos, pos + cue.len())))
+                .min_by_key(|&(pos, _)| pos)
+                .map(|(_, end)| end)
+        };
         let earliest_human_before_p = general_female_indices
             .iter()
             .chain(spouse_female_indices.iter())
@@ -1031,33 +1052,56 @@ pub fn score_discourse_sentence_with_prefix(nodes: &[LatticeNode], prefix_text: 
             if a_idx >= p_idx {
                 return false;
             }
-            if let Some(h_idx) = earliest_human_before_p {
+            let h_to_a: Option<String> = if let Some(h_idx) = earliest_human_before_p {
                 if h_idx < a_idx {
-                    let h_to_a: String = nodes[h_idx + 1..a_idx]
-                        .iter()
-                        .map(|n| n.word.as_str())
-                        .collect();
-                    let a_to_p: String = nodes[a_idx + 1..p_idx]
-                        .iter()
-                        .map(|n| n.word.as_str())
-                        .collect();
-                    let comitative_pet = contains_any_substr(&h_to_a, COMITATIVE_PET_VERBS)
-                        && !contains_any_substr(&a_to_p, SPEECH_COMPLEMENT_CUES);
-                    if comitative_pet {
-                        let human_affection = starts_with_any(&pred_window, HUMAN_AFFECTION_MODIFIERS);
-                        let human_poss = is_de_poss
-                            && !contains_any_substr(&after_de, ANIMAL_SUBSTR_CUES)
-                            && !contains_any_substr(&after_de, PET_ATTR_AFTER_DE);
-                        let human_matrix_motion = !DIRECT_PET_OBJ_VERBS.contains(&left1)
-                            && !starts_with_any(&pred_window, PET_SMALL_CLAUSE_PREDS)
-                            && contains_any_substr(
-                                &a_to_p,
-                                &["走", "跑", "來", "去", "出", "進", "回", "到", "找", "見"],
-                            );
-                        if human_affection || human_poss || human_matrix_motion {
-                            return false;
-                        }
+                    Some(
+                        nodes[h_idx + 1..a_idx]
+                            .iter()
+                            .map(|n| n.word.as_str())
+                            .collect(),
+                    )
+                } else {
+                    None
+                }
+            } else if let Some(h_end) = earliest_human_end_in_open_prefix {
+                let mut s = String::from(&open_clause_prefix[h_end..]);
+                for n in &nodes[..a_idx] {
+                    s.push_str(&n.word);
+                }
+                Some(s)
+            } else {
+                None
+            };
+            if let Some(h_to_a) = h_to_a {
+                let a_to_p: String = nodes[a_idx + 1..p_idx]
+                    .iter()
+                    .map(|n| n.word.as_str())
+                    .collect();
+                let no_speech_switch = !contains_any_substr(&a_to_p, SPEECH_COMPLEMENT_CUES);
+                let human_affection = starts_with_any(&pred_window, HUMAN_AFFECTION_MODIFIERS);
+                let affection_human_target = human_affection
+                    && (contains_any_substr(&pred_window, MALE_CUES)
+                        || contains_any_substr(&pred_window, FEMALE_GENERAL_CUES)
+                        || contains_any_substr(&pred_window, FEMALE_SPOUSE_CUES)
+                        || contains_any_substr(&pred_window, HUMAN_ROLE_CUES));
+                let comitative_pet =
+                    contains_any_substr(&h_to_a, COMITATIVE_PET_VERBS) && no_speech_switch;
+                if comitative_pet {
+                    let human_poss = is_de_poss
+                        && !contains_any_substr(&after_de, ANIMAL_SUBSTR_CUES)
+                        && !contains_any_substr(&after_de, PET_ATTR_AFTER_DE);
+                    let human_matrix_motion = !DIRECT_PET_OBJ_VERBS.contains(&left1)
+                        && !starts_with_any(&pred_window, PET_SMALL_CLAUSE_PREDS)
+                        && contains_any_substr(
+                            &a_to_p,
+                            &["走", "跑", "來", "去", "出", "進", "回", "到", "找", "見"],
+                        );
+                    if human_affection || human_poss || human_matrix_motion {
+                        return false;
                     }
+                }
+                if no_speech_switch && affection_human_target {
+                    return false;
                 }
             }
             true

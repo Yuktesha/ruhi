@@ -989,7 +989,18 @@ impl TransitionEngine {
                     ns.iter()
                         .any(|k| k.end_idx == ctx.start_idx && k.length() >= 2 && k.weight >= 350)
                 });
-            if !curr_shatters_compound && !prev_shatters_compound {
+            let prev_curr_shatters_compound = ctx.prev_char_len == 1
+                && ctx.curr_char_len == 1
+                && ctx.start_idx >= 1
+                && dag.get(&(ctx.start_idx - 1)).is_some_and(|ns| {
+                    ns.iter().any(|k| {
+                        k.end_idx == ctx.end_idx
+                            && k.length() == 2
+                            && k.weight >= 350
+                            && !k.word.starts_with(prev_word)
+                    })
+                });
+            if !curr_shatters_compound && !prev_shatters_compound && !prev_curr_shatters_compound {
                 let matches_vo_obj_at = |obj_start_idx: usize, v: &str| -> bool {
                     dag.get(&obj_start_idx).is_some_and(|ns| {
                         ns.iter().any(|m| {
@@ -1003,9 +1014,14 @@ impl TransitionEngine {
                             let m_subsumed = m.length() == 1
                                 && ns.iter().any(|k| {
                                     k.length() >= 2
-                                        && k.weight >= 350
-                                        && !k.word.starts_with(&m.word)
                                         && !self.has_exact_vo_pair(v, &k.word)
+                                        && ((k.weight >= 350 && !k.word.starts_with(&m.word))
+                                            || (k.weight >= 380
+                                                && k.word.starts_with(&m.word)
+                                                && !k.word.ends_with([
+                                                    '的', '得', '地', '了', '著', '過', '嗎', '呢',
+                                                    '吧', '啊', '呀',
+                                                ])))
                                 });
                             !m_subsumed
                         })

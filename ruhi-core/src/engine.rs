@@ -33584,6 +33584,56 @@ mod tests {
                 out_xf1_de2, "小狗圍繞著他們興奮得輕快跑跳",
                 "mode={mode} xingfen(1st)+de2 got {out_xf1_de2:?}"
             );
+
+            // 4a. 實戰歐漢混打切句重現：Saru 已先送入 ctx_prefix，當前句段僅含「的小狗走出來看見她心愛的少年」
+            engine.reset_buffer();
+            engine.record_committed("\n\n");
+            engine.record_committed("門開了，少女Monyo帶著名叫Saru");
+            let out_split_dai = type_bpm(
+                &mut engine,
+                use_hsu,
+                &[
+                    "ㄉㄜ˙", "ㄒㄧㄠˇ", "ㄍㄡˇ", "ㄗㄡˇ", "ㄔㄨ", "ㄌㄞˊ",
+                    "ㄎㄢˋ", "ㄐㄧㄢˋ", "ㄊㄚ", "ㄒㄧㄣ", "ㄞˋ", "ㄉㄜ˙",
+                    "ㄕㄠˋ", "ㄋㄧㄢˊ",
+                ],
+            );
+            assert_eq!(
+                out_split_dai, "的小狗走出來看見她心愛的少年",
+                "mode={mode} open-clause split (帶著) got {out_split_dai:?}"
+            );
+
+            // 4b. 同樣切句，伴隨動詞為「抱著」（含錯字「報著」亦因心愛＋少年讓位予人類主詞）
+            engine.reset_buffer();
+            engine.record_committed("\n\n");
+            engine.record_committed("門開了，少女Monyo抱著名叫Saru");
+            let out_split_bao = type_bpm(
+                &mut engine,
+                use_hsu,
+                &[
+                    "ㄉㄜ˙", "ㄒㄧㄠˇ", "ㄍㄡˇ", "ㄗㄡˇ", "ㄔㄨ", "ㄌㄞˊ",
+                    "ㄎㄢˋ", "ㄐㄧㄢˋ", "ㄊㄚ", "ㄒㄧㄣ", "ㄞˋ", "ㄉㄜ˙",
+                    "ㄕㄠˋ", "ㄋㄧㄢˊ",
+                ],
+            );
+            assert_eq!(
+                out_split_bao, "的小狗走出來看見她心愛的少年",
+                "mode={mode} open-clause split (抱著) got {out_split_bao:?}"
+            );
+
+            // 4c. 驗證「抱著名叫」不會誤轉為「報著名教」
+            engine.reset_buffer();
+            engine.record_committed("\n\n");
+            engine.record_committed("門開了，少女Monyo");
+            let out_baozhe_mingjiao = type_bpm(
+                &mut engine,
+                use_hsu,
+                &["ㄅㄠˋ", "˙ㄓㄜ", "ㄇㄧㄥˊ", "ㄐㄧㄠˋ"],
+            );
+            assert_eq!(
+                out_baozhe_mingjiao, "抱著名叫",
+                "mode={mode} expected 抱著名叫, got {out_baozhe_mingjiao:?}"
+            );
         }
     }
 }
