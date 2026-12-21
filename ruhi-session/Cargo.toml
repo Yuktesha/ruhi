@@ -3,7 +3,7 @@ name = "ruhi-session"
 version = "0.9.9"
 edition = "2021"
 authors = ["RuhOS Community", "大十"]
-description = "RuhI (如喜) Cross-Platform Input Session Core & Unified C-ABI (Android / Linux / macOS / iOS)"
+description = "RuhI (如喜) Cross-Platform Input Session Core & Unified C-ABI (Windows / Linux / Android)"
 license = "Apache-2.0"
 
 [lib]
