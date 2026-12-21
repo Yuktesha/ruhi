@@ -305,6 +305,9 @@ pub struct GrammarSettings {
     /// 異體雙寫自動記憶開關（例如：台北/臺北、台灣/臺灣、公布/公佈）
     #[serde(default = "default_true")]
     pub variant_memory_enabled: bool,
+    /// 近期詞彙與改字快取記憶開關（`user_cache_lm.tsv` 與主題快取；關閉後採純無狀態解碼）
+    #[serde(default = "default_true")]
+    pub enable_recent_cache: bool,
     /// 異體雙寫偏好預設集（`"general"` 一般自動學習 / `"official_tw"` 中華民國公文書正寫偏好 / `"custom"` 完全手動自訂）
     #[serde(default = "default_variant_preset")]
     pub variant_preset: String,
@@ -372,6 +375,7 @@ impl Default for GrammarSettings {
             neural_reranker_lambda: default_neural_reranker_lambda(),
             neural_reranker_timeout_ms: default_neural_reranker_timeout_ms(),
             variant_memory_enabled: true,
+            enable_recent_cache: true,
             variant_preset: default_variant_preset(),
             enable_gold_lm: false,
             enable_gold_auto_route: true,
@@ -1058,6 +1062,9 @@ fn merge_settings_from_value(settings: &mut RuhiSettings, val: &Value) {
         if let Some(v) = gr.get("variant_memory_enabled").and_then(Value::as_bool) {
             settings.grammar.variant_memory_enabled = v;
         }
+        if let Some(v) = gr.get("enable_recent_cache").and_then(Value::as_bool) {
+            settings.grammar.enable_recent_cache = v;
+        }
         if let Some(v) = gr.get("variant_preset").and_then(Value::as_str) {
             settings.grammar.variant_preset = normalize_variant_preset(v);
         }
@@ -1307,6 +1314,9 @@ fn sync_from_flat_map(settings: &mut RuhiSettings, map: &Map<String, Value>) {
     }
     if let Some(v) = map.get("variant_memory_enabled").and_then(Value::as_bool) {
         settings.grammar.variant_memory_enabled = v;
+    }
+    if let Some(v) = map.get("enable_recent_cache").and_then(Value::as_bool) {
+        settings.grammar.enable_recent_cache = v;
     }
     if let Some(v) = map.get("variant_preset").and_then(Value::as_str) {
         settings.grammar.variant_preset = normalize_variant_preset(v);
@@ -1645,6 +1655,10 @@ pub fn save_settings(root: &Path, settings: &mut RuhiSettings) -> Result<(), Str
             json!(settings.grammar.variant_memory_enabled),
         );
         map.insert(
+            "enable_recent_cache".to_string(),
+            json!(settings.grammar.enable_recent_cache),
+        );
+        map.insert(
             "variant_preset".to_string(),
             json!(settings.grammar.variant_preset),
         );
@@ -1964,10 +1978,12 @@ mod tests {
 
         let initial = load_settings(&tmp_dir);
         assert!(initial.grammar.variant_memory_enabled);
+        assert!(initial.grammar.enable_recent_cache);
         assert_eq!(initial.grammar.variant_preset, "general");
 
         let mut s = initial;
         s.grammar.variant_memory_enabled = false;
+        s.grammar.enable_recent_cache = false;
         s.grammar.variant_preset = "unknown_preset".to_string();
         save_settings(&tmp_dir, &mut s).unwrap();
         assert_eq!(s.grammar.variant_preset, "general");
@@ -1980,6 +1996,7 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(tmp_dir.join("config.json")).unwrap())
                 .unwrap();
         assert_eq!(flat.get("variant_memory_enabled"), Some(&json!(true)));
+        assert_eq!(flat.get("enable_recent_cache"), Some(&json!(false)));
         assert_eq!(flat.get("variant_preset"), Some(&json!("official_tw")));
 
         let nested: Value = serde_json::from_str(
@@ -1999,6 +2016,7 @@ mod tests {
 
         let reloaded = load_settings(&tmp_dir);
         assert!(reloaded.grammar.variant_memory_enabled);
+        assert!(!reloaded.grammar.enable_recent_cache);
         assert_eq!(reloaded.grammar.variant_preset, "official_tw");
 
         let _ = fs::remove_dir_all(&tmp_dir);

@@ -165,6 +165,8 @@ pub struct RuhiSessionConfig {
     pub chinese_keyboard_mode: String,
     #[serde(default = "default_true")]
     pub variant_memory_enabled: bool,
+    #[serde(default = "default_true")]
+    pub enable_recent_cache: bool,
     #[serde(default = "default_variant_preset")]
     pub variant_preset: String,
     #[serde(default = "default_classical_mode")]
@@ -231,6 +233,7 @@ impl Default for RuhiSessionConfig {
             initial_keyboard_mode: default_initial_mode(),
             chinese_keyboard_mode: default_chinese_mode(),
             variant_memory_enabled: true,
+            enable_recent_cache: true,
             variant_preset: default_variant_preset(),
             classical_mode: default_classical_mode(),
             punctuation_commit_mode: default_punctuation_commit_mode(),
@@ -668,6 +671,7 @@ impl RuhiSession {
             config.variant_memory_enabled,
             &config.variant_preset,
         );
+        self.engine.set_recent_cache_enabled(config.enable_recent_cache);
         self.engine.set_classical_mode(
             ruhi::router::ClassicalRegisterMode::from_config_str(&config.classical_mode),
         );
@@ -6176,6 +6180,11 @@ impl RuhiSession {
             status_message: self.last_status_message.clone(),
         }
     }
+    /// 直接設定跨句前文（供 macOS IMK 等宿主端同步游標前文字以支援跨句語意消歧）
+    pub fn set_surrounding_prefix(&mut self, prefix: &str) -> RuhiSessionSnapshot {
+        self.engine.set_surrounding_context(prefix);
+        self.get_state()
+    }
 }
 
 impl Drop for RuhiSession {
@@ -6595,6 +6604,14 @@ pub(crate) mod tests {
             sess2.apply_config(cfg_off);
             let disabled = type_chars(&mut sess2, "xhfvujtidbaf");
             assert_eq!(disabled.composed, "我去台北");
+
+            // 5. enable_recent_cache 預設為 true；設為 false 時停用 cache_lm / topic_cache
+            assert!(RuhiSessionConfig::default().enable_recent_cache);
+            let parsed: RuhiSessionConfig =
+                serde_json::from_str(r#"{"enable_recent_cache":false}"#).unwrap();
+            assert!(!parsed.enable_recent_cache);
+            sess2.apply_config(parsed);
+            assert!(!sess2.engine.is_recent_cache_enabled());
         }
 
         let _ = std::fs::remove_dir_all(&tmp_dir);

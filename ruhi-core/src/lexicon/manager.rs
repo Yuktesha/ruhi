@@ -2238,16 +2238,18 @@ fn is_archaic_polyphone(word: &str, bpm: &str) -> bool {
 
         // 第一層：近期動態記憶置頂
         if let Some(ref trans) = transitions {
-            let now_secs = crate::router::cache_lm::current_unix_secs();
-            let recent_hits = crate::router::cache_lm::lookup_recent_headcodes_for_key(
-                trans.cache_lm_key(),
-                &search_keys,
-                query_len,
-                now_secs,
-            );
-            for (w, score) in recent_hits {
-                if seen.insert(w.clone()) {
-                    scored.push((w, score));
+            if !trans.is_rule_disabled("cache_lm") {
+                let now_secs = crate::router::cache_lm::current_unix_secs();
+                let recent_hits = crate::router::cache_lm::lookup_recent_headcodes_for_key(
+                    trans.cache_lm_key(),
+                    &search_keys,
+                    query_len,
+                    now_secs,
+                );
+                for (w, score) in recent_hits {
+                    if seen.insert(w.clone()) {
+                        scored.push((w, score));
+                    }
                 }
             }
         }

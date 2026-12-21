@@ -4115,6 +4115,16 @@ impl RuhiStudioApp {
                 self.auto_save_settings_quiet();
             }
 
+            if two_tier_checkbox(
+                ui,
+                &mut self.settings.grammar.enable_recent_cache,
+                "啟用近期詞彙與改字快取記憶 (Cache LM)",
+                "關閉後採純無狀態解碼，不記錄亦不加權近期用詞，適合客觀評測或無個人化偏好情境。",
+                &palette,
+            ) {
+                self.auto_save_settings_quiet();
+            }
+
             if self.settings.grammar.variant_memory_enabled {
                 ui.add_space(6.0);
                 let mut preset_changed = false;

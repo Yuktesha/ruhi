@@ -97,6 +97,7 @@ public struct RuhiPreferencesView: View {
 
                 Section("語意與多語系") {
                     Toggle("啟用異體字雙寫記憶", isOn: $config.variant_memory_enabled)
+                    Toggle("啟用近期詞彙與改字快取記憶 (Cache LM)", isOn: $config.enable_recent_cache)
 
                     Picker("異體字偏好預設集", selection: $config.variant_preset) {
                         Text("通用均衡 (general)").tag("general")

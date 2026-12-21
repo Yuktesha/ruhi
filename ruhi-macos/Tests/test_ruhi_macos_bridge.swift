@@ -166,10 +166,12 @@ private func runSessionBridgeEndToEndTests() {
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
     var cfg = RuhiMacConfig()
+    check(cfg.enable_recent_cache == true, "RuhiMacConfig.enable_recent_cache should default to true")
     cfg.user_data_dir = tempDir.path
     cfg.mount_extensions = true
     cfg.backtick_inline_mode = "aux_ime"
     cfg.enable_neural_reranker = false
+    cfg.enable_recent_cache = false
     cfg.enabled_keyboard_modes = [
         "hsu", "standard", "et26", "pinyin", "longkan", "four_corner",
         "cangjie", "array30", "japanese", "korean", "english",
@@ -220,6 +222,14 @@ private func runSessionBridgeEndToEndTests() {
         check(viSnap?.composed == "việt", "vi-telex vieejt expected 'việt', got '\(viSnap?.composed ?? "<nil>")'")
         _ = bridge.reset()
     }
+
+    // 5. setSurroundingPrefix cross-sentence pronoun disambiguation (我的太太吳玟蓉， + ㄊㄚ -> 她)
+    _ = bridge.setKeyboardMode("standard")
+    _ = bridge.setSurroundingPrefix("我的太太吳玟蓉，")
+    let sheSnap = typeKeys(bridge, "w8 ")
+    check(sheSnap?.composed == "她", "setSurroundingPrefix expected '她', got '\(sheSnap?.composed ?? "<nil>")'")
+    _ = bridge.setSurroundingPrefix("")
+    _ = bridge.reset()
 
     print("[PASS] RuhiSessionBridge end-to-end checks")
 }

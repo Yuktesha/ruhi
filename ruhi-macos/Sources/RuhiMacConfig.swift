@@ -120,6 +120,7 @@ public struct RuhiMacConfig: Codable, Equatable, Sendable {
     public var initial_keyboard_mode: String
     public var chinese_keyboard_mode: String
     public var variant_memory_enabled: Bool
+    public var enable_recent_cache: Bool
     public var variant_preset: String
     public var classical_mode: String
     public var punctuation_commit_mode: String
@@ -144,6 +145,7 @@ public struct RuhiMacConfig: Codable, Equatable, Sendable {
         initial_keyboard_mode: String = "hsu",
         chinese_keyboard_mode: String = "hsu",
         variant_memory_enabled: Bool = true,
+        enable_recent_cache: Bool = true,
         variant_preset: String = "general",
         classical_mode: String = "auto",
         punctuation_commit_mode: String = "C",
@@ -167,6 +169,7 @@ public struct RuhiMacConfig: Codable, Equatable, Sendable {
         self.initial_keyboard_mode = initial_keyboard_mode
         self.chinese_keyboard_mode = chinese_keyboard_mode
         self.variant_memory_enabled = variant_memory_enabled
+        self.enable_recent_cache = enable_recent_cache
         self.variant_preset = variant_preset
         self.classical_mode = classical_mode
         self.punctuation_commit_mode = punctuation_commit_mode
@@ -194,6 +197,7 @@ public struct RuhiMacConfig: Codable, Equatable, Sendable {
         self.initial_keyboard_mode = try container.decodeIfPresent(String.self, forKey: .initial_keyboard_mode) ?? defaults.initial_keyboard_mode
         self.chinese_keyboard_mode = try container.decodeIfPresent(String.self, forKey: .chinese_keyboard_mode) ?? defaults.chinese_keyboard_mode
         self.variant_memory_enabled = try container.decodeIfPresent(Bool.self, forKey: .variant_memory_enabled) ?? defaults.variant_memory_enabled
+        self.enable_recent_cache = try container.decodeIfPresent(Bool.self, forKey: .enable_recent_cache) ?? defaults.enable_recent_cache
         self.variant_preset = try container.decodeIfPresent(String.self, forKey: .variant_preset) ?? defaults.variant_preset
         self.classical_mode = try container.decodeIfPresent(String.self, forKey: .classical_mode) ?? defaults.classical_mode
         self.punctuation_commit_mode = try container.decodeIfPresent(String.self, forKey: .punctuation_commit_mode) ?? defaults.punctuation_commit_mode

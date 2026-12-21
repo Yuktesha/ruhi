@@ -26,8 +26,9 @@ public final class RuhiInputController: IMKInputController {
     private var hadMarkedText: Bool = false
     private var lastCapsLockState: Bool?
     private var lastModifierCycleTime: TimeInterval = 0
+    private var lastSyncedSurroundingPrefix: String = ""
     private var configObserver: NSObjectProtocol?
-    private let appDisplayVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.9.9.12.6"
+    private let appDisplayVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.9.26.12.21"
 
     public override init!(server: IMKServer!, delegate: Any!, client inputClient: Any!) {
         super.init(server: server, delegate: delegate, client: inputClient)
@@ -99,6 +100,7 @@ public final class RuhiInputController: IMKInputController {
             }
         }
         RuhiCandidatePanel.shared.hide()
+        lastSyncedSurroundingPrefix = ""
         super.deactivateServer(sender)
     }
 
@@ -186,6 +188,9 @@ public final class RuhiInputController: IMKInputController {
             return true
 
         case .key(let keyStr):
+            if !hasBuffer, let textClient {
+                syncSurroundingPrefix(from: textClient, into: session)
+            }
             guard let snap = session.processKey(keyStr) else { return false }
             if snap.action == "none" && !snap.has_buffer && snap.committed_chunk.isEmpty {
                 return false
@@ -371,5 +376,37 @@ public final class RuhiInputController: IMKInputController {
             lineRect = NSRect(x: mouse.x, y: mouse.y, width: 2, height: 18)
         }
         return lineRect
+    }
+
+    private func syncSurroundingPrefix(from client: any IMKTextInput, into session: RuhiSessionBridge) {
+        let sel = client.selectedRange()
+        guard sel.location != NSNotFound else {
+            return
+        }
+        if sel.location == 0 {
+            if !lastSyncedSurroundingPrefix.isEmpty {
+                lastSyncedSurroundingPrefix = ""
+                _ = session.setSurroundingPrefix("")
+            }
+            return
+        }
+        let fetchLen = min(sel.location, 64)
+        let range = NSRange(location: sel.location - fetchLen, length: fetchLen)
+        guard let raw = client.attributedSubstring(from: range)?.string else {
+            return
+        }
+        let normalized: String
+        if let paraBreak = raw.range(of: "\n\n", options: .backwards) {
+            normalized = String(raw[paraBreak.upperBound...])
+        } else if let crlfBreak = raw.range(of: "\r\n\r\n", options: .backwards) {
+            normalized = String(raw[crlfBreak.upperBound...])
+        } else {
+            normalized = raw
+        }
+        guard normalized != lastSyncedSurroundingPrefix else {
+            return
+        }
+        lastSyncedSurroundingPrefix = normalized
+        _ = session.setSurroundingPrefix(normalized)
     }
 }

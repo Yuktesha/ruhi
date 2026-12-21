@@ -24,7 +24,7 @@ usage() {
   --version <ver>           指定發布版本號（預設自 ruhi-macos/Resources/Info.plist 讀取，若無則回退至 ruhi-core/Cargo.toml）
   --arch <universal|arm64|x86_64>
                             指定建置目標架構（預設: universal）
-  --extra-data-dir <dir>    選配二進位模型目錄（如 ngram_zh_tw.bin、rlnm_zh_tw.bin、rlnm_zh_tw_r2l.bin）
+  --extra-data-dir <dir>    選配二進位模型目錄（如 ngram_zh_tw.bin、rlnm_zh_tw.bin、rlnm_zh_tw_r2l.bin、bisem_zh_tw.glmb）
   --skip-tests              略過 Cargo 單元測試與 Swift C-ABI 整合測試
   -h, --help                顯示此說明
 EOF
@@ -453,7 +453,7 @@ else
         ! -name "morpheme_ontology.json" ! -name "tailcat_official_feed.json" -delete
 fi
 
-for bin_name in lexicon_core.bin longkan.bin ngram_zh_tw.bin rlnm_zh_tw.bin rlnm_zh_tw_r2l.bin; do
+for bin_name in lexicon_core.bin longkan.bin ngram_zh_tw.bin rlnm_zh_tw.bin rlnm_zh_tw_r2l.bin bisem_zh_tw.glmb; do
     src_bin=""
     if [ -n "$EXTRA_DATA_DIR" ] && [ -f "$EXTRA_DATA_DIR/$bin_name" ]; then
         src_bin="$EXTRA_DATA_DIR/$bin_name"

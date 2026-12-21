@@ -106,6 +106,13 @@ char *ruhi_session_set_cursor_pos(RuhiSessionHandle *handle, int32_t pos);
 char *ruhi_session_paste_text(RuhiSessionHandle *handle, const char *text_str);
 
 /**
+ * Set surrounding text immediately before the caret for cross-sentence context disambiguation.
+ * Passing NULL or "" clears the stored surrounding prefix.
+ * Returned JSON string MUST be freed with ruhi_session_free_string().
+ */
+char *ruhi_session_set_surrounding_prefix(RuhiSessionHandle *handle, const char *prefix_str);
+
+/**
  * Free a UTF-8 JSON string returned by any ruhi_session_* or ruhi_desk_* function.
  * Safe to call with NULL.
  */

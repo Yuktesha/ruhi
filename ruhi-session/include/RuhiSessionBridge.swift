@@ -136,6 +136,15 @@ public final class RuhiSessionBridge {
         }
     }
 
+    @discardableResult
+    public func setSurroundingPrefix(_ prefix: String) -> RuhiSessionSnapshot? {
+        callAndDecode { handle in
+            prefix.withCString { prefixPtr in
+                ruhi_session_set_surrounding_prefix(handle, prefixPtr)
+            }
+        }
+    }
+
     private func callAndDecode(
         _ body: (OpaquePointer) -> UnsafeMutablePointer<CChar>?
     ) -> RuhiSessionSnapshot? {

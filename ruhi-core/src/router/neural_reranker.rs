@@ -475,6 +475,25 @@ pub fn push_committed_context(engine_id: usize, text: &str) {
     *entry = merged;
 }
 
+/// 直接設定 `engine_id` 的跨句前文快照（供 macOS IMK 等宿主端讀取游標前文字後同步；空白時移除）
+pub fn set_committed_context(engine_id: usize, text: &str) {
+    let Ok(mut map) = context_map().write() else {
+        return;
+    };
+    let clean: String = text
+        .chars()
+        .filter(|&c| !c.is_control() && c != '\t')
+        .collect();
+    if clean.trim().is_empty() {
+        map.remove(&engine_id);
+        return;
+    }
+    if !map.contains_key(&engine_id) && map.len() >= MAX_TRACKED_CONTEXT_ENGINES {
+        map.clear();
+    }
+    map.insert(engine_id, trim_last_chars(&clean, MAX_CROSS_SENTENCE_PREFIX_CHARS));
+}
+
 pub fn clear_committed_context(engine_id: usize) {
     if let Ok(mut map) = context_map().write() {
         map.remove(&engine_id);

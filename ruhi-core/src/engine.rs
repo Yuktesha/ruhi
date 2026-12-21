@@ -3852,23 +3852,26 @@ impl RuhiEngine {
         let eng_id = self as *const Self as usize;
         crate::router::neural_reranker::push_committed_context(eng_id, text);
         let cache_key = self.transitions.cache_lm_key();
+        let cache_enabled = self.is_recent_cache_enabled();
         let is_para_break = text.contains("\n\n")
             || text.contains("\r\n\r\n")
             || (text.trim().is_empty() && (text.contains('\n') || text.contains('\r')));
         if is_para_break {
             crate::router::topic_cache::clear_for_key(cache_key);
-        } else {
+        } else if cache_enabled {
             let topic_tokens = self.extract_topic_tokens_from_text(text);
             crate::router::topic_cache::record_tokens_for_key(cache_key, &topic_tokens);
         }
-        let recent_items = self.extract_recent_headcode_words(text);
-        if !recent_items.is_empty() {
-            crate::router::cache_lm::record_recent_words_for_key(
-                cache_key,
-                &recent_items,
-                crate::router::cache_lm::current_unix_secs(),
-            );
-            crate::router::cache_lm::flush_if_dirty_for_key(cache_key);
+        if cache_enabled {
+            let recent_items = self.extract_recent_headcode_words(text);
+            if !recent_items.is_empty() {
+                crate::router::cache_lm::record_recent_words_for_key(
+                    cache_key,
+                    &recent_items,
+                    crate::router::cache_lm::current_unix_secs(),
+                );
+                crate::router::cache_lm::flush_if_dirty_for_key(cache_key);
+            }
         }
         crate::router::gold_lm::record_committed_for_key(cache_key, text);
         if !self.lexicon.user_word_indices.is_empty()
@@ -12563,6 +12566,33 @@ impl RuhiEngine {
         crate::router::cache_lm::bind_path_for_key(self.transitions.cache_lm_key(), path);
     }
 
+    /// 啟用或停用近期詞彙與改字快取記憶（`cache_lm` 與 `topic_cache`）。
+    /// 停用後採純無狀態解碼，不記錄亦不套用近期用詞加權。
+    pub fn set_recent_cache_enabled(&mut self, enabled: bool) {
+        if enabled {
+            self.transitions.disabled_rules.remove("cache_lm");
+            self.transitions.disabled_rules.remove("topic_cache");
+        } else {
+            self.transitions
+                .disabled_rules
+                .insert("cache_lm".to_string());
+            self.transitions
+                .disabled_rules
+                .insert("topic_cache".to_string());
+        }
+    }
+
+    /// 查詢近期詞彙與改字快取記憶目前是否啟用
+    pub fn is_recent_cache_enabled(&self) -> bool {
+        !self.transitions.is_rule_disabled("cache_lm")
+    }
+
+    /// 直接設定跨句前文上下文（供宿主端如 macOS IMK 讀取游標前文字後同步）
+    pub fn set_surrounding_context(&mut self, prefix: &str) {
+        let eng_id = self as *const Self as usize;
+        crate::router::neural_reranker::set_committed_context(eng_id, prefix);
+    }
+
     /// 立即將已更動之局部上下文線上學習快取寫入磁碟（原子寫入）
     pub fn flush_user_cache_lm(&mut self) {
         crate::router::cache_lm::flush_if_dirty_for_key(self.transitions.cache_lm_key());
@@ -12817,26 +12847,28 @@ impl RuhiEngine {
             }
         }
 
-        crate::router::cache_lm::record_correction_for_key(
-            self.transitions.cache_lm_key(),
-            prev_context,
-            rejected,
-            accepted,
-            next_context,
-            now,
-        );
-        if !self.is_latin_mode && crate::router::cache_lm::is_valid_recent_cjk_word(accepted) {
-            if let Some((bpm_hc, hsu_hc)) = self.lexicon.extract_word_headcodes(accepted) {
-                crate::router::cache_lm::record_explicit_recent_word_for_key(
-                    self.transitions.cache_lm_key(),
-                    accepted,
-                    &bpm_hc,
-                    &hsu_hc,
-                    now,
-                );
+        if self.is_recent_cache_enabled() {
+            crate::router::cache_lm::record_correction_for_key(
+                self.transitions.cache_lm_key(),
+                prev_context,
+                rejected,
+                accepted,
+                next_context,
+                now,
+            );
+            if !self.is_latin_mode && crate::router::cache_lm::is_valid_recent_cjk_word(accepted) {
+                if let Some((bpm_hc, hsu_hc)) = self.lexicon.extract_word_headcodes(accepted) {
+                    crate::router::cache_lm::record_explicit_recent_word_for_key(
+                        self.transitions.cache_lm_key(),
+                        accepted,
+                        &bpm_hc,
+                        &hsu_hc,
+                        now,
+                    );
+                }
             }
+            crate::router::cache_lm::flush_if_dirty_for_key(self.transitions.cache_lm_key());
         }
-        crate::router::cache_lm::flush_if_dirty_for_key(self.transitions.cache_lm_key());
 
         crate::router::variant_prefs::record_correction_for_key(
             self.transitions.cache_lm_key(),
@@ -12886,12 +12918,14 @@ impl RuhiEngine {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            crate::router::cache_lm::record_sentence_span_diffs_for_key(
-                self.transitions.cache_lm_key(),
-                raw_s,
-                cor_s,
-                now_ts,
-            );
+            if self.is_recent_cache_enabled() {
+                crate::router::cache_lm::record_sentence_span_diffs_for_key(
+                    self.transitions.cache_lm_key(),
+                    raw_s,
+                    cor_s,
+                    now_ts,
+                );
+            }
             crate::router::variant_prefs::record_sentence_span_diffs_for_key(
                 self.transitions.cache_lm_key(),
                 raw_s,
@@ -33635,5 +33669,71 @@ mod tests {
                 "mode={mode} expected 抱著名叫, got {out_baozhe_mingjiao:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_recent_cache_enabled_toggle_and_surrounding_context_261221() {
+        let mut engine = RuhiEngine::new();
+        let data_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("ruhi_lexicon")
+            .join("data");
+        if let Some(p) = data_dir.join("lexicon_core.tsv").to_str() {
+            if data_dir.join("lexicon_core.tsv").exists() {
+                let _ = engine.lexicon.load_tsv_direct(p, "core");
+            }
+        }
+        let tmp_path = std::env::temp_dir().join(format!(
+            "ruhi_recent_cache_toggle_{}.tsv",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp_path);
+        engine.bind_user_cache_lm_path(&tmp_path);
+
+        assert!(engine.is_recent_cache_enabled());
+        engine.set_recent_cache_enabled(false);
+        assert!(!engine.is_recent_cache_enabled());
+        assert!(engine.transitions.is_rule_disabled("cache_lm"));
+        assert!(engine.transitions.is_rule_disabled("topic_cache"));
+
+        // 停用狀態下送出與改字不得寫入 cache_lm 或觸發 recent headcode 命中
+        engine.record_committed("輸入法");
+        engine.record_revision("ㄨㄛˇ", "測試", "測式", "已極", "以及");
+        assert!(
+            !tmp_path.exists(),
+            "disabled recent cache must not persist user_cache_lm.tsv"
+        );
+        let snap_off = crate::router::cache_lm::snapshot_if_non_empty(
+            engine.transitions.cache_lm_key(),
+        );
+        assert!(snap_off.is_none(), "disabled recent cache must not record entries");
+
+        // 重新啟用後恢復寫入與讀取（使用不同上下文避開 pending_revisions 同秒防重）
+        engine.set_recent_cache_enabled(true);
+        assert!(engine.is_recent_cache_enabled());
+        engine.record_committed("輸入法");
+        engine.record_revision("ㄌㄧㄤˊ", "量側", "量測", "進行", "儀器");
+        assert!(
+            tmp_path.exists(),
+            "re-enabled recent cache must persist user_cache_lm.tsv"
+        );
+        let snap_on = crate::router::cache_lm::snapshot_if_non_empty(
+            engine.transitions.cache_lm_key(),
+        );
+        assert!(snap_on.is_some(), "re-enabled recent cache must record entries");
+        let _ = std::fs::remove_file(&tmp_path);
+
+        // 驗證 set_surrounding_context 可直接覆寫／清除前文
+        engine.set_surrounding_context("我的太太吳玟蓉，");
+        let eng_id = &engine as *const RuhiEngine as usize;
+        assert_eq!(
+            crate::router::neural_reranker::get_committed_context(eng_id).as_deref(),
+            Some("我的太太吳玟蓉，")
+        );
+        engine.set_surrounding_context("");
+        assert_eq!(
+            crate::router::neural_reranker::get_committed_context(eng_id),
+            None
+        );
     }
 }

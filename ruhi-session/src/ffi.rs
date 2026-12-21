@@ -186,6 +186,15 @@ pub extern "C" fn ruhi_session_paste_text(
 }
 
 #[no_mangle]
+pub extern "C" fn ruhi_session_set_surrounding_prefix(
+    handle: *mut c_void,
+    prefix_str: *const c_char,
+) -> *mut c_char {
+    let prefix = c_str_to_rust(prefix_str).unwrap_or("");
+    with_session(handle, |sess| sess.set_surrounding_prefix(prefix))
+}
+
+#[no_mangle]
 pub extern "C" fn ruhi_session_free_string(ptr: *mut c_char) {
     if ptr.is_null() {
         return;
@@ -464,5 +473,50 @@ mod tests {
             assert_eq!(vm_res["status"]["badge_text"], "如喜 · 通");
             assert!(ruhi_desk_build_view_model_json(std::ptr::null()).is_null());
         }
+    }
+
+    #[test]
+    fn test_ffi_set_surrounding_prefix_disambiguates_pronoun_261221() {
+        let _guard = lock_test_runtime();
+        let Some(data_dir) = repo_data_dir() else {
+            return;
+        };
+        let user_dir = new_temp_user_dir("ffi_surrounding_ctx");
+        let dir_c = CString::new(data_dir).unwrap();
+        let cfg_json = serde_json::json!({
+            "user_data_dir": user_dir.to_string_lossy(),
+            "chinese_keyboard_mode": "standard",
+            "initial_keyboard_mode": "standard",
+            "enabled_keyboard_modes": ["standard", "english"]
+        })
+        .to_string();
+        let cfg_c = CString::new(cfg_json).unwrap();
+
+        unsafe {
+            let handle = ruhi_session_create(dir_c.as_ptr(), cfg_c.as_ptr());
+            assert!(!handle.is_null());
+
+            let prefix_c = CString::new("我的太太吳玟蓉，").unwrap();
+            let _ = take_snapshot(ruhi_session_set_surrounding_prefix(handle, prefix_c.as_ptr()));
+
+            // 標準大千 `w8 ` = ㄊㄚ
+            let mut last = take_snapshot(ruhi_session_get_state(handle));
+            for k in ["w", "8", " "] {
+                let kc = CString::new(k).unwrap();
+                last = take_snapshot(ruhi_session_process_key_str(handle, kc.as_ptr()));
+            }
+            assert_eq!(
+                last.composed, "她",
+                "surrounding prefix 我的太太吳玟蓉， must disambiguate ㄊㄚ -> 她, got {:?}",
+                last.composed
+            );
+
+            // 傳空字串可清除前文
+            let empty_c = CString::new("").unwrap();
+            let _ = take_snapshot(ruhi_session_set_surrounding_prefix(handle, empty_c.as_ptr()));
+
+            ruhi_session_destroy(handle);
+        }
+        let _ = std::fs::remove_dir_all(&user_dir);
     }
 }
