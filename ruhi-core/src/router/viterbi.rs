@@ -1776,7 +1776,18 @@ impl ViterbiRouter {
                         };
 
                         let cache_bonus = if let Some(ref clm) = cache_lm_snap {
-                            clm.score_edge(&prev_state.node.word, &node.word, j, n_syllables, dag)
+                            let prev_ctx_owned;
+                            let prev_ctx: &str = if prev_state.node.word.chars().count() < 2 {
+                                if let Some(p2) = prev2_word {
+                                    prev_ctx_owned = format!("{p2}{}", prev_state.node.word);
+                                    prev_ctx_owned.as_str()
+                                } else {
+                                    prev_state.node.word.as_str()
+                                }
+                            } else {
+                                prev_state.node.word.as_str()
+                            };
+                            clm.score_edge_with_span(prev_ctx, &node.word, i, j, n_syllables, dag)
                         } else {
                             0.0
                         };

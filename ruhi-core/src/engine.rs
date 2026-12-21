@@ -6928,8 +6928,7 @@ impl RuhiEngine {
                 // 防毒學習守衛：跨語言同碼手動改選嚴禁把跨軌結果寫入歐文偏好或中文單字錯誤紀錄。
                 if rejected_has_cjk && chosen_has_cjk {
                     let bpm = self.get_syllable_at(start).unwrap_or_default();
-                    let prev_ctx = if start > 0 { self.sentence_chars[start - 1].clone() } else { String::new() };
-                    let next_ctx = if end < self.sentence_chars.len() { self.sentence_chars[end].clone() } else { String::new() };
+                    let (prev_ctx, next_ctx) = self.build_revision_contexts(start, end);
                     self.record_revision(&bpm, &rejected, &chosen, &prev_ctx, &next_ctx);
                 } else if !rejected_has_cjk
                     && !chosen_has_cjk
@@ -6948,8 +6947,7 @@ impl RuhiEngine {
                 }
             } else if rejected_has_cjk && chosen_has_cjk {
                 let bpm = self.get_syllable_at(start).unwrap_or_default();
-                let prev_ctx = if start > 0 { self.sentence_chars[start - 1].clone() } else { String::new() };
-                let next_ctx = if end < self.sentence_chars.len() { self.sentence_chars[end].clone() } else { String::new() };
+                let (prev_ctx, next_ctx) = self.build_revision_contexts(start, end);
                 self.record_revision(&bpm, &rejected, &chosen, &prev_ctx, &next_ctx);
             }
         }
@@ -12816,6 +12814,21 @@ impl RuhiEngine {
                     | '\u{AC00}'..='\u{D7AF}'
             )
         })
+    }
+
+    fn build_revision_contexts(&self, start: usize, end: usize) -> (String, String) {
+        let prev_start = start.saturating_sub(2);
+        let mut prev_ctx: String = self.sentence_chars[prev_start..start].join("");
+        if crate::router::cache_lm::last_cjk_char(&prev_ctx).is_empty() {
+            if let Some(cross_pfx) =
+                crate::router::neural_reranker::get_committed_context(self as *const Self as usize)
+            {
+                prev_ctx = cross_pfx;
+            }
+        }
+        let next_end = (end + 2).min(self.sentence_chars.len());
+        let next_ctx: String = self.sentence_chars[end..next_end].join("");
+        (prev_ctx, next_ctx)
     }
 
     pub fn record_revision(&mut self, bopomofo: &str, rejected: &str, accepted: &str, prev_context: &str, next_context: &str) {
@@ -33750,5 +33763,69 @@ mod tests {
             crate::router::neural_reranker::get_committed_context(eng_id),
             None
         );
+    }
+
+    #[test]
+    fn test_explicit_only_personal_adaptation_std_hsu_and_cross_sentence_261221() {
+        let data_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("ruhi_lexicon")
+            .join("data");
+        if !data_dir.join("lexicon_core.tsv").exists() {
+            return;
+        }
+        let tmp_path = std::env::temp_dir().join(format!(
+            "ruhi_step3_explicit_{}.tsv",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp_path);
+
+        let mut engine = RuhiEngine::new();
+        let _ = engine
+            .lexicon
+            .load_tsv_direct(data_dir.join("lexicon_core.tsv").to_str().unwrap(), "core");
+        engine.bind_user_cache_lm_path(&tmp_path);
+        engine.set_recent_cache_enabled(true);
+
+        // 1. Passive unedited commit NEVER writes P or L2/R2 entries
+        engine.record_committed("今天天氣真好");
+        engine.flush_user_cache_lm();
+        if tmp_path.exists() {
+            let content = std::fs::read_to_string(&tmp_path).unwrap_or_default();
+            assert!(!content.contains("\nP\t") && !content.starts_with("P\t"));
+            assert!(!content.contains("\nL2\t") && !content.contains("\nR2\t"));
+        }
+
+        // 2. Explicit multi-char correction in Hsu & Standard modes persists P and wins immediately on next sentence
+        for kb_mode in ["hsu", "standard"] {
+            engine.keyboard_mode = kb_mode.to_string();
+            engine.record_revision("ㄧㄐ", "已極", "以及", "", "");
+            let snap = crate::router::cache_lm::snapshot_if_non_empty(
+                engine.transitions.cache_lm_key(),
+            )
+            .expect("explicit multi-char pair must be recorded");
+            let mut dag = std::collections::HashMap::new();
+            dag.insert(
+                0,
+                vec![
+                    crate::router::lattice::LatticeNode::new(0, 2, "以及", 350, ""),
+                    crate::router::lattice::LatticeNode::new(0, 2, "已極", 780, ""),
+                ],
+            );
+            assert!(
+                snap.score_edge_with_span("", "以及", 0, 2, 2, &dag)
+                    > snap.score_edge_with_span("", "已極", 0, 2, 2, &dag),
+                "mode={kb_mode}: explicit pair must boost 以及 over 已極"
+            );
+        }
+
+        // 3. Cross-sentence surrounding context fallback on start==0 revision
+        engine.sentence_chars = vec!["她".to_string()];
+        engine.set_surrounding_context("我的太太吳玟蓉，");
+        let (prev_ctx, next_ctx) = engine.build_revision_contexts(0, 1);
+        assert!(prev_ctx.ends_with("吳玟蓉，"), "unexpected prev_ctx={prev_ctx}");
+        assert!(next_ctx.is_empty());
+
+        let _ = std::fs::remove_file(&tmp_path);
     }
 }

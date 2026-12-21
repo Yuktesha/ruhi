@@ -2180,14 +2180,33 @@ pub fn rerank_nbest_if_enabled_with_context(
         return None;
     }
 
+    let span_peers: Option<std::collections::HashMap<(usize, usize), Vec<&str>>> =
+        if cache_lm_snap.is_some() && active_indices.len() >= 2 {
+            let mut m: std::collections::HashMap<(usize, usize), Vec<&str>> =
+                std::collections::HashMap::new();
+            for &ci in &active_indices {
+                for n in &candidates[ci].0 {
+                    let list = m.entry((n.start_idx, n.end_idx)).or_default();
+                    let w = n.word.as_str();
+                    if !list.iter().any(|&x| x == w) {
+                        list.push(w);
+                    }
+                }
+            }
+            Some(m)
+        } else {
+            None
+        };
+
     let mut best_pos = 0usize;
     let mut best_idx = active_indices[0];
     let mut best_total = f64::NEG_INFINITY;
     let mut pass1_totals: Vec<f64> = Vec::with_capacity(active_indices.len());
     for (pos, (&cand_idx, &nl_sc)) in active_indices.iter().zip(neural_scores.iter()).enumerate() {
         let disc_d = discourse_deltas.and_then(|v| v.get(cand_idx).copied()).unwrap_or(0.0);
-        let cache_d = cache_lm_snap
-            .map_or(0.0, |clm| clm.score_sentence(&candidates[cand_idx].0, prefix_word));
+        let cache_d = cache_lm_snap.map_or(0.0, |clm| {
+            clm.score_sentence_with_peers(&candidates[cand_idx].0, prefix_word, span_peers.as_ref())
+        });
         let topic_d = topic_cache_snap
             .map_or(0.0, |tc| tc.score_sentence(&candidates[cand_idx].0));
         let total = if nl_sc.is_finite() {
@@ -2280,12 +2299,37 @@ pub fn rerank_nbest_if_enabled_with_context(
                     let best_disc = discourse_deltas
                         .and_then(|v| v.get(best_idx).copied())
                         .unwrap_or(0.0);
-                    let best_cache = cache_lm_snap
-                        .map_or(0.0, |clm| clm.score_sentence(&candidates[best_idx].0, prefix_word));
+                    let pair_peers: Option<std::collections::HashMap<(usize, usize), Vec<&str>>> =
+                        if cache_lm_snap.is_some() {
+                            let mut m: std::collections::HashMap<(usize, usize), Vec<&str>> =
+                                std::collections::HashMap::new();
+                            for n in candidates[best_idx].0.iter().chain(recomb_nodes.iter()) {
+                                let list = m.entry((n.start_idx, n.end_idx)).or_default();
+                                let w = n.word.as_str();
+                                if !list.iter().any(|&x| x == w) {
+                                    list.push(w);
+                                }
+                            }
+                            Some(m)
+                        } else {
+                            None
+                        };
+                    let best_cache = cache_lm_snap.map_or(0.0, |clm| {
+                        clm.score_sentence_with_peers(
+                            &candidates[best_idx].0,
+                            prefix_word,
+                            pair_peers.as_ref(),
+                        )
+                    });
                     let best_topic = topic_cache_snap
                         .map_or(0.0, |tc| tc.score_sentence(&candidates[best_idx].0));
-                    let recomb_cache = cache_lm_snap
-                        .map_or(0.0, |clm| clm.score_sentence(&recomb_nodes, prefix_word));
+                    let recomb_cache = cache_lm_snap.map_or(0.0, |clm| {
+                        clm.score_sentence_with_peers(
+                            &recomb_nodes,
+                            prefix_word,
+                            pair_peers.as_ref(),
+                        )
+                    });
                     let recomb_topic = topic_cache_snap
                         .map_or(0.0, |tc| tc.score_sentence(&recomb_nodes));
                     let recomb_disc = if discourse_deltas.is_some()

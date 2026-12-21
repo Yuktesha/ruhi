@@ -31,7 +31,16 @@ const BIGRAM_POS_CAP: f64 = 8.0;
 const BIGRAM_NEG_DELTA: f64 = -3.0;
 const BIGRAM_NEG_CAP: f64 = -6.0;
 
-const EDGE_TOTAL_CLAMP: f64 = 18.0;
+const BIGRAM2_POS_DELTA: f64 = 6.0;
+const BIGRAM2_POS_CAP: f64 = 10.0;
+const BIGRAM2_NEG_DELTA: f64 = -5.0;
+const BIGRAM2_NEG_CAP: f64 = -9.0;
+
+const PAIR_POS_DELTA: f64 = 5.5;
+const PAIR_POS_CAP: f64 = 10.0;
+const PAIR_NEG_CAP: f64 = -10.0;
+
+const EDGE_TOTAL_CLAMP: f64 = 24.0;
 const SENTENCE_TOTAL_CLAMP: f64 = 32.0;
 const MAX_ENTRIES_PER_TABLE: usize = 2048;
 const MAX_RECENT_WORDS: usize = 256;
@@ -63,7 +72,11 @@ struct CacheLmTables {
     trigrams: HashMap<(String, String, String), CacheEntry>,
     left_bigrams: HashMap<(String, String), CacheEntry>,
     right_bigrams: HashMap<(String, String), CacheEntry>,
+    left_bigrams2: HashMap<(String, String), CacheEntry>,
+    right_bigrams2: HashMap<(String, String), CacheEntry>,
+    explicit_pairs: HashMap<(String, String), CacheEntry>,
     known_words: HashSet<String>,
+    pair_words: HashSet<String>,
     recent_words: HashMap<String, RecentWordEntry>,
 }
 
@@ -118,6 +131,40 @@ pub fn first_cjk_char(s: &str) -> String {
         .find(|&c| is_cjk_char(c))
         .map(|c| c.to_string())
         .unwrap_or_default()
+}
+
+#[inline]
+pub fn last_two_cjk_chars(s: &str) -> String {
+    let mut rev: Vec<char> = s.chars().rev().filter(|&c| is_cjk_char(c)).take(2).collect();
+    if rev.len() < 2 {
+        return String::new();
+    }
+    rev.reverse();
+    rev.into_iter().collect()
+}
+
+#[inline]
+pub fn first_two_cjk_chars(s: &str) -> String {
+    let chars: Vec<char> = s.chars().filter(|&c| is_cjk_char(c)).take(2).collect();
+    if chars.len() < 2 {
+        return String::new();
+    }
+    chars.into_iter().collect()
+}
+
+#[inline]
+pub fn is_valid_pair_word(s: &str) -> bool {
+    let mut cnt = 0usize;
+    for c in s.chars() {
+        if !is_cjk_char(c) {
+            return false;
+        }
+        cnt += 1;
+        if cnt > 4 {
+            return false;
+        }
+    }
+    cnt >= 2
 }
 
 #[inline]
@@ -220,8 +267,12 @@ impl ContextualCacheLm {
         prune_table(&mut self.tables.trigrams, now_secs, |k| k.1.clone());
         prune_table(&mut self.tables.left_bigrams, now_secs, |k| k.1.clone());
         prune_table(&mut self.tables.right_bigrams, now_secs, |k| k.0.clone());
+        prune_table(&mut self.tables.left_bigrams2, now_secs, |k| k.1.clone());
+        prune_table(&mut self.tables.right_bigrams2, now_secs, |k| k.0.clone());
+        prune_table(&mut self.tables.explicit_pairs, now_secs, |k| k.1.clone());
 
         self.tables.known_words.clear();
+        self.tables.pair_words.clear();
         for (_, w, _) in self.tables.trigrams.keys() {
             self.tables.known_words.insert(w.clone());
         }
@@ -230,6 +281,18 @@ impl ContextualCacheLm {
         }
         for (w, _) in self.tables.right_bigrams.keys() {
             self.tables.known_words.insert(w.clone());
+        }
+        for (_, w) in self.tables.left_bigrams2.keys() {
+            self.tables.known_words.insert(w.clone());
+        }
+        for (w, _) in self.tables.right_bigrams2.keys() {
+            self.tables.known_words.insert(w.clone());
+        }
+        for (rej, acc) in self.tables.explicit_pairs.keys() {
+            self.tables.known_words.insert(rej.clone());
+            self.tables.known_words.insert(acc.clone());
+            self.tables.pair_words.insert(rej.clone());
+            self.tables.pair_words.insert(acc.clone());
         }
         if self.tables.recent_words.len() > MAX_RECENT_WORDS {
             let mut ranked: Vec<(String, f64, u64)> = self
@@ -307,6 +370,67 @@ impl ContextualCacheLm {
         }
     }
 
+    fn record_context2_with_deltas(
+        &mut self,
+        left2: &str,
+        word: &str,
+        right2: &str,
+        delta: f64,
+        now_secs: u64,
+    ) {
+        if !is_valid_cjk_word(word) {
+            return;
+        }
+        if left2.chars().count() == 2 {
+            apply_delta(
+                &mut self.tables.left_bigrams2,
+                (left2.to_string(), word.to_string()),
+                delta,
+                BIGRAM2_POS_CAP,
+                BIGRAM2_NEG_CAP,
+                now_secs,
+            );
+        }
+        if right2.chars().count() == 2 {
+            apply_delta(
+                &mut self.tables.right_bigrams2,
+                (word.to_string(), right2.to_string()),
+                delta,
+                BIGRAM2_POS_CAP,
+                BIGRAM2_NEG_CAP,
+                now_secs,
+            );
+        }
+    }
+
+    fn record_explicit_pair(&mut self, rejected: &str, accepted: &str, now_secs: u64) -> bool {
+        if rejected == accepted || !is_valid_pair_word(rejected) || !is_valid_pair_word(accepted) {
+            return false;
+        }
+        self.tables
+            .explicit_pairs
+            .remove(&(accepted.to_string(), rejected.to_string()));
+        apply_delta(
+            &mut self.tables.explicit_pairs,
+            (rejected.to_string(), accepted.to_string()),
+            PAIR_POS_DELTA,
+            PAIR_POS_CAP,
+            0.0,
+            now_secs,
+        );
+        true
+    }
+
+    fn is_explicitly_suppressed(&self, word: &str, now_secs: u64) -> bool {
+        if !self.tables.pair_words.contains(word) {
+            return false;
+        }
+        self.tables
+            .explicit_pairs
+            .iter()
+            .any(|((rej, _acc), entry)| rej == word && decayed_strength(entry, now_secs) > 0.5)
+    }
+
     fn record_correction(
         &mut self,
         prev_ctx: &str,
@@ -319,10 +443,14 @@ impl ContextualCacheLm {
             return;
         }
         let evicted_recent = self.tables.recent_words.remove(rejected).is_some();
+        let pair_recorded = self.record_explicit_pair(rejected, accepted, now_secs);
         let left_ch = last_cjk_char(prev_ctx);
         let right_ch = first_cjk_char(next_ctx);
-        if left_ch.is_empty() && right_ch.is_empty() {
-            if evicted_recent {
+        let left2 = last_two_cjk_chars(prev_ctx);
+        let right2 = first_two_cjk_chars(next_ctx);
+        let has_ctx = !left_ch.is_empty() || !right_ch.is_empty();
+        if !has_ctx {
+            if evicted_recent || pair_recorded {
                 self.dirty = true;
                 self.rebuild_known_words_and_snapshot(now_secs);
             }
@@ -344,6 +472,8 @@ impl ContextualCacheLm {
             BIGRAM_NEG_DELTA,
             now_secs,
         );
+        self.record_context2_with_deltas(&left2, accepted, &right2, BIGRAM2_POS_DELTA, now_secs);
+        self.record_context2_with_deltas(&left2, rejected, &right2, BIGRAM2_NEG_DELTA, now_secs);
         self.dirty = true;
         self.rebuild_known_words_and_snapshot(now_secs);
     }
@@ -396,6 +526,9 @@ impl ContextualCacheLm {
             } else {
                 String::new()
             };
+            if self.record_explicit_pair(&raw_span, &cor_span, now_secs) {
+                mutated = true;
+            }
             if left_ch.is_empty() && right_ch.is_empty() {
                 continue;
             }
@@ -416,6 +549,18 @@ impl ContextualCacheLm {
                 BIGRAM_NEG_DELTA,
                 now_secs,
             );
+            let left2 = if s >= 2 && is_cjk_char(cor_chars[s - 2]) && is_cjk_char(cor_chars[s - 1]) {
+                cor_chars[s - 2..s].iter().collect()
+            } else {
+                String::new()
+            };
+            let right2 = if e + 2 <= n && is_cjk_char(cor_chars[e]) && is_cjk_char(cor_chars[e + 1]) {
+                cor_chars[e..e + 2].iter().collect()
+            } else {
+                String::new()
+            };
+            self.record_context2_with_deltas(&left2, &cor_span, &right2, BIGRAM2_POS_DELTA, now_secs);
+            self.record_context2_with_deltas(&left2, &raw_span, &right2, BIGRAM2_NEG_DELTA, now_secs);
 
             // 若正確區段採單字切分（如「舊址」->「就 + 只」），補齊內部字元步驟轉移支持
             for k in s..e {
@@ -536,6 +681,21 @@ impl ContextualCacheLm {
                         .right_bigrams
                         .insert((word.to_string(), right.to_string()), entry);
                 }
+                "L2" if left.chars().count() == 2 => {
+                    self.tables
+                        .left_bigrams2
+                        .insert((left.to_string(), word.to_string()), entry);
+                }
+                "R2" if right.chars().count() == 2 => {
+                    self.tables
+                        .right_bigrams2
+                        .insert((word.to_string(), right.to_string()), entry);
+                }
+                "P" if strength > 0.0 && is_valid_pair_word(left) && is_valid_pair_word(word) => {
+                    self.tables
+                        .explicit_pairs
+                        .insert((left.to_string(), word.to_string()), entry);
+                }
                 _ => {}
             }
         }
@@ -585,6 +745,33 @@ impl ContextualCacheLm {
             buf.push_str(&format!(
                 "R\t\t{}\t{}\t{:.4}\t{}\t{}\n",
                 w, r, e.strength, e.last_ts, e.hits
+            ));
+        }
+
+        let mut l2_rows: Vec<_> = self.tables.left_bigrams2.iter().collect();
+        l2_rows.sort_by(|a, b| a.0.cmp(b.0));
+        for ((l2, w), e) in l2_rows {
+            buf.push_str(&format!(
+                "L2\t{}\t{}\t\t{:.4}\t{}\t{}\n",
+                l2, w, e.strength, e.last_ts, e.hits
+            ));
+        }
+
+        let mut r2_rows: Vec<_> = self.tables.right_bigrams2.iter().collect();
+        r2_rows.sort_by(|a, b| a.0.cmp(b.0));
+        for ((w, r2), e) in r2_rows {
+            buf.push_str(&format!(
+                "R2\t\t{}\t{}\t{:.4}\t{}\t{}\n",
+                w, r2, e.strength, e.last_ts, e.hits
+            ));
+        }
+
+        let mut p_rows: Vec<_> = self.tables.explicit_pairs.iter().collect();
+        p_rows.sort_by(|a, b| a.0.cmp(b.0));
+        for ((rej, acc), e) in p_rows {
+            buf.push_str(&format!(
+                "P\t{}\t{}\t\t{:.4}\t{}\t{}\n",
+                rej, acc, e.strength, e.last_ts, e.hits
             ));
         }
 
@@ -645,11 +832,44 @@ impl ContextualCacheLm {
 }
 
 impl CacheLmSnapshot {
-    /// 於單一 Viterbi 轉移邊上計算語境化 Cache LM 強化／懲罰總分，夾限至 `[-18.0, +18.0]`
-    pub fn score_edge(
+    fn score_pair_against_peers<I, S>(&self, curr_word: &str, peers: I) -> f64
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        if !self.tables.pair_words.contains(curr_word) {
+            return 0.0;
+        }
+        let mut bonus = 0.0;
+        for p in peers {
+            let pw = p.as_ref();
+            if pw == curr_word {
+                continue;
+            }
+            if let Some(entry) = self
+                .tables
+                .explicit_pairs
+                .get(&(pw.to_string(), curr_word.to_string()))
+            {
+                bonus += decayed_strength(entry, self.now_secs);
+            }
+            if let Some(entry) = self
+                .tables
+                .explicit_pairs
+                .get(&(curr_word.to_string(), pw.to_string()))
+            {
+                bonus -= decayed_strength(entry, self.now_secs);
+            }
+        }
+        bonus.clamp(PAIR_NEG_CAP, PAIR_POS_CAP)
+    }
+
+    /// 於單一 Viterbi 轉移邊上計算語境化 Cache LM（含 `L2`/`R2` 兩字上下文與同跨距競品閘門之 `P` 明確修正對），夾限至 `[-24.0, +24.0]`
+    pub fn score_edge_with_span(
         &self,
-        prev_word: &str,
+        prev_ctx: &str,
         curr_word: &str,
+        start_idx: usize,
         end_idx: usize,
         n_syllables: usize,
         dag: &HashMap<usize, Vec<LatticeNode>>,
@@ -657,7 +877,8 @@ impl CacheLmSnapshot {
         if !self.tables.known_words.contains(curr_word) {
             return 0.0;
         }
-        let left_ch = last_cjk_char(prev_word);
+        let left_ch = last_cjk_char(prev_ctx);
+        let left2 = last_two_cjk_chars(prev_ctx);
         let mut score = 0.0;
 
         if !left_ch.is_empty() {
@@ -669,9 +890,19 @@ impl CacheLmSnapshot {
                 score += decayed_strength(entry, self.now_secs);
             }
         }
+        if !left2.is_empty() {
+            if let Some(entry) = self
+                .tables
+                .left_bigrams2
+                .get(&(left2, curr_word.to_string()))
+            {
+                score += decayed_strength(entry, self.now_secs);
+            }
+        }
 
-        // 收集右鄰音節邊界上具競爭力之首漢字（去重），另於句尾納入空字串錨點
+        // 收集右鄰音節邊界上具競爭力之首一／二漢字（去重），另於句尾納入空字串錨點
         let mut cand_rights: Vec<String> = Vec::new();
+        let mut cand_rights2: Vec<String> = Vec::new();
         if let Some(right_nodes) = dag.get(&end_idx) {
             for m in right_nodes {
                 if m.weight < COMPETITIVE_RIGHT_MIN_WEIGHT {
@@ -680,6 +911,10 @@ impl CacheLmSnapshot {
                 let rc = first_cjk_char(&m.word);
                 if !rc.is_empty() && !cand_rights.iter().any(|x| x == &rc) {
                     cand_rights.push(rc);
+                }
+                let rc2 = first_two_cjk_chars(&m.word);
+                if !rc2.is_empty() && !cand_rights2.iter().any(|x| x == &rc2) {
+                    cand_rights2.push(rc2);
                 }
             }
         }
@@ -715,6 +950,19 @@ impl CacheLmSnapshot {
                 }
             }
         }
+        let mut best_rb2: Option<f64> = None;
+        for rc2 in &cand_rights2 {
+            if let Some(entry) = self
+                .tables
+                .right_bigrams2
+                .get(&(curr_word.to_string(), rc2.clone()))
+            {
+                let val = decayed_strength(entry, self.now_secs);
+                if best_rb2.map_or(true, |b| val.abs() > b.abs()) {
+                    best_rb2 = Some(val);
+                }
+            }
+        }
 
         if let Some(t) = best_tri {
             score += t;
@@ -722,62 +970,146 @@ impl CacheLmSnapshot {
         if let Some(rb) = best_rb {
             score += rb;
         }
+        if let Some(rb2) = best_rb2 {
+            score += rb2;
+        }
+        if self.tables.pair_words.contains(curr_word) {
+            if let Some(span_nodes) = dag.get(&start_idx) {
+                let peers = span_nodes
+                    .iter()
+                    .filter(|m| m.end_idx == end_idx && m.word != curr_word)
+                    .map(|m| m.word.as_str());
+                score += self.score_pair_against_peers(curr_word, peers);
+            }
+        }
 
         score.clamp(-EDGE_TOTAL_CLAMP, EDGE_TOTAL_CLAMP)
     }
 
-    /// 計算整條候選路徑之精確語境 Cache LM 保護總分（供神經重排序後防覆寫使用），限幅於 `[-32.0, +32.0]`
-    pub fn score_sentence(&self, nodes: &[LatticeNode], prefix_word: Option<&str>) -> f64 {
-        let mut total = 0.0;
-        for (idx, node) in nodes.iter().enumerate() {
-            if !self.tables.known_words.contains(&node.word) {
-                continue;
-            }
-            let prev_w = if idx == 0 {
-                prefix_word
-                    .and_then(|p| p.rsplit('\t').next())
-                    .unwrap_or("")
-            } else {
-                nodes[idx - 1].word.as_str()
-            };
-            let left_ch = last_cjk_char(prev_w);
-            let right_ch = if idx + 1 < nodes.len() {
-                first_cjk_char(&nodes[idx + 1].word)
-            } else {
-                String::new()
-            };
+    /// 於單一 Viterbi 轉移邊上計算語境化 Cache LM 強化／懲罰總分，夾限至 `[-24.0, +24.0]`
+    pub fn score_edge(
+        &self,
+        prev_word: &str,
+        curr_word: &str,
+        end_idx: usize,
+        n_syllables: usize,
+        dag: &HashMap<usize, Vec<LatticeNode>>,
+    ) -> f64 {
+        self.score_edge_with_span(prev_word, curr_word, usize::MAX, end_idx, n_syllables, dag)
+    }
 
-            let mut node_score = 0.0;
-            if !left_ch.is_empty() {
-                if let Some(entry) = self
-                    .tables
-                    .left_bigrams
-                    .get(&(left_ch.clone(), node.word.clone()))
-                {
-                    node_score += decayed_strength(entry, self.now_secs);
+    /// 計算整條候選路徑之精確語境 Cache LM 保護總分（含跨詞邊界 `L2`/`R2` 與同跨距競品閘門之 `P`），限幅於 `[-32.0, +32.0]`
+    pub fn score_sentence_with_peers(
+        &self,
+        nodes: &[LatticeNode],
+        prefix_word: Option<&str>,
+        span_peers: Option<&HashMap<(usize, usize), Vec<&str>>>,
+    ) -> f64 {
+        let pfx = prefix_word
+            .and_then(|p| p.rsplit('\t').next())
+            .unwrap_or("");
+        let mut node_cjk_lens: Vec<usize> = Vec::with_capacity(nodes.len());
+        let mut full_cjk: Vec<char> = pfx.chars().filter(|&c| is_cjk_char(c)).collect();
+        let pfx_len = full_cjk.len();
+        for node in nodes {
+            let mut cnt = 0usize;
+            for c in node.word.chars() {
+                if is_cjk_char(c) {
+                    full_cjk.push(c);
+                    cnt += 1;
                 }
             }
-            if !left_ch.is_empty() || !right_ch.is_empty() {
-                if let Some(entry) = self.tables.trigrams.get(&(
-                    left_ch,
-                    node.word.clone(),
-                    right_ch.clone(),
-                )) {
-                    node_score += decayed_strength(entry, self.now_secs);
+            node_cjk_lens.push(cnt);
+        }
+
+        let mut total = 0.0;
+        let mut cur_off = pfx_len;
+        for (idx, node) in nodes.iter().enumerate() {
+            let nlen = node_cjk_lens[idx];
+            let next_off = cur_off + nlen;
+            if self.tables.known_words.contains(&node.word) {
+                let left_ch = if cur_off >= 1 {
+                    full_cjk[cur_off - 1].to_string()
+                } else {
+                    String::new()
+                };
+                let left2 = if cur_off >= 2 {
+                    full_cjk[cur_off - 2..cur_off].iter().collect()
+                } else {
+                    String::new()
+                };
+                let right_ch = if next_off < full_cjk.len() {
+                    full_cjk[next_off].to_string()
+                } else {
+                    String::new()
+                };
+                let right2 = if next_off + 2 <= full_cjk.len() {
+                    full_cjk[next_off..next_off + 2].iter().collect()
+                } else {
+                    String::new()
+                };
+
+                let mut node_score = 0.0;
+                if !left_ch.is_empty() {
+                    if let Some(entry) = self
+                        .tables
+                        .left_bigrams
+                        .get(&(left_ch.clone(), node.word.clone()))
+                    {
+                        node_score += decayed_strength(entry, self.now_secs);
+                    }
                 }
-            }
-            if !right_ch.is_empty() {
-                if let Some(entry) = self
-                    .tables
-                    .right_bigrams
-                    .get(&(node.word.clone(), right_ch))
-                {
-                    node_score += decayed_strength(entry, self.now_secs);
+                if !left2.is_empty() {
+                    if let Some(entry) = self
+                        .tables
+                        .left_bigrams2
+                        .get(&(left2, node.word.clone()))
+                    {
+                        node_score += decayed_strength(entry, self.now_secs);
+                    }
                 }
+                if !left_ch.is_empty() || !right_ch.is_empty() {
+                    if let Some(entry) = self.tables.trigrams.get(&(
+                        left_ch,
+                        node.word.clone(),
+                        right_ch.clone(),
+                    )) {
+                        node_score += decayed_strength(entry, self.now_secs);
+                    }
+                }
+                if !right_ch.is_empty() {
+                    if let Some(entry) = self
+                        .tables
+                        .right_bigrams
+                        .get(&(node.word.clone(), right_ch))
+                    {
+                        node_score += decayed_strength(entry, self.now_secs);
+                    }
+                }
+                if !right2.is_empty() {
+                    if let Some(entry) = self
+                        .tables
+                        .right_bigrams2
+                        .get(&(node.word.clone(), right2))
+                    {
+                        node_score += decayed_strength(entry, self.now_secs);
+                    }
+                }
+                if let Some(peers_map) = span_peers {
+                    if let Some(peers) = peers_map.get(&(node.start_idx, node.end_idx)) {
+                        node_score += self.score_pair_against_peers(&node.word, peers.iter().copied());
+                    }
+                }
+                total += node_score.clamp(-EDGE_TOTAL_CLAMP, EDGE_TOTAL_CLAMP);
             }
-            total += node_score.clamp(-EDGE_TOTAL_CLAMP, EDGE_TOTAL_CLAMP);
+            cur_off = next_off;
         }
         total.clamp(-SENTENCE_TOTAL_CLAMP, SENTENCE_TOTAL_CLAMP)
+    }
+
+    /// 計算整條候選路徑之精確語境 Cache LM 保護總分（供神經重排序後防覆寫使用），限幅於 `[-32.0, +32.0]`
+    pub fn score_sentence(&self, nodes: &[LatticeNode], prefix_word: Option<&str>) -> f64 {
+        self.score_sentence_with_peers(nodes, prefix_word, None)
     }
 }
 
@@ -885,6 +1217,10 @@ pub fn record_recent_words_for_key(
         let mut mutated = false;
         for (word, bpm_hc, hsu_hc) in items {
             if !is_valid_recent_cjk_word(word) || (bpm_hc.is_empty() && hsu_hc.is_empty()) {
+                continue;
+            }
+            // 防自毒：若使用者曾明確將此詞改選排除，被動送出絕不得重新寫回 recent_words
+            if lm.is_explicitly_suppressed(word, now_secs) {
                 continue;
             }
             if let Some(old) = lm.tables.recent_words.get_mut(word) {
@@ -1374,6 +1710,91 @@ mod tests {
 
         remove_key(key);
         remove_key(key_reloaded);
+        let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn test_explicit_pairs_context2_suppression_and_roundtrip_261221() {
+        let key = 0xDEAD_BEEF_0021usize;
+        remove_key(key);
+        let tmp = std::env::temp_dir().join(format!("ruhi_cache_lm_step3_{}.tsv", std::process::id()));
+        let _ = fs::remove_file(&tmp);
+        bind_path_for_key(key, &tmp);
+        let t0 = current_unix_secs();
+
+        // 1. Standalone multi-char explicit pair (empty prev/next context) records P and blocks passive poisoning
+        record_correction_for_key(key, "", "已極", "以及", "", t0);
+        record_recent_words_for_key(
+            key,
+            &[("已極".to_string(), "ㄧㄐ".to_string(), "ej".to_string())],
+            t0 + 2,
+        );
+        let hits_after_passive =
+            lookup_recent_headcodes_for_key(key, &["ㄧㄐ".to_string()], 2, t0 + 3);
+        assert!(
+            !hits_after_passive.iter().any(|(w, _)| w == "已極"),
+            "explicitly suppressed word must never re-enter recent_words from passive commit"
+        );
+
+        // 2. Peer-gated scoring: positive only when competing peer exists at the same span
+        let snap = snapshot_if_non_empty(key).unwrap();
+        let mut dag = HashMap::new();
+        dag.insert(
+            0,
+            vec![
+                LatticeNode::new(0, 2, "以及", 350, ""),
+                LatticeNode::new(0, 2, "已極", 780, ""),
+            ],
+        );
+        let s_acc = snap.score_edge_with_span("", "以及", 0, 2, 2, &dag);
+        let s_rej = snap.score_edge_with_span("", "已極", 0, 2, 2, &dag);
+        assert!(s_acc > 0.0 && s_rej < 0.0, "expected peer-gated +/- pair delta, got {s_acc}/{s_rej}");
+
+        let mut dag_no_peer = HashMap::new();
+        dag_no_peer.insert(0, vec![LatticeNode::new(0, 2, "以及", 350, "")]);
+        assert_eq!(snap.score_edge_with_span("", "以及", 0, 2, 2, &dag_no_peer), 0.0);
+
+        // 3. Single-char explicit correction records L2/R2 context, NEVER context-free P
+        record_correction_for_key(key, "沒人", "裡", "理", "我", t0 + 5);
+        let snap2 = snapshot_if_non_empty(key).unwrap();
+        assert!(
+            !snap2.tables.explicit_pairs.contains_key(&("裡".to_string(), "理".to_string())),
+            "single-char correction must NEVER enter context-free explicit_pairs"
+        );
+        let nodes_hit = vec![
+            LatticeNode::new(0, 1, "沒", 400, ""),
+            LatticeNode::new(1, 2, "人", 400, ""),
+            LatticeNode::new(2, 3, "理", 400, ""),
+            LatticeNode::new(3, 4, "我", 400, ""),
+        ];
+        let nodes_miss = vec![
+            LatticeNode::new(0, 1, "家", 400, ""),
+            LatticeNode::new(1, 2, "人", 400, ""),
+            LatticeNode::new(2, 3, "理", 400, ""),
+            LatticeNode::new(3, 4, "我", 400, ""),
+        ];
+        assert!(
+            snap2.score_sentence(&nodes_hit, None) > snap2.score_sentence(&nodes_miss, None),
+            "2-char cross-node context L2=(沒人, 理) must beat unrelated (家人, 理)"
+        );
+
+        // 4. TSV roundtrip preserves P, L2, R2
+        flush_if_dirty_for_key(key);
+        let key2 = 0xDEAD_BEEF_0022usize;
+        remove_key(key2);
+        bind_path_for_key(key2, &tmp);
+        let reloaded = snapshot_if_non_empty(key2).unwrap();
+        assert!(reloaded.tables.explicit_pairs.contains_key(&("已極".to_string(), "以及".to_string())));
+        assert!(reloaded.tables.left_bigrams2.contains_key(&("沒人".to_string(), "理".to_string())));
+
+        // 5. 1-click reversal immediately flips explicit_pairs direction
+        record_correction_for_key(key2, "", "以及", "已極", "", t0 + 10);
+        let flipped = snapshot_if_non_empty(key2).unwrap();
+        assert!(flipped.tables.explicit_pairs.contains_key(&("以及".to_string(), "已極".to_string())));
+        assert!(!flipped.tables.explicit_pairs.contains_key(&("已極".to_string(), "以及".to_string())));
+
+        remove_key(key);
+        remove_key(key2);
         let _ = fs::remove_file(&tmp);
     }
 }
