@@ -41,6 +41,7 @@ fn default_chinese_mode() -> String {
 
 fn normalize_android_chinese_mode(raw: &str) -> String {
     match RuhiEngine::normalize_keyboard_mode(raw).as_str() {
+        "auto" => "auto".to_string(),
         "standard" => "standard".to_string(),
         "et26" => "et26".to_string(),
         "pinyin" => "pinyin".to_string(),
@@ -217,6 +218,8 @@ pub struct RuhiSessionConfig {
     #[serde(default)]
     pub auto_live_headcode_candidates: bool,
     #[serde(default)]
+    pub auto_prefer_standard: bool,
+    #[serde(default)]
     pub homocode_mixed_tracks: Vec<ruhi::router::homocode_lattice::TrackConfigEntry>,
 }
 
@@ -260,6 +263,7 @@ impl Default for RuhiSessionConfig {
             backspace_mode: default_backspace_mode(),
             fullwidth_mode: false,
             auto_live_headcode_candidates: false,
+            auto_prefer_standard: false,
             homocode_mixed_tracks: Vec::new(),
         }
     }
@@ -359,6 +363,7 @@ pub struct RuhiSession {
     last_status_message: String,
     last_recompute_rescue: Option<SessionEditorSnapshot>,
     auto_live_headcode_candidates: bool,
+    auto_prefer_standard: bool,
     live_hc_active: bool,
     live_hc_candidates: Vec<String>,
     live_hc_idx: usize,
@@ -525,17 +530,23 @@ impl RuhiSession {
                 engine.set_keyboard_mode("english");
                 engine.last_keyboard_mode = chinese_mode;
             } else {
-                let active_cn = if matches!(init_norm.as_str(), "standard" | "et26" | "pinyin")
-                    && chinese_mode == "hsu"
-                {
-                    init_norm
-                } else {
-                    chinese_mode
-                };
+                let active_cn =
+                    if matches!(init_norm.as_str(), "auto" | "standard" | "et26" | "pinyin")
+                        && chinese_mode == "hsu"
+                    {
+                        init_norm
+                    } else {
+                        chinese_mode
+                    };
                 engine.set_enabled_keyboard_modes(vec![active_cn.clone(), "english".to_string()]);
                 engine.set_keyboard_mode(&active_cn);
                 engine.last_keyboard_mode = "english".to_string();
             }
+        }
+        if RuhiEngine::normalize_keyboard_mode(&engine.keyboard_mode) == "auto"
+            && config.auto_prefer_standard
+        {
+            engine.set_auto_prefer_standard(true);
         }
 
         let punct_mode = normalize_punct_mode(&config.punctuation_commit_mode);
@@ -591,6 +602,7 @@ impl RuhiSession {
             last_status_message: String::new(),
             last_recompute_rescue: None,
             auto_live_headcode_candidates: config.auto_live_headcode_candidates,
+            auto_prefer_standard: config.auto_prefer_standard,
             live_hc_active: false,
             live_hc_candidates: Vec::new(),
             live_hc_idx: 0,
@@ -682,6 +694,8 @@ impl RuhiSession {
         );
         self.korean_dubeolsik_enabled = is_korean_dubeolsik_layout(&config.korean_layout);
         self.auto_live_headcode_candidates = config.auto_live_headcode_candidates;
+        let prev_auto_pref = self.auto_prefer_standard;
+        self.auto_prefer_standard = config.auto_prefer_standard;
         if !self.auto_live_headcode_candidates {
             self.clear_live_hc();
         }
@@ -692,11 +706,12 @@ impl RuhiSession {
         #[cfg(target_os = "android")]
         {
             let force_reload = config.glm_reload_epoch != self.last_glm_reload_epoch;
+            // Android 行程內 CPU 採用多執行緒 NEON 雙向 L2R+R2L (rlnm_zh_tw / r2l)，跳過純純量 70M BiSem（保留給桌面 GPU 側車與未來行動端 GPU/Vulkan）
             let active = ruhi::router::neural_reranker::configure_in_process_from_data_dir(
                 std::path::Path::new(&self.data_dir),
                 config.enable_neural_reranker,
                 config.neural_reranker_lambda,
-                0.08,
+                0.0,
                 force_reload,
             );
             self.last_glm_reload_epoch = config.glm_reload_epoch;
@@ -785,6 +800,12 @@ impl RuhiSession {
                         .set_enabled_keyboard_modes(vec![chinese_mode, "english".to_string()]);
                 }
             }
+        }
+        if RuhiEngine::normalize_keyboard_mode(&self.engine.keyboard_mode) == "auto"
+            && (config.auto_prefer_standard != prev_auto_pref || config.auto_prefer_standard)
+        {
+            self.engine
+                .set_auto_prefer_standard(config.auto_prefer_standard);
         }
     }
 
@@ -5877,6 +5898,11 @@ impl RuhiSession {
         self.clear_live_hc();
         self.consolidate_engine_to_pending();
         let _ = self.engine.toggle_last_two_keyboard_modes();
+        if RuhiEngine::normalize_keyboard_mode(&self.engine.keyboard_mode) == "auto"
+            && self.auto_prefer_standard
+        {
+            self.engine.set_auto_prefer_standard(true);
+        }
         let resp = self.engine.build_response("switch_keyboard_mode", "");
         self.snapshot_from_response(&resp)
     }
@@ -5910,11 +5936,12 @@ impl RuhiSession {
                 self.engine.set_keyboard_mode(&target);
             }
         } else if target == "english" {
-            let cn_partner = if matches!(cur_norm.as_str(), "hsu" | "standard" | "et26" | "pinyin") {
-                cur_norm.clone()
-            } else {
-                normalize_android_chinese_mode(&self.engine.last_keyboard_mode)
-            };
+            let cn_partner =
+                if matches!(cur_norm.as_str(), "auto" | "hsu" | "standard" | "et26" | "pinyin") {
+                    cur_norm.clone()
+                } else {
+                    normalize_android_chinese_mode(&self.engine.last_keyboard_mode)
+                };
             if cur_norm != "english" {
                 self.consolidate_engine_to_pending();
             }
@@ -5935,6 +5962,11 @@ impl RuhiSession {
                 self.engine.set_keyboard_mode(&target_cn);
             }
             self.engine.last_keyboard_mode = "english".to_string();
+        }
+        if RuhiEngine::normalize_keyboard_mode(&self.engine.keyboard_mode) == "auto"
+            && self.auto_prefer_standard
+        {
+            self.engine.set_auto_prefer_standard(true);
         }
         let resp = self.engine.build_response("switch_keyboard_mode", "");
         self.snapshot_from_response(&resp)
@@ -9459,5 +9491,56 @@ pub(crate) mod tests {
         let updated_json = r#"{"chinese_keyboard_mode":"hsu","enable_neural_reranker":true,"glm_reload_epoch":7}"#;
         let cfg2: RuhiSessionConfig = serde_json::from_str(updated_json).unwrap();
         assert_eq!(cfg2.glm_reload_epoch, 7);
+    }
+
+    #[test]
+    fn test_android_two_mode_auto_with_prefer_standard_261222() {
+        let _guard = lock_test_runtime();
+        let Some(data_dir) = repo_data_dir() else {
+            return;
+        };
+        let tmp_dir = new_temp_user_dir("android_auto_prefer_std");
+        let mut cfg = RuhiSessionConfig::default();
+        cfg.user_data_dir = tmp_dir.to_string_lossy().to_string();
+        cfg.chinese_keyboard_mode = "auto".to_string();
+        cfg.initial_keyboard_mode = "auto".to_string();
+        cfg.enable_mixed_english = true;
+        cfg.auto_prefer_standard = true;
+        let mut sess = RuhiSession::new(&data_dir, cfg);
+        isolate_session_user_dir(&mut sess, &tmp_dir);
+
+        let init = sess.get_state();
+        assert_eq!(init.keyboard_mode, "auto");
+        assert_eq!(init.mode_badge, "通");
+        assert!(sess.engine.auto_prefer_standard);
+
+        let en = sess.toggle_mode();
+        assert_eq!(en.keyboard_mode, "english");
+        assert_eq!(en.mode_badge, "歐");
+
+        let back = sess.toggle_mode();
+        assert_eq!(back.keyboard_mode, "auto");
+        assert_eq!(back.mode_badge, "通");
+        assert!(sess.engine.auto_prefer_standard);
+
+        // Direct Daikien 1st-tone word (w0u  -> 天)
+        let _ = sess.reset();
+        let zh = type_chars(&mut sess, "w0u ");
+        assert_eq!(zh.composed, "天", "auto+prefer_standard Daikien w0u  failed: {:?}", zh.composed);
+
+        // Direct Daikien 1st-tone syllable (gj  -> 書)
+        let _ = sess.reset();
+        let shu = type_chars(&mut sess, "gj ");
+        assert_eq!(shu.composed, "書", "auto+prefer_standard Daikien gj  failed: {:?}", shu.composed);
+
+        // English words stay intact
+        for word in ["hello", "claude"] {
+            let _ = sess.reset();
+            let got = type_chars(&mut sess, word);
+            assert_eq!(got.composed, word, "auto+prefer_standard English {word:?} failed: {:?}", got.composed);
+        }
+
+        drop(sess);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

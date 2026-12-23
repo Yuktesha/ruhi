@@ -1,5 +1,7 @@
 package org.ruhos.ruhi.ime.ui
 
+import org.ruhos.ruhi.ime.config.RuhiImeSettings
+
 enum class SoftPanelMode {
   ALPHA,
   SYMBOLS,
@@ -53,12 +55,26 @@ data class SoftKeySpec(
   val isFunction: Boolean = false,
   val isLarge: Boolean = false,
   val isRepeatable: Boolean = false,
+  val useDiagonalCorners: Boolean = false,
+  val useQuadCorners: Boolean = false,
+  val highlightSubLabel: Boolean = false,
+  val opticalPadStartWeight: Float = 0f,
+  val opticalPadEndWeight: Float = 0f,
+)
+
+data class AutoKeycapFontSpec(
+  val enSp: Float,
+  val bopoSp: Float,
+  val toneSp: Float,
+  val neutralToneSp: Float,
 )
 
 data class SoftKeyboardGrid(
   val utilityRow: List<SoftKeySpec>,
   val mainRows: List<List<SoftKeySpec>>,
   val isFourAlphaRows: Boolean,
+  val rowStartSpacerWeights: List<Float> = emptyList(),
+  val rowEndSpacerWeights: List<Float> = emptyList(),
 )
 
 data class SoftKeyboardMetrics(
@@ -77,6 +93,7 @@ data class SoftKeyboardMetrics(
   val utilityFontSp: Float,
   val showKeyPreviewPopup: Boolean,
   val totalEstimatedHeightDp: Int,
+  val boardWidthDp: Int = 360,
 )
 
 object SoftKeyboardMetricsCalculator {
@@ -151,6 +168,7 @@ object SoftKeyboardMetricsCalculator {
         utilityFontSp = 11.5f,
         showKeyPreviewPopup = showKeyPreviewPopup,
         totalEstimatedHeightDp = totalEstimatedHeightDp,
+        boardWidthDp = screenWidthDp,
       )
     }
 
@@ -201,6 +219,7 @@ object SoftKeyboardMetricsCalculator {
       utilityFontSp = 10.5f,
       showKeyPreviewPopup = showKeyPreviewPopup,
       totalEstimatedHeightDp = totalEstimatedHeightDp,
+      boardWidthDp = screenWidthDp,
     )
   }
 
@@ -263,6 +282,7 @@ object SoftKeyboardMetricsCalculator {
       utilityFontSp = 12f,
       showKeyPreviewPopup = showKeyPreviewPopup,
       totalEstimatedHeightDp = totalEstimatedHeightDp,
+      boardWidthDp = rotatedWidthDp,
     )
   }
 
@@ -272,8 +292,6 @@ object SoftKeyboardMetricsCalculator {
     heightScale: String,
     isFourAlphaRows: Boolean,
   ): SoftKeyboardMetrics {
-    @Suppress("UNUSED_VARIABLE")
-    val unusedPanelW = panelWidthDp
     val numMainRows = if (isFourAlphaRows) 5 else 4
     val boardSidePaddingDp = 4
     val boardTopPaddingDp = 4
@@ -332,6 +350,7 @@ object SoftKeyboardMetricsCalculator {
       utilityFontSp = 11f,
       showKeyPreviewPopup = showKeyPreviewPopup,
       totalEstimatedHeightDp = totalEstimatedHeightDp,
+      boardWidthDp = panelWidthDp,
     )
   }
 
@@ -348,6 +367,73 @@ object SoftKeyboardMetricsCalculator {
 }
 
 object SoftKeyboardLayouts {
+
+  fun computeAutoDiagonalKeycapFonts(
+    mainRowHeightDp: Int,
+    enTopLeft: Boolean,
+    enScalePercent: Int = RuhiImeSettings.SOFT_KEYCAP_SCALE_DEFAULT_PERCENT,
+    bopoScalePercent: Int = RuhiImeSettings.SOFT_KEYCAP_SCALE_DEFAULT_PERCENT,
+  ): AutoKeycapFontSpec {
+    val rowH = mainRowHeightDp.toFloat().coerceAtLeast(24f)
+    val enMul =
+      enScalePercent.coerceIn(
+        RuhiImeSettings.SOFT_KEYCAP_SCALE_MIN_PERCENT,
+        RuhiImeSettings.SOFT_KEYCAP_SCALE_MAX_PERCENT,
+      ) / 100f
+    val bopoMul =
+      bopoScalePercent.coerceIn(
+        RuhiImeSettings.SOFT_KEYCAP_SCALE_MIN_PERCENT,
+        RuhiImeSettings.SOFT_KEYCAP_SCALE_MAX_PERCENT,
+      ) / 100f
+    val baseEn = (rowH * (if (enTopLeft) 0.30f else 0.27f)).coerceIn(9.5f, 16f)
+    val baseBopo = (rowH * (if (enTopLeft) 0.39f else 0.36f)).coerceIn(12f, 20f)
+    val baseTone = (rowH * 0.48f).coerceIn(15f, 26f)
+    val baseNeutralTone = (rowH * 0.54f).coerceIn(16f, 28f)
+    return AutoKeycapFontSpec(
+      enSp = (baseEn * enMul).coerceIn(6f, 44f),
+      bopoSp = (baseBopo * bopoMul).coerceIn(7f, 48f),
+      toneSp = (baseTone * bopoMul).coerceIn(9f, 56f),
+      neutralToneSp = (baseNeutralTone * bopoMul).coerceIn(10f, 60f),
+    )
+  }
+
+  fun computeQuadCornerKeycapFonts(
+    mainRowHeightDp: Int,
+    bopoCount: Int,
+    enScalePercent: Int = RuhiImeSettings.SOFT_KEYCAP_SCALE_DEFAULT_PERCENT,
+    bopoScalePercent: Int = RuhiImeSettings.SOFT_KEYCAP_SCALE_DEFAULT_PERCENT,
+    boardWidthDp: Int = 360,
+  ): AutoKeycapFontSpec {
+    val rowH = mainRowHeightDp.toFloat().coerceAtLeast(28f)
+    val safeBoardW = boardWidthDp.toFloat().coerceAtLeast(280f)
+    val row9InnerW = ((safeBoardW - 4f) / 9f - 7f).coerceAtLeast(22f)
+    val row10InnerW = ((safeBoardW - 4f) / 10f - 7f).coerceAtLeast(20f)
+    val enMul =
+      enScalePercent.coerceIn(
+        RuhiImeSettings.SOFT_KEYCAP_SCALE_MIN_PERCENT,
+        RuhiImeSettings.SOFT_KEYCAP_SCALE_MAX_PERCENT,
+      ) / 100f
+    val bopoMul =
+      bopoScalePercent.coerceIn(
+        RuhiImeSettings.SOFT_KEYCAP_SCALE_MIN_PERCENT,
+        RuhiImeSettings.SOFT_KEYCAP_SCALE_MAX_PERCENT,
+      ) / 100f
+    val baseEn = minOf(rowH * 0.25f, row10InnerW * 0.44f).coerceIn(10f, 15.5f)
+    val baseBopo =
+      when {
+        bopoCount >= 3 -> minOf(rowH * 0.24f, (row9InnerW * 0.88f) / 2.12f).coerceIn(9f, 14.5f)
+        bopoCount == 2 -> minOf(rowH * 0.25f, row10InnerW * 0.49f).coerceIn(9.5f, 15.5f)
+        else -> minOf(rowH * 0.32f, row10InnerW * 0.56f).coerceIn(11f, 18.5f)
+      }
+    val baseTone = (baseBopo * 1.28f).coerceIn(12f, 22f)
+    val baseNeutralTone = (baseBopo * 1.45f).coerceIn(13f, 24f)
+    return AutoKeycapFontSpec(
+      enSp = (baseEn * enMul).coerceIn(7f, 44f),
+      bopoSp = (baseBopo * bopoMul).coerceIn(6.5f, 44f),
+      toneSp = (baseTone * bopoMul).coerceIn(9f, 48f),
+      neutralToneSp = (baseNeutralTone * bopoMul).coerceIn(10f, 52f),
+    )
+  }
   fun utilityRow(activePanel: SoftPanelMode = SoftPanelMode.ALPHA): List<SoftKeySpec> =
     listOf(
       SoftKeySpec(
@@ -400,6 +486,7 @@ object SoftKeyboardLayouts {
 
   private fun chineseBadgeLabel(activeChineseMode: String): String =
     when (activeChineseMode) {
+      "auto" -> "通"
       "standard" -> "注"
       "et26" -> "倚"
       "pinyin" -> "拼"
@@ -521,7 +608,7 @@ object SoftKeyboardLayouts {
         SoftKeySpec(
           label = "123",
           action = SoftKeyActionKind.SWITCH_TO_SYMBOLS,
-          weight = 1.15f,
+          weight = 1.30f,
           isFunction = true,
         ),
         SoftKeySpec(
@@ -546,7 +633,7 @@ object SoftKeyboardLayouts {
           label = "空白 / 一聲",
           payload = " ",
           action = SoftKeyActionKind.ENGINE_KEY,
-          weight = 2.5f,
+          weight = 2.35f,
         ),
         SoftKeySpec(
           label = "。",
@@ -576,12 +663,112 @@ object SoftKeyboardLayouts {
     )
   }
 
+  private fun daikienAutoKey(
+    symbol: String,
+    qwertySub: String,
+    key: String,
+    isAccent: Boolean = false,
+    shifted: Boolean = false,
+    weight: Float = 1f,
+    opticalPadStartWeight: Float = 0f,
+    opticalPadEndWeight: Float = 0f,
+  ): SoftKeySpec {
+    val isAsciiLetter = key.length == 1 && key[0] in 'a'..'z'
+    val effPayload = if (shifted && isAsciiLetter) key.uppercase() else key
+    return SoftKeySpec(
+      label = symbol,
+      subLabel = qwertySub,
+      payload = effPayload,
+      action = SoftKeyActionKind.ENGINE_KEY,
+      weight = weight,
+      isAccent = isAccent,
+      useDiagonalCorners = true,
+      highlightSubLabel = shifted && isAsciiLetter,
+      opticalPadStartWeight = opticalPadStartWeight,
+      opticalPadEndWeight = opticalPadEndWeight,
+    )
+  }
+
+  private fun buildAutoStandardGrid(
+    shiftState: SoftShiftState,
+    activePanel: SoftPanelMode = SoftPanelMode.ALPHA,
+  ): SoftKeyboardGrid {
+    val shifted = shiftState != SoftShiftState.OFF
+    val row1 =
+      listOf(
+        daikienAutoKey("ㄅ", "1", "1", shifted = shifted, weight = 1.00f),
+        daikienAutoKey("ㄉ", "2", "2", shifted = shifted, weight = 1.00f),
+        daikienAutoKey("ˇ", "3", "3", isAccent = true, shifted = shifted, weight = 1.00f),
+        daikienAutoKey("ˋ", "4", "4", isAccent = true, shifted = shifted, weight = 1.00f),
+        daikienAutoKey("ㄓ", "5", "5", shifted = shifted, weight = 1.00f),
+        daikienAutoKey("ˊ", "6", "6", isAccent = true, shifted = shifted, weight = 1.00f),
+        daikienAutoKey("˙", "7", "7", isAccent = true, shifted = shifted, weight = 1.00f),
+        daikienAutoKey("ㄚ", "8", "8", shifted = shifted, weight = 1.00f),
+        daikienAutoKey("ㄞ", "9", "9", shifted = shifted, weight = 1.00f),
+        daikienAutoKey("ㄢ", "0", "0", shifted = shifted, weight = 1.00f),
+        daikienAutoKey("ㄦ", "-", "-", shifted = shifted, weight = 1.00f),
+      )
+    val row2 =
+      listOf(
+        daikienAutoKey("ㄆ", "Q", "q", shifted = shifted, weight = 1.30f, opticalPadStartWeight = 0.25f),
+        daikienAutoKey("ㄊ", "W", "w", shifted = shifted, weight = 1.05f),
+        daikienAutoKey("ㄍ", "E", "e", shifted = shifted, weight = 1.05f),
+        daikienAutoKey("ㄐ", "R", "r", shifted = shifted, weight = 1.05f),
+        daikienAutoKey("ㄔ", "T", "t", shifted = shifted, weight = 1.05f),
+        daikienAutoKey("ㄗ", "Y", "y", shifted = shifted, weight = 1.05f),
+        daikienAutoKey("ㄧ", "U", "u", shifted = shifted, weight = 1.05f),
+        daikienAutoKey("ㄛ", "I", "i", shifted = shifted, weight = 1.05f),
+        daikienAutoKey("ㄟ", "O", "o", shifted = shifted, weight = 1.05f),
+        daikienAutoKey("ㄣ", "P", "p", shifted = shifted, weight = 1.30f, opticalPadEndWeight = 0.25f),
+      )
+    val row3 =
+      listOf(
+        daikienAutoKey("ㄇ", "A", "a", shifted = shifted, weight = 1.50f, opticalPadStartWeight = 0.45f),
+        daikienAutoKey("ㄋ", "S", "s", shifted = shifted, weight = 1.05f),
+        daikienAutoKey("ㄎ", "D", "d", shifted = shifted, weight = 1.05f),
+        daikienAutoKey("ㄑ", "F", "f", shifted = shifted, weight = 1.05f),
+        daikienAutoKey("ㄕ", "G", "g", shifted = shifted, weight = 1.05f),
+        daikienAutoKey("ㄘ", "H", "h", shifted = shifted, weight = 1.05f),
+        daikienAutoKey("ㄨ", "J", "j", shifted = shifted, weight = 1.05f),
+        daikienAutoKey("ㄜ", "K", "k", shifted = shifted, weight = 1.05f),
+        daikienAutoKey("ㄠ", "L", "l", shifted = shifted, weight = 1.05f),
+        daikienAutoKey("ㄤ", ";", ";", shifted = shifted, weight = 1.10f, opticalPadEndWeight = 0.05f),
+      )
+    val row4 =
+      listOf(
+        SoftKeySpec(
+          label = "⇧",
+          action = SoftKeyActionKind.SHIFT,
+          weight = 1.00f,
+          isAccent = shifted,
+          isFunction = true,
+        ),
+        daikienAutoKey("ㄈ", "Z", "z", shifted = shifted, weight = 1.00f),
+        daikienAutoKey("ㄌ", "X", "x", shifted = shifted, weight = 1.00f),
+        daikienAutoKey("ㄏ", "C", "c", shifted = shifted, weight = 1.00f),
+        daikienAutoKey("ㄒ", "V", "v", shifted = shifted, weight = 1.00f),
+        daikienAutoKey("ㄖ", "B", "b", shifted = shifted, weight = 1.00f),
+        daikienAutoKey("ㄙ", "N", "n", shifted = shifted, weight = 1.00f),
+        daikienAutoKey("ㄩ", "M", "m", shifted = shifted, weight = 1.00f),
+        daikienAutoKey("ㄝ", ",", ",", shifted = shifted, weight = 1.00f),
+        daikienAutoKey("ㄡ", ".", ".", shifted = shifted, weight = 1.00f),
+        daikienAutoKey("ㄥ", "/", "/", shifted = shifted, weight = 1.00f),
+      )
+    val row5 = buildStandardGrid(activePanel).mainRows[4]
+    return SoftKeyboardGrid(
+      utilityRow = utilityRow(activePanel),
+      mainRows = listOf(row1, row2, row3, row4, row5),
+      isFourAlphaRows = true,
+    )
+  }
+
   private fun bopoHintKey(letter: String, hint: String): SoftKeySpec =
     SoftKeySpec(
       label = letter.uppercase(),
       subLabel = hint,
       payload = letter.lowercase(),
       action = SoftKeyActionKind.ENGINE_KEY,
+      useQuadCorners = true,
     )
 
   private fun buildHsuGrid(activePanel: SoftPanelMode = SoftPanelMode.ALPHA): SoftKeyboardGrid {
@@ -604,18 +791,18 @@ object SoftKeyboardLayouts {
         bopoHintKey("s", "ㄙ˙"),
         bopoHintKey("d", "ㄉˊ"),
         bopoHintKey("f", "ㄈˇ"),
-        bopoHintKey("g", "ㄍㄜ"),
+        bopoHintKey("g", "ㄍㄐㄜ"),
         bopoHintKey("h", "ㄏㄛ"),
-        bopoHintKey("j", "ㄓˋ"),
+        bopoHintKey("j", "ㄐˋㄓ"),
         bopoHintKey("k", "ㄎㄤ"),
-        bopoHintKey("l", "ㄌㄥ"),
+        bopoHintKey("l", "ㄌㄦㄥ"),
       )
     val row3 =
       listOf(
         bopoHintKey("z", "ㄗ"),
         bopoHintKey("x", "ㄨ"),
-        bopoHintKey("c", "ㄕㄒ"),
-        bopoHintKey("v", "ㄔㄑ"),
+        bopoHintKey("c", "ㄒㄕ"),
+        bopoHintKey("v", "ㄑㄔ"),
         bopoHintKey("b", "ㄅ"),
         bopoHintKey("n", "ㄋㄣ"),
         bopoHintKey("m", "ㄇㄢ"),
@@ -1106,6 +1293,7 @@ object SoftKeyboardLayouts {
     symbolPage: Int = 1,
     panelMode: SoftPanelMode = SoftPanelMode.ALPHA,
     selectionActive: Boolean = false,
+    autoKeyLayout: String = RuhiImeSettings.SOFT_AUTO_LAYOUT_STANDARD,
   ): SoftKeyboardGrid {
     @Suppress("UNUSED_VARIABLE")
     val unusedBufferFlag = hasBuffer
@@ -1124,6 +1312,12 @@ object SoftKeyboardLayouts {
       SoftPanelMode.CLIPBOARD,
       SoftPanelMode.ALPHA ->
         when (layoutId) {
+          "auto" ->
+            if (autoKeyLayout == RuhiImeSettings.SOFT_AUTO_LAYOUT_HSU) {
+              buildHsuGrid(effectivePanel)
+            } else {
+              buildAutoStandardGrid(shiftState, effectivePanel)
+            }
           "standard" -> buildStandardGrid(effectivePanel)
           "et26" -> buildEt26Grid(effectivePanel)
           "pinyin" -> buildPinyinGrid(effectivePanel)

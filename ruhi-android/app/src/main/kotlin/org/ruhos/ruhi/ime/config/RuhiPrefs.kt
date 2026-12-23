@@ -18,6 +18,14 @@ data class RuhiImeSettings(
   val preferredInitialMode: String = "hsu",
   val hardwareChineseMode: String = "hsu",
   val softChineseMode: String = "standard",
+  val softAutoKeyLayout: String = SOFT_AUTO_LAYOUT_STANDARD,
+  val softAutoKeyCornerOrder: String = SOFT_AUTO_CORNER_EN_TOP_LEFT,
+  val softAutoEnScalePercent: Int = SOFT_KEYCAP_SCALE_DEFAULT_PERCENT,
+  val softAutoBopoScalePercent: Int = SOFT_KEYCAP_SCALE_DEFAULT_PERCENT,
+  val softKeycapBgHex: String = "",
+  val softKeycapToneBgHex: String = "",
+  val softKeycapEnColorHex: String = "",
+  val softKeycapBopoColorHex: String = "",
   val koreanLayout: String = "romaja",
   val softKeyboardVisibilityMode: String = SOFT_KB_AUTO,
   val softKeyboardHeightScale: String = SOFT_KB_HEIGHT_NORMAL,
@@ -89,6 +97,8 @@ data class RuhiImeSettings(
     chineseModeOverride: String? = null,
     autoLiveHeadcodeOverride: Boolean? = null,
     neuralRerankerEnabledOverride: Boolean? = null,
+    enableMixedEnglishOverride: Boolean? = null,
+    autoPreferStandardOverride: Boolean? = null,
   ): String {
     val orderedLangs = listOf("en", "sa_am", "fr", "de", "es").filter { westernLanguages.contains(it) }
     val langsJson = JSONArray()
@@ -97,6 +107,7 @@ data class RuhiImeSettings(
     } else {
       orderedLangs.forEach { langsJson.put(it) }
     }
+    val effectiveCn = chineseModeOverride ?: hardwareChineseMode
 
     return JSONObject()
       .put("western_languages", langsJson)
@@ -106,9 +117,10 @@ data class RuhiImeSettings(
       .put("tab_key_mode", tabKeyMode)
       .put("tilde_toggle_mode", tildeToggleMode)
       .put("shift_space_toggle_fullwidth", shiftSpaceAction == SHIFT_SPACE_TOGGLE_FULLWIDTH)
-      .put("enable_mixed_english", false)
+      .put("enable_mixed_english", enableMixedEnglishOverride ?: (effectiveCn == "auto"))
+      .put("auto_prefer_standard", autoPreferStandardOverride ?: false)
       .put("initial_keyboard_mode", initialModeOverride ?: preferredInitialMode)
-      .put("chinese_keyboard_mode", chineseModeOverride ?: hardwareChineseMode)
+      .put("chinese_keyboard_mode", effectiveCn)
       .put("korean_layout", koreanLayout)
       .put("variant_memory_enabled", variantMemoryEnabled)
       .put("variant_preset", variantPreset)
@@ -134,6 +146,16 @@ data class RuhiImeSettings(
     const val DESK_LINE_SPACING_MIN_PERCENT = 90
     const val DESK_LINE_SPACING_MAX_PERCENT = 160
     const val DESK_LINE_SPACING_DEFAULT_PERCENT = 115
+
+    const val SOFT_AUTO_LAYOUT_STANDARD = "standard"
+    const val SOFT_AUTO_LAYOUT_HSU = "hsu"
+
+    const val SOFT_AUTO_CORNER_EN_TOP_LEFT = "en_top_left"
+    const val SOFT_AUTO_CORNER_BOPO_TOP_LEFT = "bopo_top_left"
+
+    const val SOFT_KEYCAP_SCALE_MIN_PERCENT = 60
+    const val SOFT_KEYCAP_SCALE_MAX_PERCENT = 220
+    const val SOFT_KEYCAP_SCALE_DEFAULT_PERCENT = 100
 
     const val SOFT_KB_AUTO = "auto"
     const val SOFT_KB_ALWAYS_SHOW = "always_show"
@@ -181,6 +203,14 @@ object RuhiPrefs {
   private const val KEY_INITIAL_MODE = "preferred_initial_mode"
   private const val KEY_HARDWARE_CHINESE_MODE = "hardware_chinese_mode"
   private const val KEY_SOFT_CHINESE_MODE = "soft_chinese_mode"
+  private const val KEY_SOFT_AUTO_KEY_LAYOUT = "soft_auto_key_layout"
+  private const val KEY_SOFT_AUTO_KEY_CORNER_ORDER = "soft_auto_key_corner_order"
+  private const val KEY_SOFT_AUTO_EN_SCALE_PERCENT = "soft_auto_en_scale_percent"
+  private const val KEY_SOFT_AUTO_BOPO_SCALE_PERCENT = "soft_auto_bopo_scale_percent"
+  private const val KEY_SOFT_KEYCAP_BG_HEX = "soft_keycap_bg_hex"
+  private const val KEY_SOFT_KEYCAP_TONE_BG_HEX = "soft_keycap_tone_bg_hex"
+  private const val KEY_SOFT_KEYCAP_EN_COLOR_HEX = "soft_keycap_en_color_hex"
+  private const val KEY_SOFT_KEYCAP_BOPO_COLOR_HEX = "soft_keycap_bopo_color_hex"
   private const val KEY_KOREAN_LAYOUT = "korean_layout"
   private const val KEY_SOFT_KB_VISIBILITY = "soft_keyboard_visibility_mode"
   private const val KEY_SOFT_KB_HEIGHT_SCALE = "soft_keyboard_height_scale"
@@ -216,11 +246,30 @@ object RuhiPrefs {
 
   private fun normalizeChineseMode(raw: String?, fallback: String): String =
     when (raw) {
+      "auto",
       "hsu",
       "standard",
       "et26",
       "pinyin" -> raw
       else -> fallback
+    }
+
+  private fun normalizeSoftAutoKeyLayout(raw: String?): String =
+    when (raw?.trim()?.lowercase()) {
+      RuhiImeSettings.SOFT_AUTO_LAYOUT_HSU -> RuhiImeSettings.SOFT_AUTO_LAYOUT_HSU
+      else -> RuhiImeSettings.SOFT_AUTO_LAYOUT_STANDARD
+    }
+
+  fun normalizeHexColor(raw: String?): String {
+    val clean = raw?.trim()?.removePrefix("#")?.uppercase() ?: return ""
+    if (clean.length != 6) return ""
+    return if (clean.all { it in '0'..'9' || it in 'A'..'F' }) "#$clean" else ""
+  }
+
+  private fun normalizeSoftAutoKeyCornerOrder(raw: String?): String =
+    when (raw?.trim()?.lowercase()) {
+      RuhiImeSettings.SOFT_AUTO_CORNER_BOPO_TOP_LEFT -> RuhiImeSettings.SOFT_AUTO_CORNER_BOPO_TOP_LEFT
+      else -> RuhiImeSettings.SOFT_AUTO_CORNER_EN_TOP_LEFT
     }
 
   fun normalizeKoreanLayout(raw: String?): String =
@@ -235,6 +284,7 @@ object RuhiPrefs {
   private fun normalizeKeyboardMode(raw: String?): String =
     when (raw) {
       "english",
+      "auto",
       "hsu",
       "standard",
       "et26",
@@ -360,6 +410,22 @@ object RuhiPrefs {
       preferredInitialMode = normalizeKeyboardMode(s.preferredInitialMode),
       hardwareChineseMode = normalizeChineseMode(s.hardwareChineseMode, "hsu"),
       softChineseMode = normalizeChineseMode(s.softChineseMode, "standard"),
+      softAutoKeyLayout = normalizeSoftAutoKeyLayout(s.softAutoKeyLayout),
+      softAutoKeyCornerOrder = normalizeSoftAutoKeyCornerOrder(s.softAutoKeyCornerOrder),
+      softAutoEnScalePercent =
+        s.softAutoEnScalePercent.coerceIn(
+          RuhiImeSettings.SOFT_KEYCAP_SCALE_MIN_PERCENT,
+          RuhiImeSettings.SOFT_KEYCAP_SCALE_MAX_PERCENT,
+        ),
+      softAutoBopoScalePercent =
+        s.softAutoBopoScalePercent.coerceIn(
+          RuhiImeSettings.SOFT_KEYCAP_SCALE_MIN_PERCENT,
+          RuhiImeSettings.SOFT_KEYCAP_SCALE_MAX_PERCENT,
+        ),
+      softKeycapBgHex = normalizeHexColor(s.softKeycapBgHex),
+      softKeycapToneBgHex = normalizeHexColor(s.softKeycapToneBgHex),
+      softKeycapEnColorHex = normalizeHexColor(s.softKeycapEnColorHex),
+      softKeycapBopoColorHex = normalizeHexColor(s.softKeycapBopoColorHex),
       koreanLayout = normalizeKoreanLayout(s.koreanLayout),
       softKeyboardVisibilityMode = normalizeSoftKbVisibility(s.softKeyboardVisibilityMode),
       softKeyboardHeightScale = normalizeSoftKbHeightScale(s.softKeyboardHeightScale),
@@ -442,6 +508,31 @@ object RuhiPrefs {
           normalizeChineseMode(sp.getString(KEY_HARDWARE_CHINESE_MODE, "hsu"), "hsu"),
         softChineseMode =
           normalizeChineseMode(sp.getString(KEY_SOFT_CHINESE_MODE, "standard"), "standard"),
+        softAutoKeyLayout =
+          normalizeSoftAutoKeyLayout(
+            sp.getString(KEY_SOFT_AUTO_KEY_LAYOUT, RuhiImeSettings.SOFT_AUTO_LAYOUT_STANDARD)
+          ),
+        softAutoKeyCornerOrder =
+          normalizeSoftAutoKeyCornerOrder(
+            sp.getString(
+              KEY_SOFT_AUTO_KEY_CORNER_ORDER,
+              RuhiImeSettings.SOFT_AUTO_CORNER_EN_TOP_LEFT,
+            )
+          ),
+        softAutoEnScalePercent =
+          sp.getInt(
+            KEY_SOFT_AUTO_EN_SCALE_PERCENT,
+            RuhiImeSettings.SOFT_KEYCAP_SCALE_DEFAULT_PERCENT,
+          ),
+        softAutoBopoScalePercent =
+          sp.getInt(
+            KEY_SOFT_AUTO_BOPO_SCALE_PERCENT,
+            RuhiImeSettings.SOFT_KEYCAP_SCALE_DEFAULT_PERCENT,
+          ),
+        softKeycapBgHex = normalizeHexColor(sp.getString(KEY_SOFT_KEYCAP_BG_HEX, "")),
+        softKeycapToneBgHex = normalizeHexColor(sp.getString(KEY_SOFT_KEYCAP_TONE_BG_HEX, "")),
+        softKeycapEnColorHex = normalizeHexColor(sp.getString(KEY_SOFT_KEYCAP_EN_COLOR_HEX, "")),
+        softKeycapBopoColorHex = normalizeHexColor(sp.getString(KEY_SOFT_KEYCAP_BOPO_COLOR_HEX, "")),
         koreanLayout = normalizeKoreanLayout(sp.getString(KEY_KOREAN_LAYOUT, "romaja")),
         softKeyboardVisibilityMode =
           normalizeSoftKbVisibility(
@@ -542,6 +633,14 @@ object RuhiPrefs {
       .putString(KEY_INITIAL_MODE, next.preferredInitialMode)
       .putString(KEY_HARDWARE_CHINESE_MODE, next.hardwareChineseMode)
       .putString(KEY_SOFT_CHINESE_MODE, next.softChineseMode)
+      .putString(KEY_SOFT_AUTO_KEY_LAYOUT, next.softAutoKeyLayout)
+      .putString(KEY_SOFT_AUTO_KEY_CORNER_ORDER, next.softAutoKeyCornerOrder)
+      .putInt(KEY_SOFT_AUTO_EN_SCALE_PERCENT, next.softAutoEnScalePercent)
+      .putInt(KEY_SOFT_AUTO_BOPO_SCALE_PERCENT, next.softAutoBopoScalePercent)
+      .putString(KEY_SOFT_KEYCAP_BG_HEX, next.softKeycapBgHex)
+      .putString(KEY_SOFT_KEYCAP_TONE_BG_HEX, next.softKeycapToneBgHex)
+      .putString(KEY_SOFT_KEYCAP_EN_COLOR_HEX, next.softKeycapEnColorHex)
+      .putString(KEY_SOFT_KEYCAP_BOPO_COLOR_HEX, next.softKeycapBopoColorHex)
       .putString(KEY_KOREAN_LAYOUT, next.koreanLayout)
       .putString(KEY_SOFT_KB_VISIBILITY, next.softKeyboardVisibilityMode)
       .putString(KEY_SOFT_KB_HEIGHT_SCALE, next.softKeyboardHeightScale)

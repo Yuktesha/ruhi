@@ -10787,7 +10787,7 @@ impl RuhiTextService_Impl {
             if engine.inline_longkan_active {
                 engine.make_inline_preedit_display().1
             } else if engine.fsm.has_pending() {
-                format!("{}{}{}", engine.fsm.cur_initial, engine.fsm.cur_medial, engine.fsm.cur_final)
+                engine.fsm.get_pending_display()
             } else if engine.array30.has_buffer() {
                 engine.array30.make_preedit()
             } else if engine.longkan.has_buffer() {

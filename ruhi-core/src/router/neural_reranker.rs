@@ -390,6 +390,7 @@ struct RuntimeState {
     in_process_bisem_model: Option<Arc<super::glmb::GlmbModel>>,
     in_process_bisem_weight: f32,
     in_process_loaded_dir: Option<std::path::PathBuf>,
+    in_process_pool: Option<Arc<RlnmThreadPool>>,
     in_process_factors: Option<Arc<RlnmNeuralFactorPack>>,
     in_process_r2l_factors: Option<Arc<RlnmNeuralFactorPack>>,
     last_pipe_failure: Option<Instant>,
@@ -596,6 +597,7 @@ fn state() -> &'static RwLock<RuntimeState> {
             in_process_bisem_model: None,
             in_process_bisem_weight: 0.08,
             in_process_loaded_dir: None,
+            in_process_pool: None,
             in_process_factors: None,
             in_process_r2l_factors: None,
             last_pipe_failure: None,
@@ -685,6 +687,7 @@ pub fn set_in_process_model(model: Option<Arc<RlnmModel>>, lambda: f64) {
             g.in_process_r2l_model = None;
             g.in_process_bisem_model = None;
             g.in_process_loaded_dir = None;
+            g.in_process_pool = None;
             g.in_process_factors = None;
             g.in_process_r2l_factors = None;
         }
@@ -735,6 +738,7 @@ pub fn configure_in_process_from_data_dir(
             g.in_process_bisem_model = None;
             g.in_process_bisem_weight = clamped_bisem_w;
             g.in_process_loaded_dir = None;
+            g.in_process_pool = None;
             g.in_process_factors = None;
             g.in_process_r2l_factors = None;
             g.last_pipe_failure = None;
@@ -748,6 +752,20 @@ pub fn configure_in_process_from_data_dir(
                 g.cfg.enabled = true;
                 g.cfg.lambda = clamped_lambda;
                 g.in_process_bisem_weight = clamped_bisem_w;
+                if clamped_bisem_w <= 0.0 {
+                    g.in_process_bisem_model = None;
+                }
+                if g.in_process_pool.is_none() {
+                    let n_threads = std::thread::available_parallelism()
+                        .map(|n| n.get())
+                        .unwrap_or(4)
+                        .clamp(2, 4);
+                    g.in_process_pool = Some(Arc::new(RlnmThreadPool::new(n_threads)));
+                }
+                #[cfg(target_os = "android")]
+                {
+                    g.cfg.max_trie_nodes = g.cfg.max_trie_nodes.min(48);
+                }
                 return true;
             }
         }
@@ -763,6 +781,7 @@ pub fn configure_in_process_from_data_dir(
                 g.in_process_r2l_model = None;
                 g.in_process_bisem_model = None;
                 g.in_process_loaded_dir = None;
+                g.in_process_pool = None;
             }
             return false;
         }
@@ -774,7 +793,7 @@ pub fn configure_in_process_from_data_dir(
         None
     };
     let bisem_path = data_dir.join("bisem_zh_tw.glmb");
-    let bisem_model = if bisem_path.is_file() {
+    let bisem_model = if clamped_bisem_w > 0.0 && bisem_path.is_file() {
         super::glmb::GlmbModel::open(&bisem_path).ok().map(Arc::new)
     } else {
         None
@@ -788,6 +807,17 @@ pub fn configure_in_process_from_data_dir(
         g.in_process_bisem_model = bisem_model;
         g.in_process_bisem_weight = clamped_bisem_w;
         g.in_process_loaded_dir = Some(data_dir.to_path_buf());
+        if g.in_process_pool.is_none() {
+            let n_threads = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .clamp(2, 4);
+            g.in_process_pool = Some(Arc::new(RlnmThreadPool::new(n_threads)));
+        }
+        #[cfg(target_os = "android")]
+        {
+            g.cfg.max_trie_nodes = g.cfg.max_trie_nodes.min(48);
+        }
         g.in_process_factors = None;
         g.in_process_r2l_factors = None;
         g.last_pipe_failure = None;
@@ -1101,6 +1131,12 @@ pub fn query_probe_slot_pos_ipc(
     if let Some(bm) = inproc_bisem {
         return Some(bm.probe_slot_pos(prefix, left_ctx, right_ctx));
     }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (pipe_name, timeout_ms);
+        return None;
+    }
+    #[cfg(not(target_os = "android"))]
     query_probe_slot_pos_ipc_on(&pipe_name, prefix, left_ctx, right_ctx, timeout_ms)
 }
 
@@ -1242,6 +1278,12 @@ pub fn query_bisem_critic_ipc(prefix: &str, cands: &[&str], timeout_ms: u16) -> 
     if let Some(bm) = inproc_bisem {
         return Some(bm.score_critic_batch(prefix, cands));
     }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (pipe_name, timeout_ms);
+        return None;
+    }
+    #[cfg(not(target_os = "android"))]
     query_bisem_critic_ipc_on(&pipe_name, prefix, cands, timeout_ms)
 }
 
@@ -2190,6 +2232,7 @@ pub fn rerank_nbest_if_enabled_with_context(
         inproc_r2l_opt,
         inproc_bisem_opt,
         inproc_bisem_w,
+        inproc_pool_opt,
         inproc_fac_opt,
         inproc_r2l_fac_opt,
     ) = {
@@ -2203,6 +2246,7 @@ pub fn rerank_nbest_if_enabled_with_context(
             g.in_process_r2l_model.clone(),
             g.in_process_bisem_model.clone(),
             g.in_process_bisem_weight,
+            g.in_process_pool.clone(),
             g.in_process_factors.clone(),
             g.in_process_r2l_factors.clone(),
         )
@@ -2293,7 +2337,7 @@ pub fn rerank_nbest_if_enabled_with_context(
                             &cand_refs,
                             cache,
                             Some(rcache),
-                            None,
+                            inproc_pool_opt.as_deref(),
                         )
                     } else {
                         score_candidates_bidirectional_with_fn(
@@ -2305,7 +2349,7 @@ pub fn rerank_nbest_if_enabled_with_context(
                                     p,
                                     cs,
                                     cache,
-                                    None,
+                                    inproc_pool_opt.as_deref(),
                                     &active_l2r,
                                 ))
                             },
@@ -2314,7 +2358,7 @@ pub fn rerank_nbest_if_enabled_with_context(
                                     "",
                                     rev_cs,
                                     rcache,
-                                    None,
+                                    inproc_pool_opt.as_deref(),
                                     &active_r2l,
                                 ))
                             },
@@ -2323,13 +2367,18 @@ pub fn rerank_nbest_if_enabled_with_context(
                     }
                 })
             } else if active_l2r.is_empty() {
-                model.score_candidates_trie_fast_relative(prefix_clean, &cand_refs, cache, None)
+                model.score_candidates_trie_fast_relative(
+                    prefix_clean,
+                    &cand_refs,
+                    cache,
+                    inproc_pool_opt.as_deref(),
+                )
             } else {
                 model.score_candidates_trie_fast_relative_with_adapters(
                     prefix_clean,
                     &cand_refs,
                     cache,
-                    None,
+                    inproc_pool_opt.as_deref(),
                     &active_l2r,
                 )
             }
@@ -2459,7 +2508,7 @@ pub fn rerank_nbest_if_enabled_with_context(
                                     &pair_refs,
                                     cache,
                                     Some(rcache),
-                                    None,
+                                    inproc_pool_opt.as_deref(),
                                 )
                             })
                         } else {
@@ -2467,7 +2516,7 @@ pub fn rerank_nbest_if_enabled_with_context(
                                 prefix_clean,
                                 &pair_refs,
                                 cache,
-                                None,
+                                inproc_pool_opt.as_deref(),
                             )
                         }
                     }))
@@ -3146,6 +3195,23 @@ mod tests {
             assert_eq!(probe.pos_probs.len(), 6);
             set_in_process_model(None, 4.5);
             assert!(!is_enabled());
+        }
+
+        let data_dir = std::path::Path::new("../ruhi_lexicon/data");
+        if data_dir.join("rlnm_zh_tw.bin").is_file() {
+            assert!(configure_in_process_from_data_dir(data_dir, true, 4.5, 0.0, true));
+            {
+                let g = state().read().unwrap();
+                assert!(g.in_process_model.is_some());
+                assert!(g.in_process_pool.is_some(), "enabled in-process GLM must allocate thread pool");
+                assert!(g.in_process_bisem_model.is_none(), "bisem_weight=0.0 must skip loading bisem_zh_tw.glmb");
+            }
+            assert!(!configure_in_process_from_data_dir(data_dir, false, 4.5, 0.0, false));
+            {
+                let g = state().read().unwrap();
+                assert!(g.in_process_model.is_none());
+                assert!(g.in_process_pool.is_none(), "disabling in-process GLM must release thread pool");
+            }
         }
     }
 }

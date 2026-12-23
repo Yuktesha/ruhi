@@ -1129,11 +1129,7 @@ impl RuhiEngine {
         } else if self.mode == EngineMode::LexiconSwitch {
             format!("{}📚", self.composed_sentence)
         } else if self.fsm.has_pending() && self.sentence_chars.len() <= self.fsm.syllables.len() {
-            let pending_bpmf = if self.fsm.cur_tone == '5' {
-                format!("˙{}{}{}", self.fsm.cur_initial, self.fsm.cur_medial, self.fsm.cur_final)
-            } else {
-                format!("{}{}{}", self.fsm.cur_initial, self.fsm.cur_medial, self.fsm.cur_final)
-            };
+            let pending_bpmf = self.fsm.get_pending_display();
             if self.cursor_pos < self.sentence_chars.len() {
                 let left = self.sentence_chars[..self.cursor_pos].join("");
                 let right = self.sentence_chars[self.cursor_pos..].join("");
@@ -4193,6 +4189,14 @@ impl RuhiEngine {
 
     pub fn is_auto_active_standard(&self) -> bool {
         self.is_auto_universal_mode() && self.fsm.is_standard_layout
+    }
+
+    pub fn set_auto_prefer_standard(&mut self, prefer: bool) {
+        self.auto_prefer_standard = prefer;
+        if self.is_auto_universal_mode() && !self.fsm.has_pending() && self.fsm.syllables.is_empty()
+        {
+            self.fsm.is_standard_layout = prefer;
+        }
     }
 
     pub fn should_auto_switch_to_standard_on_key(&self, key: char) -> bool {
@@ -7943,6 +7947,48 @@ impl RuhiEngine {
         found
     }
 
+    /// 若當前 FSM 已累積「全有效、含明確聲調、且每音節在詞庫皆有實證單字」的漢語音節流
+    ///（例如許氏 `has` (`˙ㄏㄟ` 嘿) + `hi` (`ㄏㄞ` 嗨) 拼成 `"hashi"`），禁止日文羅馬字仲裁劫掠整段中文組字。
+    fn has_attested_explicit_tone_chinese_stream(&self) -> bool {
+        if self.fsm.has_invalid_syllable()
+            || self.fsm.has_invalid_pending()
+            || self.fsm.syllables.is_empty()
+        {
+            return false;
+        }
+        if !self.fsm.syllables.iter().any(|s| s.tone != '1') {
+            return false;
+        }
+        for syl in &self.fsm.syllables {
+            let bpm = syl.bopomofo_display();
+            let mut attested = false;
+            self.lexicon.for_each_bopomofo_match(&bpm, true, |e| {
+                if !attested && e.word.chars().count() == 1 && e.weight >= 150 {
+                    attested = true;
+                }
+            });
+            if !attested {
+                return false;
+            }
+        }
+        if self.fsm.has_pending() {
+            let pending_bpm = format!(
+                "{}{}{}",
+                self.fsm.cur_initial, self.fsm.cur_medial, self.fsm.cur_final
+            );
+            let mut pending_attested = false;
+            self.lexicon.for_each_bopomofo_match(&pending_bpm, true, |e| {
+                if !pending_attested && e.word.chars().count() == 1 && e.weight >= 150 {
+                    pending_attested = true;
+                }
+            });
+            if !pending_attested {
+                return false;
+            }
+        }
+        true
+    }
+
     /// 判定當前未切出拉丁狀態前之緩衝區是否符合「全歐文詞元」條件（與空白／Enter 共用）
     fn is_whole_buffer_english_candidate(&self, for_space: bool) -> bool {
         if self.is_latin_mode {
@@ -9007,7 +9053,10 @@ impl RuhiEngine {
         if self.is_auto_universal_mode() && !has_compound_word && self.raw_ascii_buffer.len() >= 4 {
             let raw_snap = self.raw_ascii_buffer.clone();
             let arb = self.arbitrate_universal_keystream(&raw_snap);
-            if arb.rescued {
+            if arb.rescued
+                && !(arb.track == crate::router::UniversalTrack::JaJpRomaji
+                    && self.has_attested_explicit_tone_chinese_stream())
+            {
                 if arb.track == crate::router::UniversalTrack::ZhTwStandard {
                     self.auto_prefer_standard = true;
                 }
@@ -10999,6 +11048,7 @@ impl RuhiEngine {
                     && !self.is_latin_mode
                     && !has_compound
                     && self.raw_ascii_buffer.len() >= 4
+                    && !self.has_attested_explicit_tone_chinese_stream()
                 {
                     let raw_snap = self.raw_ascii_buffer.clone();
                     let arb = self.arbitrate_universal_keystream(&raw_snap);
@@ -11259,6 +11309,7 @@ impl RuhiEngine {
         let prev_raw_ascii_buffer = self.raw_ascii_buffer.clone();
         let success = self.fsm.parse_key_with_layout_options(key, fsm_layout, allow_hc_chain);
         let mut newly_added_invalid = false;
+        let is_std_tone_commit = is_std_mode && matches!(key, ' ' | '6' | '3' | '4' | '7');
         if success {
             if self.fsm.syllables.len() > prev_syllable_count {
                 newly_added_invalid = self.fsm.syllables[prev_syllable_count..]
@@ -11309,11 +11360,31 @@ impl RuhiEngine {
                 if !keep_prior_en_for_exact_en_word {
                     self.prior_was_english = false;
                 }
-                let is_std_tone_commit = is_std_mode && matches!(key, ' ' | '6' | '3' | '4' | '7');
                 if !newly_added_invalid && (key == ' ' || is_std_tone_commit) {
                     // 聲調鍵結算漢字音節後，清空 raw_ascii_buffer，杜絕後續英文混打被前文音節按鍵污染
                     self.raw_ascii_buffer.clear();
                     self.western.reset();
+                }
+            } else {
+                if self.fsm.syllables.len() < prev_syllable_count {
+                    if self.cursor_pos >= prev_syllable_count {
+                        self.cursor_pos = self.fsm.syllables.len();
+                    } else {
+                        self.cursor_pos = self.cursor_pos.min(self.fsm.syllables.len());
+                    }
+                }
+                if is_std_tone_commit
+                    && !self.fsm.has_pending()
+                    && !self.fsm.syllables.is_empty()
+                    && self
+                        .fsm
+                        .syllables
+                        .last()
+                        .is_some_and(|s| s.is_mandarin_valid())
+                {
+                    self.raw_ascii_buffer.clear();
+                    self.western.reset();
+                    self.cursor_pos = self.fsm.syllables.len();
                 }
             }
 
@@ -12291,7 +12362,7 @@ impl RuhiEngine {
         } else if self.mode == EngineMode::LexiconSwitch {
             format!("{}📚", self.composed_sentence)
         } else if self.fsm.has_pending() && self.sentence_chars.len() <= self.fsm.syllables.len() {
-            let pending_bpmf = format!("{}{}{}", self.fsm.cur_initial, self.fsm.cur_medial, self.fsm.cur_final);
+            let pending_bpmf = self.fsm.get_pending_display();
             if self.cursor_pos < self.sentence_chars.len() {
                 let left = self.sentence_chars[..self.cursor_pos].join("");
                 let right = self.sentence_chars[self.cursor_pos..].join("");
@@ -14008,12 +14079,12 @@ mod tests {
     fn test_bu_jian_and_yi_jing_and_prefix_commit() {
         let mut engine = RuhiEngine::new();
 
-        // 1. 驗證「不見」四聲與二聲變調必命中，絕對不被拆成生僻字「轐間」或「部間」
+        // 1. 驗證精確本調四聲「部件 ㄅㄨˋ ㄐㄧㄢˋ」與二聲變調「不見 ㄅㄨˊ ㄐㄧㄢˋ」正確分流
         engine.reset_buffer();
         for c in "bxjjemj".chars() {
             engine.process_key(c);
         }
-        assert_eq!(engine.get_display_text(), "不見", "四聲 ㄅㄨˋ ㄐㄧㄢˋ 必命中「不見」");
+        assert_eq!(engine.get_display_text(), "部件", "精確四聲 ㄅㄨˋ ㄐㄧㄢˋ 必命中本調現代詞「部件」");
 
         engine.reset_buffer();
         for c in "bxdjemj".chars() {
@@ -33873,6 +33944,455 @@ mod tests {
                 decoded_idiom, "衣錦還鄉",
                 "mode={mode}: idiom 衣錦還鄉 must remain intact, got {decoded_idiom}"
             );
+        }
+    }
+
+    #[test]
+    fn test_yibing_vs_yi_bing_and_negative_guards_dual_mode_261222() {
+        let mut engine = RuhiEngine::new();
+        engine.enable_mixed_english = false;
+        let type_seq = |eng: &mut RuhiEngine, mode: &str, keys: &str| -> String {
+            eng.reset_buffer();
+            eng.last_committed_word.clear();
+            eng.set_keyboard_mode(mode);
+            for ch in keys.chars() {
+                eng.process_key(ch);
+            }
+            eng.composed_sentence.clone()
+        };
+
+        for (mode, cases) in [
+            (
+                "standard",
+                vec![
+                    ("fu/3u 1u/4qu/6ej ", "請一併評估"),
+                    ("fu/3u 1u/4tj3xu3", "請一併處理"),
+                    ("fu/3u 1u/4fm,4bp4", "請一併確認"),
+                    ("u 1u/4e/ vup ", "一併更新"),
+                    ("d04u vu841u/4fm,4bp4", "看一下並確認"),
+                    ("u 1u/41j4fu3", "一病不起"),
+                ],
+            ),
+            (
+                "hsu",
+                vec![
+                    ("velfe beljpeldgx ", "請一併評估"),
+                    ("velfe beljvxflef", "請一併處理"),
+                    ("velfe beljvuejrnj", "請一併確認"),
+                    ("e beljgl cen ", "一併更新"),
+                    ("kmje cerjbeljvuejrnj", "看一下並確認"),
+                    ("e beljbxjvef", "一病不起"),
+                ],
+            ),
+        ] {
+            for (keys, expected) in cases {
+                let got = type_seq(&mut engine, mode, keys);
+                assert_eq!(
+                    got, expected,
+                    "mode={mode} keys={keys:?}: expected {expected:?}, got {got:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_daikien_flexible_order_overwrite_and_auto_prefer_standard_261222() {
+        let mut engine = RuhiEngine::new();
+        engine.enable_mixed_english = false;
+        engine.set_keyboard_mode("standard");
+        for (keys, expected) in [
+            ("us3", "你"),
+            ("0uw ", "天"),
+            ("1q8 ", "趴"),
+            ("sul06", "年"),
+        ] {
+            engine.reset_buffer();
+            for ch in keys.chars() {
+                engine.process_key(ch);
+            }
+            assert_eq!(
+                engine.composed_sentence, expected,
+                "standard flexible keys={keys:?}: expected {expected:?}, got {:?}",
+                engine.composed_sentence
+            );
+        }
+
+        // Verify headcodes still work in pure standard mode
+        for (keys, expected) in [("sc", "你好"), ("9s", "愛你"), ("jga", "為什麼")] {
+            engine.reset_buffer();
+            for ch in keys.chars() {
+                engine.process_key(ch);
+            }
+            let up = engine.open_up_arrow_candidates();
+            assert!(
+                up.candidates.iter().any(|w| w == expected),
+                "standard headcode {keys:?} missing {expected:?}: {:?}",
+                up.candidates
+            );
+        }
+
+        // Verify auto mode with auto_prefer_standard = true handles both Daikien and English
+        engine.enable_mixed_english = true;
+        engine.set_keyboard_mode("auto");
+        engine.set_auto_prefer_standard(true);
+        for en_word in ["hello", "claude", "close"] {
+            engine.reset_buffer();
+            for ch in en_word.chars() {
+                engine.process_key(ch);
+            }
+            assert_eq!(
+                engine.composed_sentence, en_word,
+                "auto+prefer_standard English word {en_word:?} got {:?}",
+                engine.composed_sentence
+            );
+        }
+        for (zh_keys, expected) in [("su3cl3", "你好"), ("w0u ", "天")] {
+            engine.reset_buffer();
+            for ch in zh_keys.chars() {
+                engine.process_key(ch);
+            }
+            assert_eq!(
+                engine.composed_sentence, expected,
+                "auto+prefer_standard Daikien {zh_keys:?} got {:?}",
+                engine.composed_sentence
+            );
+        }
+    }
+
+    #[test]
+    fn test_seven_live_cases_bujian_zheli_gezi_wang_labao_zuoqilai_261222() {
+        let mut engine = RuhiEngine::new();
+        engine.enable_mixed_english = false;
+
+        let decode_bpm = |eng: &mut RuhiEngine, bpm_list: &[&str]| -> String {
+            let syls: Vec<crate::fsm::HsuSyllable> = bpm_list
+                .iter()
+                .map(|s| {
+                    crate::fsm::HsuSyllable::from_bopomofo_display(s)
+                        .unwrap_or_else(|| panic!("invalid bpm: {s}"))
+                })
+                .collect();
+            let dag_builder = crate::router::LatticeDAG::new(&eng.lexicon);
+            let dag = dag_builder.build_dag(&syls, true);
+            let (nodes, _) = eng
+                .router
+                .solve_best_path(syls.len(), &dag, Some(&mut eng.transitions));
+            nodes.into_iter().map(|n| n.word).collect()
+        };
+
+        // 1. Exact-tone ㄅㄨˋ ㄐㄧㄢˋ vs sandhi ㄅㄨˊ ㄐㄧㄢˋ & full sentence + guards
+        for (bpms, expected) in [
+            (vec!["ㄅㄨˋ", "ㄐㄧㄢˋ"], "部件"),
+            (vec!["ㄅㄨˊ", "ㄐㄧㄢˋ"], "不見"),
+            (vec!["ㄎㄢˋ", "ㄅㄨˊ", "ㄐㄧㄢˋ"], "看不見"),
+            (vec!["ㄎㄢˋ", "ㄅㄨˋ", "ㄐㄧㄢˋ"], "看不見"),
+            (
+                vec![
+                    "ㄨㄛˇ", "ㄅㄣˇ", "ㄌㄞˊ", "ㄒㄧㄤˇ", "ㄗˋ", "ㄐㄧˇ", "ㄔㄞ", "ㄐㄧㄝˇ",
+                    "ㄗˋ", "ㄒㄧㄥˊ", "ㄅㄨˋ", "ㄐㄧㄢˋ", "ㄧㄢˇ", "ㄕˋ", "ㄍㄟˇ", "ㄋㄧㄣˊ", "ㄎㄢˋ",
+                ],
+                "我本來想自己拆解字型部件演示給您看",
+            ),
+            // 2. 這裡就急匆匆／急沖沖 + 借錢救急 guard
+            (
+                vec![
+                    "ㄍㄤ", "ㄍㄤ", "ㄎㄢˋ", "ㄉㄠˋ", "ㄓㄜˋ", "ㄌㄧˇ", "ㄐㄧㄡˋ", "ㄐㄧˊ",
+                    "ㄘㄨㄥ", "ㄘㄨㄥ", "˙ㄉㄜ", "ㄉㄚˇ", "ㄎㄞ", "ㄌㄞˊ", "ㄙㄠˇ", "ㄇㄧㄠˊ", "˙ㄌㄜ",
+                ],
+                "剛剛看到這裡就急匆匆的打開來掃瞄了",
+            ),
+            (
+                vec![
+                    "ㄍㄤ", "ㄍㄤ", "ㄎㄢˋ", "ㄉㄠˋ", "ㄓㄜˋ", "ㄌㄧˇ", "ㄐㄧㄡˋ", "ㄐㄧˊ",
+                    "ㄔㄨㄥ", "ㄔㄨㄥ", "˙ㄉㄜ", "ㄉㄚˇ", "ㄎㄞ", "ㄌㄞˊ", "ㄙㄠˇ", "ㄇㄧㄠˊ", "˙ㄌㄜ",
+                ],
+                "剛剛看到這裡就急沖沖的打開來掃瞄了",
+            ),
+            (vec!["ㄐㄧㄝˋ", "ㄑㄧㄢˊ", "ㄐㄧㄡˋ", "ㄐㄧˊ"], "借錢救急"),
+            // 3. 是說這裡面 + demonstrative locatives
+            (
+                vec!["ㄕˋ", "ㄕㄨㄛ", "ㄓㄜˋ", "ㄌㄧˇ", "ㄇㄧㄢˋ", "ㄧㄡˇ", "ㄒㄧㄝ", "ㄒㄧㄝˇ", "˙ㄉㄜ", "ㄏㄣˇ", "ㄘㄠˇ", "ㄕㄨㄞˋ"],
+                "是說這裡面有些寫得很草率",
+            ),
+            (vec!["ㄓㄜˋ", "ㄌㄧˇ", "ㄇㄧㄢˋ"], "這裡面"),
+            (vec!["ㄋㄚˋ", "ㄌㄧˇ", "ㄇㄧㄢˋ"], "那裡面"),
+            (vec!["ㄓㄜˋ", "ㄨㄞˋ", "ㄇㄧㄢˋ"], "這外面"),
+            // 4. 只是各自鎖定 + 個字 guards
+            (
+                vec!["ㄓˇ", "ㄕˋ", "ㄍㄜˋ", "ㄗˋ", "ㄙㄨㄛˇ", "ㄉㄧㄥˋ", "ㄗㄨㄛˇ", "ㄕㄤˋ", "ㄩˇ", "ㄧㄡˋ", "ㄒㄧㄚˋ", "ㄐㄧㄠˇ"],
+                "只是各自鎖定左上與右下角",
+            ),
+            (vec!["ㄓㄜˋ", "˙ㄍㄜ", "ㄗˋ"], "這個字"),
+            (vec!["ㄌㄧㄥˋ", "ㄧˊ", "˙ㄍㄜ", "ㄗˋ"], "另一個字"),
+            (vec!["ㄉㄧˋ", "ㄧ", "˙ㄍㄜ", "ㄗˋ"], "第一個字"),
+            (vec!["ㄉㄚˇ", "˙ㄍㄜ", "ㄗˋ"], "打個字"),
+            // 5. 只能往中間放大往角落縮小 + 上網查詢 guard
+            (
+                vec!["ㄓˇ", "ㄋㄥˊ", "ㄨㄤˇ", "ㄓㄨㄥ", "ㄐㄧㄢ", "ㄈㄤˋ", "ㄉㄚˋ", "ㄨㄤˇ", "ㄐㄧㄠˇ", "ㄌㄨㄛˋ", "ㄙㄨㄛ", "ㄒㄧㄠˇ"],
+                "只能往中間放大往角落縮小",
+            ),
+            (vec!["ㄕㄤˋ", "ㄨㄤˇ", "ㄔㄚˊ", "ㄒㄩㄣˊ"], "上網查詢"),
+            // 6. 使用者拉爆 + 擠爆/塞爆 + 寫報告 guard
+            (
+                vec![
+                    "ㄐㄧˋ", "ㄖㄢˊ", "ㄊㄧˊ", "ㄍㄨㄥ", "ㄩˋ", "ㄌㄢˇ", "ㄕˋ", "ㄔㄨㄤ",
+                    "ㄕˇ", "ㄩㄥˋ", "ㄓㄜˇ", "ㄌㄚ", "ㄅㄠˋ", "ㄧㄝˇ", "ㄕˋ", "ㄊㄚ", "ㄗˋ", "ㄐㄧˇ", "˙ㄉㄜ", "ㄒㄩㄢˇ", "ㄗㄜˊ", "˙ㄚ",
+                ],
+                "既然提供預覽視窗使用者拉爆也是他自己的選擇啊",
+            ),
+            (vec!["ㄐㄧˇ", "ㄅㄠˋ"], "擠爆"),
+            (vec!["ㄙㄞ", "ㄅㄠˋ"], "塞爆"),
+            (vec!["ㄒㄧㄝˇ", "ㄅㄠˋ", "ㄍㄠˋ"], "寫報告"),
+            // 7. 所以做起來很費力 + guards
+            (
+                vec!["ㄙㄨㄛˇ", "ㄧˇ", "ㄗㄨㄛˋ", "ㄑㄧˇ", "ㄌㄞˊ", "ㄏㄣˇ", "ㄈㄟˋ", "ㄌㄧˋ", "ㄐㄧㄡˋ", "ㄗㄢˋ", "ㄕˊ", "ㄒㄧㄢ", "ㄈㄤˋ", "ㄑㄧˋ"],
+                "所以做起來很費力就暫時先放棄",
+            ),
+            (vec!["ㄗㄨㄛˋ", "ㄑㄧˇ", "ㄌㄞˊ", "ㄏㄣˇ", "ㄐㄧㄢˇ", "ㄉㄢ"], "做起來很簡單"),
+            (vec!["ㄗㄨㄛˋ", "ㄑㄧˇ", "ㄌㄞˊ", "ㄏㄣˇ", "ㄕㄨㄣˋ", "ㄕㄡˇ"], "做起來很順手"),
+            (vec!["ㄗㄨㄛˋ", "ㄑㄧˇ", "ㄌㄞˊ", "ㄏㄣˇ", "ㄕㄨ", "ㄈㄨˊ"], "坐起來很舒服"),
+            (vec!["ㄘㄨㄥˊ", "ㄔㄨㄤˊ", "ㄕㄤˋ", "ㄗㄨㄛˋ", "ㄑㄧˇ", "ㄌㄞˊ"], "從床上坐起來"),
+        ] {
+            let got = decode_bpm(&mut engine, &bpms);
+            assert_eq!(got, expected, "bpm={bpms:?}: expected {expected:?}, got {got:?}");
+        }
+
+        // Dual keyboard mode check (standard Daikien + Hsu)
+        let type_seq = |eng: &mut RuhiEngine, mode: &str, keys: &str| -> String {
+            eng.set_keyboard_mode(mode);
+            eng.reset_buffer();
+            for ch in keys.chars() {
+                eng.process_key(ch);
+            }
+            eng.composed_sentence.clone()
+        };
+        for (mode, cases) in [
+            (
+                "standard",
+                vec![
+                    ("1j4ru04", "部件"),
+                    ("1j6ru04", "不見"),
+                    ("5k4xu3au04", "這裡面"),
+                    ("ek4y4", "各自"),
+                    ("j;3rul3xji4", "往角落"),
+                    ("x8 1l4", "拉爆"),
+                ],
+            ),
+            (
+                "hsu",
+                vec![
+                    ("bxjjemj", "部件"),
+                    ("bxdjemj", "不見"),
+                    ("jgjlefmemj", "這裡面"),
+                    ("ggjzj", "各自"),
+                    ("xkfjewflxhj", "往角落"),
+                    ("lr bwj", "拉爆"),
+                ],
+            ),
+        ] {
+            for (keys, expected) in cases {
+                let got = type_seq(&mut engine, mode, keys);
+                assert_eq!(
+                    got, expected,
+                    "mode={mode} keys={keys:?}: expected {expected:?}, got {got:?}"
+                );
+            }
+        }
+
+        // Runtime is_user_word priority check: saving a user word overrides generic core homophone
+        let mut user_engine = RuhiEngine::new();
+        let mut uentry = crate::lexicon::LexiconEntry::new(
+            "部件",
+            "ㄅㄨˋ ㄐㄧㄢˋ",
+            750,
+            "user",
+            "test-user",
+        );
+        uentry.is_user_word = true;
+        user_engine.lexicon.add_entry(uentry);
+        let u_dag_builder = crate::router::LatticeDAG::new(&user_engine.lexicon);
+        let syls: Vec<crate::fsm::HsuSyllable> = ["ㄅㄨˋ", "ㄐㄧㄢˋ"]
+            .iter()
+            .map(|s| crate::fsm::HsuSyllable::from_bopomofo_display(s).unwrap())
+            .collect();
+        let udag = u_dag_builder.build_dag(&syls, true);
+        let (unodes, _) = user_engine
+            .router
+            .solve_best_path(syls.len(), &udag, Some(&mut user_engine.transitions));
+        let ugot: String = unodes.into_iter().map(|n| n.word).collect();
+        assert_eq!(ugot, "部件", "user_dict 明確存詞應優先勝出");
+    }
+
+    #[test]
+    fn test_hai_high_and_hashi_romaji_guard_261222() {
+        // 1. auto 模式（開／關混打皆測）：許氏 `has` (嘿) + `hi ` / `hi` 絕不可被 JaJpRomaji 劫掠成「橋」
+        let type_auto = |mixed: bool, keys: &str| -> String {
+            let mut eng = RuhiEngine::new();
+            eng.enable_mixed_english = mixed;
+            eng.set_keyboard_mode("auto");
+            let mut out = String::new();
+            for ch in keys.chars() {
+                let resp = eng.process_key(ch);
+                if !resp.committed_chunk.is_empty() {
+                    out.push_str(&resp.committed_chunk);
+                }
+            }
+            let enter_resp = eng.process_key('\n');
+            if !enter_resp.committed_chunk.is_empty() {
+                out.push_str(&enter_resp.committed_chunk);
+            } else {
+                out.push_str(&eng.get_display_text());
+            }
+            out
+        };
+
+        let auto_cases: Vec<(Vec<&str>, &str, bool)> = vec![
+            (vec!["˙ㄏㄟ", "ㄏㄞ"], "嘿嗨", true),
+            // 無空白結算時 `hi` 仍為 pending 音節 `ㄏㄞ`，絕不可被 JaJpRomaji 劫掠成「橋」
+            (vec!["˙ㄏㄟ", "ㄏㄞ"], "嘿", false),
+            (vec!["ㄏㄣˇ", "ㄏㄞ"], "很嗨", true),
+            (vec!["ㄔㄠ", "ㄏㄞ"], "超嗨", true),
+            (vec!["ㄏㄠˇ", "ㄏㄞ"], "好嗨", true),
+            (vec!["ㄊㄞˋ", "ㄏㄞ", "˙ㄌㄜ"], "太嗨了", true),
+        ];
+
+        for mixed in [true, false] {
+            for (bpms, expected, with_trailing_space) in &auto_cases {
+                let mut keys = bopomofo_to_keys_for_mode("hsu", bpms);
+                if !with_trailing_space {
+                    keys = keys.trim_end_matches(' ').to_string();
+                }
+                let got = type_auto(mixed, &keys);
+                assert_eq!(
+                    got, *expected,
+                    "auto mixed={mixed} bpms={bpms:?} keys={keys:?}: expected {expected:?}, got {got:?}"
+                );
+            }
+            // 日文羅馬字救援（無明確漢語聲調實證）仍必須維持正常
+            assert_eq!(type_auto(mixed, "nihongo"), "日本語");
+        }
+
+        // 2. 標準大千（standard）與許氏（hsu）雙鍵盤模式完整驗證（含反向守護：咳聲歎氣與ㄎㄜˊ咳起來/咳嗽）
+        let cases: Vec<(Vec<&str>, &str)> = vec![
+            (vec!["ㄏㄣˇ", "ㄏㄞ"], "很嗨"),
+            (vec!["ㄔㄠ", "ㄏㄞ"], "超嗨"),
+            (vec!["ㄏㄠˇ", "ㄏㄞ"], "好嗨"),
+            (vec!["ㄊㄞˋ", "ㄏㄞ", "˙ㄌㄜ"], "太嗨了"),
+            (vec!["ㄑㄧˋ", "ㄈㄣ", "ㄏㄣˇ", "ㄏㄞ"], "氣氛很嗨"),
+            (vec!["ㄨㄢˊ", "˙ㄉㄜ", "ㄏㄣˇ", "ㄏㄞ"], "玩得很嗨"),
+            (vec!["ㄏㄞ", "ㄈㄢ", "ㄊㄧㄢ"], "嗨翻天"),
+            (vec!["ㄏㄞ", "ㄑㄧˇ", "ㄌㄞˊ"], "嗨起來"),
+            (vec!["˙ㄏㄟ", "ㄏㄞ"], "嘿嗨"),
+            // 負向守護：古典成語「咳聲歎氣」與「咳嗽 (ㄎㄜˊ)」絕不可退化
+            (vec!["ㄏㄞ", "ㄕㄥ", "ㄊㄢˋ", "ㄑㄧˋ"], "咳聲歎氣"),
+            (vec!["ㄎㄜˊ", "ㄙㄡˋ"], "咳嗽"),
+        ];
+
+        for mode in ["standard", "hsu"] {
+            let mut eng = RuhiEngine::new();
+            eng.enable_mixed_english = false;
+            eng.set_keyboard_mode(mode);
+            for (bpms, expected) in &cases {
+                eng.reset_buffer();
+                let keys = bopomofo_to_keys_for_mode(mode, bpms);
+                for ch in keys.chars() {
+                    eng.process_key(ch);
+                }
+                let got = eng.composed_sentence.clone();
+                assert_eq!(
+                    got, *expected,
+                    "mode={mode} bpms={bpms:?} keys={keys:?}: expected {expected:?}, got {got:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_ka_de_and_zhe_bu_shi_sandhi_261222() {
+        let cases: Vec<(Vec<&str>, &str)> = vec![
+            (vec!["ㄎㄚˇ", "˙ㄉㄜ", "ㄏㄣˇ", "ㄌㄧˋ", "ㄏㄞˋ"], "卡得很厲害"),
+            (vec!["ㄎㄚˇ", "˙ㄉㄜ", "ㄧㄠˋ", "ㄇㄧㄥˋ"], "卡得要命"),
+            (vec!["ㄎㄜˊ", "˙ㄉㄜ", "ㄏㄣˇ", "ㄌㄧˋ", "ㄏㄞˋ"], "咳得很厲害"),
+            (
+                vec!["ㄓㄜˋ", "ㄅㄨˊ", "ㄕˋ", "ㄧㄥ", "ㄍㄞ", "ㄧ", "ㄊㄧˇ", "ㄕˋ", "ㄩㄥˋ", "˙ㄇㄚ"],
+                "這不是應該一體適用嗎",
+            ),
+            (
+                vec!["ㄓㄜˋ", "ㄅㄨˋ", "ㄕˋ", "ㄧㄥ", "ㄍㄞ", "ㄧ", "ㄊㄧˇ", "ㄕˋ", "ㄩㄥˋ", "˙ㄇㄚ"],
+                "這不是應該一體適用嗎",
+            ),
+            (vec!["ㄓㄜˋ", "ㄅㄨˋ", "ㄕˋ", "ㄏㄠˇ", "ㄉㄧㄢˋ", "ㄧㄥˇ"], "這部是好電影"),
+            (
+                vec!["ㄓㄜˋ", "ㄅㄨˋ", "ㄕˋ", "ㄨㄛˇ", "˙ㄉㄜ", "ㄐㄧㄚˇ", "ㄕㄜˋ"],
+                "這不是我的假設",
+            ),
+        ];
+
+        for mode in ["standard", "hsu"] {
+            let mut eng = RuhiEngine::new();
+            eng.enable_mixed_english = false;
+            eng.set_keyboard_mode(mode);
+            for (bpms, expected) in &cases {
+                eng.reset_buffer();
+                let keys = bopomofo_to_keys_for_mode(mode, bpms);
+                for ch in keys.chars() {
+                    eng.process_key(ch);
+                }
+                let got = eng.composed_sentence.clone();
+                assert_eq!(
+                    got, *expected,
+                    "mode={mode} bpms={bpms:?} keys={keys:?}: expected {expected:?}, got {got:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_hsu_pending_palatal_display_normalization_261223() {
+        for mode in ["hsu", "auto"] {
+            let mut eng = RuhiEngine::new();
+            eng.set_keyboard_mode(mode);
+
+            // j -> ㄓ, je -> ㄐㄧ, jew -> ㄐㄧㄠ
+            let r1 = eng.process_key('j');
+            assert_eq!(eng.fsm.get_pending_display(), "ㄓ", "mode={mode} j");
+            assert_eq!(eng.get_display_text(), "ㄓ", "mode={mode} j display");
+            assert_eq!(r1.preedit, "ㄓ", "mode={mode} j preedit");
+
+            let r2 = eng.process_key('e');
+            assert_eq!(eng.fsm.get_pending_display(), "ㄐㄧ", "mode={mode} je");
+            assert_eq!(eng.get_display_text(), "ㄐㄧ", "mode={mode} je display");
+            assert_eq!(r2.preedit, "ㄐㄧ", "mode={mode} je preedit");
+
+            let r3 = eng.process_key('w');
+            assert_eq!(eng.fsm.get_pending_display(), "ㄐㄧㄠ", "mode={mode} jew");
+            assert_eq!(eng.get_display_text(), "ㄐㄧㄠ", "mode={mode} jew display");
+            assert_eq!(r3.preedit, "ㄐㄧㄠ", "mode={mode} jew preedit");
+
+            // 退格還原：ㄐㄧㄠ -> ㄐㄧ -> ㄓ
+            let _ = eng.process_key('\x08');
+            assert_eq!(eng.get_display_text(), "ㄐㄧ", "mode={mode} bs1");
+            let _ = eng.process_key('\x08');
+            assert_eq!(eng.get_display_text(), "ㄓ", "mode={mode} bs2");
+
+            // 其他顎音／撮口呼配對：gew/vew/cew/ju/vu/cu
+            for (seq, expected) in [
+                ("gew", "ㄐㄧㄠ"),
+                ("vew", "ㄑㄧㄠ"),
+                ("cew", "ㄒㄧㄠ"),
+                ("ju", "ㄐㄩ"),
+                ("vu", "ㄑㄩ"),
+                ("cu", "ㄒㄩ"),
+            ] {
+                eng.reset_buffer();
+                let mut last_pre = String::new();
+                for ch in seq.chars() {
+                    last_pre = eng.process_key(ch).preedit;
+                }
+                assert_eq!(eng.fsm.get_pending_display(), expected, "mode={mode} {seq}");
+                assert_eq!(eng.get_display_text(), expected, "mode={mode} {seq} display");
+                assert_eq!(last_pre, expected, "mode={mode} {seq} preedit");
+            }
         }
     }
 }

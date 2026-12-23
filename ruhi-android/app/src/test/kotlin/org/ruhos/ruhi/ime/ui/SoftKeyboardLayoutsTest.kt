@@ -87,16 +87,54 @@ class SoftKeyboardLayoutsTest {
     }
 
     val hsuGrid = SoftKeyboardLayouts.buildGrid("hsu", "hsu", false, SoftShiftState.OFF)
-    val hsuMap = hsuGrid.mainRows.take(3).flatten().associateBy { it.payload }
+    val hsuKeys = hsuGrid.mainRows.take(3).flatten().filter { it.payload.length == 1 && it.payload[0] in 'a'..'z' }
+    val hsuMap = hsuKeys.associateBy { it.payload }
     assertEquals("ㄠ", hsuMap["w"]?.subLabel)
     assertEquals("ㄧㄝ", hsuMap["e"]?.subLabel)
-    assertEquals("ㄓˋ", hsuMap["j"]?.subLabel)
+    assertEquals("ㄍㄐㄜ", hsuMap["g"]?.subLabel)
+    assertEquals("ㄐˋㄓ", hsuMap["j"]?.subLabel)
+    assertEquals("ㄌㄦㄥ", hsuMap["l"]?.subLabel)
+    assertEquals("ㄒㄕ", hsuMap["c"]?.subLabel)
+    assertEquals("ㄑㄔ", hsuMap["v"]?.subLabel)
+    assertTrue("許氏所有字母鍵應啟用四角排版", hsuKeys.all { it.useQuadCorners })
+
+    // 驗證許氏鍵盤 41 個注音與聲調符號（37 注音＋4 聲調）零遺漏
+    val hsuSymbols = hsuKeys.flatMap { it.subLabel.toList() }.toSet()
+    val all41 = (('ㄅ'..'ㄦ').toSet() + setOf('ˊ', 'ˇ', 'ˋ', '˙'))
+    val missingSymbols = all41 - hsuSymbols
+    assertTrue("許氏鍵盤遺漏符號: $missingSymbols", missingSymbols.isEmpty())
+
+    // 驗證四角排版字級隨注音數 1 > 2 > 3 遞減並正確夾取上下限
+    val q1 = SoftKeyboardLayouts.computeQuadCornerKeycapFonts(48, bopoCount = 1)
+    val q2 = SoftKeyboardLayouts.computeQuadCornerKeycapFonts(48, bopoCount = 2)
+    val q3 = SoftKeyboardLayouts.computeQuadCornerKeycapFonts(48, bopoCount = 3)
+    assertTrue(q1.bopoSp > q2.bopoSp && q2.bopoSp > q3.bopoSp)
+    val qLow = SoftKeyboardLayouts.computeQuadCornerKeycapFonts(48, bopoCount = 3, 10, 10)
+    val qMin =
+      SoftKeyboardLayouts.computeQuadCornerKeycapFonts(
+        48,
+        bopoCount = 3,
+        RuhiImeSettings.SOFT_KEYCAP_SCALE_MIN_PERCENT,
+        RuhiImeSettings.SOFT_KEYCAP_SCALE_MIN_PERCENT,
+      )
+    assertEquals(qMin, qLow)
+    val qHigh = SoftKeyboardLayouts.computeQuadCornerKeycapFonts(48, bopoCount = 3, 500, 500)
+    val qMax =
+      SoftKeyboardLayouts.computeQuadCornerKeycapFonts(
+        48,
+        bopoCount = 3,
+        RuhiImeSettings.SOFT_KEYCAP_SCALE_MAX_PERCENT,
+        RuhiImeSettings.SOFT_KEYCAP_SCALE_MAX_PERCENT,
+      )
+    assertEquals(qMax, qHigh)
 
     val et26Grid = SoftKeyboardLayouts.buildGrid("et26", "et26", false, SoftShiftState.OFF)
-    val et26Map = et26Grid.mainRows.take(3).flatten().associateBy { it.payload }
+    val et26Keys = et26Grid.mainRows.take(3).flatten().filter { it.payload.length == 1 && it.payload[0] in 'a'..'z' }
+    val et26Map = et26Keys.associateBy { it.payload }
     assertEquals("ㄔㄟ", et26Map["q"]?.subLabel)
     assertEquals("ㄐ", et26Map["g"]?.subLabel)
     assertEquals("ㄏㄦ", et26Map["h"]?.subLabel)
+    assertTrue("倚天 26 鍵所有字母鍵應啟用四角排版", et26Keys.all { it.useQuadCorners })
 
     val pinyinGrid = SoftKeyboardLayouts.buildGrid("pinyin", "pinyin", false, SoftShiftState.OFF)
     val pinyinMap = pinyinGrid.mainRows.take(3).flatten().associateBy { it.payload }
@@ -520,5 +558,239 @@ class SoftKeyboardLayoutsTest {
         }
       }
     }
+  }
+
+  @Test
+  fun autoUniversalModeSupportsDaikienAndHsuDualKeyLayouts() {
+    val stdAuto =
+      SoftKeyboardLayouts.buildGrid(
+        layoutId = "auto",
+        activeChineseMode = "auto",
+        hasBuffer = false,
+        shiftState = SoftShiftState.OFF,
+        autoKeyLayout = RuhiImeSettings.SOFT_AUTO_LAYOUT_STANDARD,
+      )
+    assertTrue(stdAuto.isFourAlphaRows)
+    assertEquals(5, stdAuto.mainRows.size)
+    assertTrue(stdAuto.rowStartSpacerWeights.isEmpty())
+    assertTrue(stdAuto.rowEndSpacerWeights.isEmpty())
+    for (r in 0..3) {
+      val rowWeightSum = stdAuto.mainRows[r].sumOf { it.weight.toDouble() }.toFloat()
+      assertEquals("Row $r total weight must be 11.0f", 11.0f, rowWeightSum, 0.01f)
+    }
+    val qKey = stdAuto.mainRows[1].first { it.label == "ㄆ" }
+    val pKey = stdAuto.mainRows[1].first { it.label == "ㄣ" }
+    val aKey = stdAuto.mainRows[2].first { it.label == "ㄇ" }
+    val semiKey = stdAuto.mainRows[2].first { it.label == "ㄤ" }
+    assertEquals(1.30f, qKey.weight, 0.001f)
+    assertEquals(0.25f, qKey.opticalPadStartWeight, 0.001f)
+    assertEquals(1.30f, pKey.weight, 0.001f)
+    assertEquals(0.25f, pKey.opticalPadEndWeight, 0.001f)
+    assertEquals(1.50f, aKey.weight, 0.001f)
+    assertEquals(0.45f, aKey.opticalPadStartWeight, 0.001f)
+    assertEquals(1.10f, semiKey.weight, 0.001f)
+    assertEquals(0.05f, semiKey.opticalPadEndWeight, 0.001f)
+    for (spec in stdAuto.mainRows[1] + stdAuto.mainRows[2]) {
+      val innerCell = spec.weight - spec.opticalPadStartWeight - spec.opticalPadEndWeight
+      assertEquals("Inner glyph cell for ${spec.label} must be 1.05f", 1.05f, innerCell, 0.001f)
+    }
+    assertEquals(11, stdAuto.mainRows[3].size)
+    val shiftKey = stdAuto.mainRows[3][0]
+    assertEquals(SoftKeyActionKind.SHIFT, shiftKey.action)
+    assertEquals("⇧", shiftKey.label)
+    assertEquals(1.0f, shiftKey.weight, 0.001f)
+    assertFalse(shiftKey.isAccent)
+
+    val bopoKeys = stdAuto.mainRows.take(4).flatten().filter { it.action == SoftKeyActionKind.ENGINE_KEY }
+    assertEquals(41, bopoKeys.size)
+    assertTrue(
+      "Every Daikien-auto key must carry a non-empty QWERTY subLabel and diagonal layout flag",
+      bopoKeys.all { it.subLabel.isNotEmpty() && it.useDiagonalCorners },
+    )
+    assertEquals("Q", bopoKeys.first { it.label == "ㄆ" }.subLabel)
+    assertEquals("1", bopoKeys.first { it.label == "ㄅ" }.subLabel)
+    assertEquals("3", bopoKeys.first { it.label == "ˇ" }.subLabel)
+
+    val stdAutoShifted =
+      SoftKeyboardLayouts.buildGrid(
+        layoutId = "auto",
+        activeChineseMode = "auto",
+        hasBuffer = false,
+        shiftState = SoftShiftState.ONCE,
+        autoKeyLayout = RuhiImeSettings.SOFT_AUTO_LAYOUT_STANDARD,
+      )
+    assertTrue(stdAutoShifted.mainRows[3][0].isAccent)
+    val shiftedQ = stdAutoShifted.mainRows[1].first { it.label == "ㄆ" }
+    val shiftedA = stdAutoShifted.mainRows[2].first { it.label == "ㄇ" }
+    val shiftedZ = stdAutoShifted.mainRows[3].first { it.label == "ㄈ" }
+    assertEquals("Q", shiftedQ.payload)
+    assertEquals("A", shiftedA.payload)
+    assertEquals("Z", shiftedZ.payload)
+    assertTrue(shiftedQ.highlightSubLabel && shiftedA.highlightSubLabel && shiftedZ.highlightSubLabel)
+    val shifted1 = stdAutoShifted.mainRows[0].first { it.label == "ㄅ" }
+    val shiftedSemi = stdAutoShifted.mainRows[2].first { it.label == "ㄤ" }
+    val shiftedSlash = stdAutoShifted.mainRows[3].first { it.label == "ㄥ" }
+    assertEquals("1", shifted1.payload)
+    assertEquals(";", shiftedSemi.payload)
+    assertEquals("/", shiftedSlash.payload)
+    assertFalse(shifted1.highlightSubLabel || shiftedSemi.highlightSubLabel || shiftedSlash.highlightSubLabel)
+
+    val plainStd =
+      SoftKeyboardLayouts.buildGrid(
+        layoutId = "standard",
+        activeChineseMode = "standard",
+        hasBuffer = false,
+        shiftState = SoftShiftState.OFF,
+      )
+    assertTrue(plainStd.rowStartSpacerWeights.isEmpty())
+    assertTrue(plainStd.rowEndSpacerWeights.isEmpty())
+    assertEquals(10, plainStd.mainRows[3].size)
+    assertTrue(plainStd.mainRows.take(4).flatten().none { it.action == SoftKeyActionKind.SHIFT })
+    assertTrue(plainStd.mainRows.take(4).flatten().none { it.useDiagonalCorners })
+
+    val hsuAuto =
+      SoftKeyboardLayouts.buildGrid(
+        layoutId = "auto",
+        activeChineseMode = "auto",
+        hasBuffer = false,
+        shiftState = SoftShiftState.OFF,
+        autoKeyLayout = RuhiImeSettings.SOFT_AUTO_LAYOUT_HSU,
+      )
+    assertFalse(hsuAuto.isFourAlphaRows)
+    assertEquals(4, hsuAuto.mainRows.size)
+
+    val enFromAuto =
+      SoftKeyboardLayouts.buildGrid(
+        layoutId = "english",
+        activeChineseMode = "auto",
+        hasBuffer = false,
+        shiftState = SoftShiftState.OFF,
+      )
+    assertTrue(
+      enFromAuto.mainRows[3].any { it.action == SoftKeyActionKind.TOGGLE_MODE && it.label == "通" }
+    )
+
+    val autoSettings = RuhiImeSettings(hardwareChineseMode = "auto", softChineseMode = "auto")
+    assertEquals(RuhiImeSettings.SOFT_AUTO_CORNER_EN_TOP_LEFT, autoSettings.softAutoKeyCornerOrder)
+    assertEquals(100, autoSettings.softAutoEnScalePercent)
+    assertEquals(100, autoSettings.softAutoBopoScalePercent)
+    assertEquals("", autoSettings.softKeycapBgHex)
+    assertEquals("", autoSettings.softKeycapToneBgHex)
+    assertEquals("", autoSettings.softKeycapEnColorHex)
+    assertEquals("", autoSettings.softKeycapBopoColorHex)
+    assertEquals("#F58634", org.ruhos.ruhi.ime.config.RuhiPrefs.normalizeHexColor("#f58634"))
+    assertEquals("#23262E", org.ruhos.ruhi.ime.config.RuhiPrefs.normalizeHexColor("23262e"))
+    assertEquals("#ABC123", org.ruhos.ruhi.ime.config.RuhiPrefs.normalizeHexColor("  #abc123 "))
+    assertEquals("", org.ruhos.ruhi.ime.config.RuhiPrefs.normalizeHexColor("xyz"))
+    assertEquals("", org.ruhos.ruhi.ime.config.RuhiPrefs.normalizeHexColor("#12345"))
+    assertEquals("", org.ruhos.ruhi.ime.config.RuhiPrefs.normalizeHexColor(null))
+
+    val baseFonts = SoftKeyboardLayouts.computeAutoDiagonalKeycapFonts(46, enTopLeft = true)
+    assertEquals(13.8f, baseFonts.enSp, 0.05f)
+    assertEquals(17.94f, baseFonts.bopoSp, 0.05f)
+    assertEquals(22.08f, baseFonts.toneSp, 0.05f)
+
+    val biggerEn =
+      SoftKeyboardLayouts.computeAutoDiagonalKeycapFonts(
+        46,
+        enTopLeft = true,
+        enScalePercent = 130,
+        bopoScalePercent = 100,
+      )
+    assertTrue(biggerEn.enSp > baseFonts.enSp)
+    assertEquals(baseFonts.bopoSp, biggerEn.bopoSp, 0.001f)
+    assertEquals(baseFonts.toneSp, biggerEn.toneSp, 0.001f)
+
+    val biggerBopo =
+      SoftKeyboardLayouts.computeAutoDiagonalKeycapFonts(
+        46,
+        enTopLeft = true,
+        enScalePercent = 100,
+        bopoScalePercent = 130,
+      )
+    assertEquals(baseFonts.enSp, biggerBopo.enSp, 0.001f)
+    assertTrue(biggerBopo.bopoSp > baseFonts.bopoSp)
+    assertTrue(biggerBopo.toneSp > baseFonts.toneSp)
+
+    val shrunk =
+      SoftKeyboardLayouts.computeAutoDiagonalKeycapFonts(
+        46,
+        enTopLeft = true,
+        enScalePercent = 60,
+        bopoScalePercent = 60,
+      )
+    assertTrue(shrunk.enSp < baseFonts.enSp && shrunk.bopoSp < baseFonts.bopoSp)
+
+    val clampedLow = SoftKeyboardLayouts.computeAutoDiagonalKeycapFonts(46, true, 10, 10)
+    assertEquals(shrunk, clampedLow)
+    val clampedMax = SoftKeyboardLayouts.computeAutoDiagonalKeycapFonts(46, true, 500, 500)
+    val at140 = SoftKeyboardLayouts.computeAutoDiagonalKeycapFonts(46, true, 140, 140)
+    val atMax =
+      SoftKeyboardLayouts.computeAutoDiagonalKeycapFonts(
+        46,
+        true,
+        RuhiImeSettings.SOFT_KEYCAP_SCALE_MAX_PERCENT,
+        RuhiImeSettings.SOFT_KEYCAP_SCALE_MAX_PERCENT,
+      )
+    assertEquals(atMax, clampedMax)
+    assertTrue(atMax.enSp > at140.enSp && atMax.bopoSp > at140.bopoSp)
+
+    val autoJson = autoSettings.toEngineConfigJson()
+    assertTrue(autoJson.contains("\"enable_mixed_english\":true"))
+    assertTrue(autoJson.contains("\"auto_prefer_standard\":false"))
+
+    val autoStdJson =
+      autoSettings.toEngineConfigJson(
+        chineseModeOverride = "auto",
+        autoPreferStandardOverride = true,
+      )
+    assertTrue(autoStdJson.contains("\"enable_mixed_english\":true"))
+    assertTrue(autoStdJson.contains("\"auto_prefer_standard\":true"))
+
+    val nonAutoJson = RuhiImeSettings(hardwareChineseMode = "hsu").toEngineConfigJson()
+    assertTrue(nonAutoJson.contains("\"enable_mixed_english\":false"))
+  }
+
+  @Test
+  fun quadCornerKeycapFontsAdaptToNarrowAndWideBoardWidths() {
+    val spec360 =
+      SoftKeyboardLayouts.computeQuadCornerKeycapFonts(
+        mainRowHeightDp = 58,
+        bopoCount = 3,
+        boardWidthDp = 360,
+      )
+    assertTrue(
+      "Expected 3-symbol L-unit width to fit inside 9-key 360dp inner width, got ${2f * spec360.bopoSp * 1.06f}",
+      2f * (spec360.bopoSp * 1.06f) <= 30.5f,
+    )
+    assertTrue("Expected EN baseline <= 13.5dp on 360dp, got ${spec360.enSp}", spec360.enSp <= 13.5f)
+
+    val spec420 =
+      SoftKeyboardLayouts.computeQuadCornerKeycapFonts(
+        mainRowHeightDp = 58,
+        bopoCount = 3,
+        boardWidthDp = 420,
+      )
+    assertTrue(spec420.enSp > spec360.enSp)
+    assertTrue(spec420.bopoSp >= spec360.bopoSp)
+
+    val spec60 =
+      SoftKeyboardLayouts.computeQuadCornerKeycapFonts(
+        mainRowHeightDp = 58,
+        bopoCount = 3,
+        enScalePercent = 60,
+        bopoScalePercent = 60,
+        boardWidthDp = 360,
+      )
+    val spec220 =
+      SoftKeyboardLayouts.computeQuadCornerKeycapFonts(
+        mainRowHeightDp = 58,
+        bopoCount = 3,
+        enScalePercent = 220,
+        bopoScalePercent = 220,
+        boardWidthDp = 360,
+      )
+    assertTrue(spec60.enSp < spec360.enSp && spec360.enSp < spec220.enSp)
+    assertTrue(spec60.bopoSp < spec360.bopoSp && spec360.bopoSp < spec220.bopoSp)
   }
 }

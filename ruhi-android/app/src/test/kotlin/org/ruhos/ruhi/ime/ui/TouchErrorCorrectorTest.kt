@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.ruhos.ruhi.ime.config.RuhiImeSettings
 import org.ruhos.ruhi.ime.nativebridge.EngineSnapshot
 
 class TouchErrorCorrectorTest {
@@ -421,5 +422,84 @@ class TouchErrorCorrectorTest {
       Triple(text.length, text.length, text.length),
       EditSelectionMath.computeNextSelection(text, text.length, text.length, text.length, SoftKeyActionKind.RIGHT),
     )
+  }
+
+  @Test
+  fun autoUniversalModePreservesQAndEnglishLetters() {
+    val (hsuAutoBoxes, hsuAutoH) = buildGridBoxes("hsu")
+    val qBox = findBox(hsuAutoBoxes, "Q")
+    val resQ =
+      TouchErrorCorrector.resolveKey(
+        boxes = hsuAutoBoxes,
+        touchX = qBox.centerX,
+        touchY = qBox.centerY,
+        gridWidth = 1080f,
+        gridHeight = hsuAutoH,
+        ctx =
+          TypingTouchContext(
+            keyboardMode = "auto",
+            panelMode = SoftPanelMode.ALPHA,
+            pendingWordPrefix = "q",
+            hasBuffer = true,
+            autoKeyLayout = RuhiImeSettings.SOFT_AUTO_LAYOUT_HSU,
+          ),
+        level = ErrorCorrectionLevel.STRONG,
+      )
+    assertFalse(resQ.corrected)
+    assertEquals(qBox.index, resQ.keyIndex)
+
+    val (stdAutoBoxes, stdAutoH) = buildGridBoxes("standard")
+    val oBox = findBox(stdAutoBoxes, "ㄛ")
+    val resEnO =
+      TouchErrorCorrector.resolveKey(
+        boxes = stdAutoBoxes,
+        touchX = oBox.centerX,
+        touchY = oBox.centerY,
+        gridWidth = 1080f,
+        gridHeight = stdAutoH,
+        ctx =
+          TypingTouchContext(
+            keyboardMode = "auto",
+            panelMode = SoftPanelMode.ALPHA,
+            pendingBopomofo = "ㄐ",
+            pendingWordPrefix = "r",
+            hasBuffer = true,
+            autoKeyLayout = RuhiImeSettings.SOFT_AUTO_LAYOUT_STANDARD,
+          ),
+        level = ErrorCorrectionLevel.STRONG,
+      )
+    assertFalse(resEnO.corrected)
+    assertEquals(oBox.index, resEnO.keyIndex)
+
+    val autoSnap =
+      EngineSnapshot(
+        action = "key",
+        uiMode = "normal",
+        keyboardMode = "auto",
+        modeBadge = "通",
+        fullwidthMode = false,
+        hasBuffer = true,
+        showCandidates = false,
+        quickSelectActive = false,
+        quickKeyMode = "asdf",
+        preedit = "hell",
+        composed = "hell",
+        cursorPos = 4,
+        selectionStart = -1,
+        selectionEnd = -1,
+        candidates = emptyList(),
+        candidateIdx = 0,
+        pageSize = 9,
+        committedChunk = "",
+      )
+    val extracted =
+      TouchErrorCorrector.extractTypingContext(
+        autoSnap,
+        "auto",
+        SoftPanelMode.ALPHA,
+        RuhiImeSettings.SOFT_AUTO_LAYOUT_STANDARD,
+      )
+    assertEquals("hell", extracted.pendingWordPrefix)
+    assertEquals(RuhiImeSettings.SOFT_AUTO_LAYOUT_STANDARD, extracted.autoKeyLayout)
   }
 }

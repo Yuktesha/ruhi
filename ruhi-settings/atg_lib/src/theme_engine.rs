@@ -946,13 +946,16 @@ fn load_font_data_from_path(path: &std::path::Path, index: u32) -> Option<egui::
     Some(fd)
 }
 
-/// 為 `egui::Context` 掛載系統正體中文、注音符號、康熙部首與符號字型（跨發行版自適應）
+/// 建構包含系統正體中文、注音符號、康熙部首、天城體與向量符號字型之 `egui::FontDefinitions`（跨發行版自適應且避免重複載入同檔）
 #[cfg(feature = "ui")]
-pub fn configure_cjk_fonts(ctx: &egui::Context) {
+pub fn build_cjk_font_definitions() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
+    let mut loaded_paths: std::collections::HashSet<std::path::PathBuf> =
+        std::collections::HashSet::new();
 
     if let Some((path, idx)) = resolve_cjk_font_path_and_index() {
         if let Some(fd) = load_font_data_from_path(&path, idx) {
+            loaded_paths.insert(path);
             fonts
                 .font_data
                 .insert("atg_cjk".to_owned(), std::sync::Arc::new(fd));
@@ -965,7 +968,23 @@ pub fn configure_cjk_fonts(ctx: &egui::Context) {
         }
     }
 
-    // 1. 拉丁擴充與 IAST 變音符號回退（緊接在 atg_cjk 之後、內建預設字型之前）
+    let resolve_distinct_font =
+        |static_paths: &[&str], fc_patterns: &[&str], loaded: &std::collections::HashSet<std::path::PathBuf>| -> Option<(std::path::PathBuf, u32)> {
+            for p_str in static_paths {
+                let p = std::path::PathBuf::from(p_str);
+                if !loaded.contains(&p) && is_supported_egui_font_file(&p) {
+                    return Some((p, 0));
+                }
+            }
+            if let Some((p, idx)) = resolve_font_from_candidates(&[], fc_patterns, &[], false) {
+                if !loaded.contains(&p) {
+                    return Some((p, idx));
+                }
+            }
+            None
+        };
+
+    // 1. 拉丁擴充與 IAST 變音符號回退（緊接在 atg_cjk 之後、內建預設字型之前；優先靜態字型避免 fontconfig sans-serif 回傳重複之 CJK 字型）
     let candidate_latin_ext_paths = [
         "C:\\Windows\\Fonts\\segoeui.ttf",
         "C:\\Windows\\Fonts\\arial.ttf",
@@ -975,10 +994,13 @@ pub fn configure_cjk_fonts(ctx: &egui::Context) {
         "/usr/share/fonts/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
     ];
-    if let Some((path, idx)) =
-        resolve_font_from_candidates(&[], &["sans-serif"], &candidate_latin_ext_paths, false)
-    {
+    if let Some((path, idx)) = resolve_distinct_font(
+        &candidate_latin_ext_paths,
+        &["DejaVu Sans", "Liberation Sans", "Ubuntu", "sans-serif"],
+        &loaded_paths,
+    ) {
         if let Some(fd) = load_font_data_from_path(&path, idx) {
+            loaded_paths.insert(path);
             fonts
                 .font_data
                 .insert("atg_latin_ext".to_owned(), std::sync::Arc::new(fd));
@@ -1004,6 +1026,7 @@ pub fn configure_cjk_fonts(ctx: &egui::Context) {
         resolve_font_from_candidates(&[], &["monospace"], &candidate_mono_latin_ext_paths, false)
     {
         if let Some(fd) = load_font_data_from_path(&path, idx) {
+            loaded_paths.insert(path);
             fonts
                 .font_data
                 .insert("atg_mono_latin_ext".to_owned(), std::sync::Arc::new(fd));
@@ -1013,7 +1036,7 @@ pub fn configure_cjk_fonts(ctx: &egui::Context) {
         }
     }
 
-    // 3. 天城體（Indic / Devanagari）回退字型，確保梵語字根 रूहि 等正常顯示
+    // 3. 天城體（Indic / Devanagari）回退字型，確保梵語字根 रूहि 等正常顯示（優先靜態字型避免 :lang=hi 回傳重複之 CJK 字型）
     let candidate_indic_paths = [
         "C:\\Windows\\Fonts\\Nirmala.ttc",
         "C:\\Windows\\Fonts\\Nirmala.ttf",
@@ -1021,11 +1044,15 @@ pub fn configure_cjk_fonts(ctx: &egui::Context) {
         "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf",
         "/usr/share/fonts/google-noto/NotoSansDevanagari-Regular.ttf",
         "/usr/share/fonts/noto/NotoSansDevanagari-Regular.ttf",
+        "/usr/share/fonts/truetype/lohit-devanagari/Lohit-Devanagari.ttf",
     ];
-    if let Some((path, idx)) =
-        resolve_font_from_candidates(&[], &[":lang=hi", ":lang=sa"], &candidate_indic_paths, false)
-    {
+    if let Some((path, idx)) = resolve_distinct_font(
+        &candidate_indic_paths,
+        &["Noto Sans Devanagari", ":lang=hi", ":lang=sa"],
+        &loaded_paths,
+    ) {
         if let Some(fd) = load_font_data_from_path(&path, idx) {
+            loaded_paths.insert(path);
             fonts
                 .font_data
                 .insert("atg_indic".to_owned(), std::sync::Arc::new(fd));
@@ -1039,17 +1066,30 @@ pub fn configure_cjk_fonts(ctx: &egui::Context) {
     }
 
     let candidate_sym_paths = [
+        // Windows
         "C:\\Windows\\Fonts\\malgun.ttf",
         "C:\\Windows\\Fonts\\seguisym.ttf",
         "C:\\Windows\\Fonts\\seguiemj.ttf",
+        // Linux (Debian / Ubuntu / Fedora / Arch / openSUSE)
+        "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf",
+        "/usr/share/fonts/google-noto/NotoSansSymbols2-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansSymbols-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSansSymbols-Regular.ttf",
+        "/usr/share/fonts/google-noto/NotoSansSymbols-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
     ];
     for (idx, path) in candidate_sym_paths.iter().enumerate() {
-        if let Ok(bytes) = std::fs::read(path) {
+        let p = std::path::PathBuf::from(path);
+        if loaded_paths.contains(&p) || !is_supported_egui_font_file(&p) {
+            continue;
+        }
+        if let Some(fd) = load_font_data_from_path(&p, 0) {
+            loaded_paths.insert(p);
             let key = format!("atg_sym_{idx}");
-            fonts.font_data.insert(
-                key.clone(),
-                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
-            );
+            fonts.font_data.insert(key.clone(), std::sync::Arc::new(fd));
             if let Some(vec) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
                 vec.push(key.clone());
             }
@@ -1059,7 +1099,13 @@ pub fn configure_cjk_fonts(ctx: &egui::Context) {
         }
     }
 
-    ctx.set_fonts(fonts);
+    fonts
+}
+
+/// 為 `egui::Context` 掛載系統正體中文、注音符號、康熙部首與符號字型（跨發行版自適應）
+#[cfg(feature = "ui")]
+pub fn configure_cjk_fonts(ctx: &egui::Context) {
+    ctx.set_fonts(build_cjk_font_definitions());
 }
 
 #[cfg(test)]
@@ -1332,5 +1378,56 @@ mod tests {
         );
         let (path, _idx) = resolved.unwrap();
         assert!(path.is_file(), "解析出之字型路徑必須存在: {}", path.display());
+    }
+
+    #[cfg(all(feature = "ui", target_os = "linux"))]
+    #[test]
+    fn test_configure_cjk_fonts_loads_distinct_latin_indic_and_symbol_fallbacks_on_linux() {
+        let defs = build_cjk_font_definitions();
+        let cjk = defs
+            .font_data
+            .get("atg_cjk")
+            .expect("Linux 應已載入 atg_cjk 字型");
+        let latin = defs
+            .font_data
+            .get("atg_latin_ext")
+            .expect("Linux 應已載入獨立之 atg_latin_ext 字型（不可被 CJK 遮蔽）");
+        assert_ne!(
+            cjk.font.as_ref(),
+            latin.font.as_ref(),
+            "atg_latin_ext 不可與 atg_cjk 重複載入同一字型檔"
+        );
+
+        let has_devanagari = [
+            "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf",
+            "/usr/share/fonts/google-noto/NotoSansDevanagari-Regular.ttf",
+            "/usr/share/fonts/noto/NotoSansDevanagari-Regular.ttf",
+            "/usr/share/fonts/truetype/lohit-devanagari/Lohit-Devanagari.ttf",
+        ]
+        .iter()
+        .any(|p| std::path::Path::new(p).is_file());
+        if has_devanagari {
+            assert!(
+                defs.font_data.contains_key("atg_indic"),
+                "系統已安裝 Devanagari 字型時應載入 atg_indic"
+            );
+        }
+
+        let has_symbols = [
+            "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf",
+            "/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf",
+            "/usr/share/fonts/google-noto/NotoSansSymbols2-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSansSymbols-Regular.ttf",
+            "/usr/share/fonts/noto/NotoSansSymbols-Regular.ttf",
+            "/usr/share/fonts/google-noto/NotoSansSymbols-Regular.ttf",
+        ]
+        .iter()
+        .any(|p| std::path::Path::new(p).is_file());
+        if has_symbols {
+            assert!(
+                defs.font_data.keys().any(|k| k.starts_with("atg_sym_")),
+                "系統已安裝 Noto Sans Symbols 字型時應載入至少一個 atg_sym_* 向量符號回退字型"
+            );
+        }
     }
 }

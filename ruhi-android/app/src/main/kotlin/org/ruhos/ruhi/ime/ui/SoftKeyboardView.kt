@@ -3,7 +3,10 @@ package org.ruhos.ruhi.ime.ui
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
@@ -106,6 +109,7 @@ class SoftKeyboardView(
   private var boardOpacityPercent: Int = 100
   private var forcedWidthDp: Int = 0
   private var forcedHeightDp: Int = 0
+  private var previewMode: Boolean = false
 
   private var currentTypingContext: TypingTouchContext =
     TypingTouchContext("hsu", SoftPanelMode.ALPHA)
@@ -220,8 +224,25 @@ class SoftKeyboardView(
     }
   }
 
+  fun setPreviewMode(enabled: Boolean) {
+    if (previewMode == enabled) return
+    previewMode = enabled
+    if (enabled) {
+      lastNavBottomInset = 0
+      hapticEnabled = false
+      currentShowKeyPreviewPopup = false
+      stopKeyRepeat()
+      dismissKeyPreview()
+    }
+    applyBoardPadding(computeCurrentMetrics())
+    requestLayout()
+  }
+
+  override fun dispatchTouchEvent(ev: MotionEvent): Boolean =
+    if (previewMode) false else super.dispatchTouchEvent(ev)
+
   private fun applyWindowInsetsCompat(insets: WindowInsetsCompat?) {
-    if (insets == null) return
+    if (previewMode || insets == null) return
     val visibleNav = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
     val stableNav = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars()).bottom
     val cutoutBottom = insets.getInsets(WindowInsetsCompat.Type.displayCutout()).bottom
@@ -355,7 +376,7 @@ class SoftKeyboardView(
     lastActiveChineseMode = activeChineseMode
     lastHasBuffer = hasBuffer
     lastSettings = settings
-    hapticEnabled = settings.softKeyboardHapticEnabled
+    hapticEnabled = !previewMode && settings.softKeyboardHapticEnabled
     currentTypingContext =
       typingContext?.copy(panelMode = activePanel)
         ?: TypingTouchContext(
@@ -375,7 +396,10 @@ class SoftKeyboardView(
   }
 
   private fun isCurrentGridFourAlphaRows(): Boolean =
-    activePanel == SoftPanelMode.ALPHA && lastKeyboardMode == "standard"
+    activePanel == SoftPanelMode.ALPHA &&
+      (lastKeyboardMode == "standard" ||
+        (lastKeyboardMode == "auto" &&
+          lastSettings.softAutoKeyLayout == RuhiImeSettings.SOFT_AUTO_LAYOUT_STANDARD))
 
   private fun computeCurrentMetrics(isFourAlphaRows: Boolean = isCurrentGridFourAlphaRows()): SoftKeyboardMetrics {
     if (landscapeSplitOverride && forcedWidthDp > 0 && forcedHeightDp > 0) {
@@ -414,7 +438,7 @@ class SoftKeyboardView(
       if (activePanel == SoftPanelMode.CLIPBOARD || activePanel == SoftPanelMode.EMOJI) false
       else isCurrentGridFourAlphaRows()
     val metrics = computeCurrentMetrics(isFourAlphaRows = isFourAlpha)
-    currentShowKeyPreviewPopup = metrics.showKeyPreviewPopup && !forcedLandscapeOverride
+    currentShowKeyPreviewPopup = !previewMode && metrics.showKeyPreviewPopup && !forcedLandscapeOverride
     applyBoardPadding(metrics)
 
     val sizeTag =
@@ -436,7 +460,7 @@ class SoftKeyboardView(
           "EMOJI|$scale|${metrics.isCompactLandscape}|$sizeTag|$catId|$rev"
         }
         else ->
-          "$activePanel|$lastKeyboardMode|$lastActiveChineseMode|$shiftState|$symbolPage|$selectionActive|$scale|${metrics.isCompactLandscape}|$sizeTag|$clipFlag"
+          "$activePanel|$lastKeyboardMode|$lastActiveChineseMode|${lastSettings.softAutoKeyLayout}|${lastSettings.softAutoKeyCornerOrder}|${lastSettings.softAutoEnScalePercent}|${lastSettings.softAutoBopoScalePercent}|${lastSettings.softKeycapBgHex}|${lastSettings.softKeycapToneBgHex}|${lastSettings.softKeycapEnColorHex}|${lastSettings.softKeycapBopoColorHex}|$shiftState|$symbolPage|$selectionActive|$scale|${metrics.isCompactLandscape}|$sizeTag|$clipFlag"
       }
     if (sig == renderedSignature && childCount > 0) {
       return
@@ -494,6 +518,7 @@ class SoftKeyboardView(
         symbolPage = symbolPage,
         panelMode = activePanel,
         selectionActive = selectionActive,
+        autoKeyLayout = lastSettings.softAutoKeyLayout,
       )
 
     val keyHeightPx = dp(metrics.mainRowHeightDp)
@@ -506,7 +531,14 @@ class SoftKeyboardView(
     )
 
     addView(
-      buildMainGridView(grid.mainRows, keyHeightPx, rowGapPx, metrics),
+      buildMainGridView(
+        grid.mainRows,
+        keyHeightPx,
+        rowGapPx,
+        metrics,
+        grid.rowStartSpacerWeights,
+        grid.rowEndSpacerWeights,
+      ),
       LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
     )
   }
@@ -1106,6 +1138,8 @@ class SoftKeyboardView(
     rowHeightPx: Int,
     rowGapPx: Int,
     metrics: SoftKeyboardMetrics,
+    rowStartSpacerWeights: List<Float> = emptyList(),
+    rowEndSpacerWeights: List<Float> = emptyList(),
   ): LinearLayout {
     val gridContainer =
       LinearLayout(context).apply {
@@ -1120,11 +1154,24 @@ class SoftKeyboardView(
           orientation = HORIZONTAL
           gravity = Gravity.CENTER_VERTICAL
         }
+      val startSpacer = rowStartSpacerWeights.getOrElse(rowIdx) { 0f }
+      val endSpacer = rowEndSpacerWeights.getOrElse(rowIdx) { 0f }
       val gapPx =
         dp(
-          if (keys.size >= 11) metrics.keyHorizontalGapWideDp
-          else metrics.keyHorizontalGapNormalDp
+          if (keys.size >= 11 || startSpacer > 0f || endSpacer > 0f || isCurrentGridFourAlphaRows()) {
+            metrics.keyHorizontalGapWideDp
+          } else {
+            metrics.keyHorizontalGapNormalDp
+          }
         )
+      if (startSpacer > 0f) {
+        row.addView(
+          View(context),
+          LayoutParams(0, rowHeightPx, startSpacer).apply {
+            rightMargin = gapPx / 2
+          },
+        )
+      }
       keys.forEachIndexed { colIdx, spec ->
         val slot = buildKeyView(spec, isUtilityRow = false, metrics = metrics, row = rowIdx, col = colIdx)
         allSlots.add(slot)
@@ -1135,6 +1182,14 @@ class SoftKeyboardView(
             }
           }
         row.addView(slot.view, lp)
+      }
+      if (endSpacer > 0f) {
+        row.addView(
+          View(context),
+          LayoutParams(0, rowHeightPx, endSpacer).apply {
+            leftMargin = gapPx - gapPx / 2
+          },
+        )
       }
       rowViews.add(row)
       gridContainer.addView(
@@ -1241,7 +1296,17 @@ class SoftKeyboardView(
               !forcedLandscapeOverride &&
               shouldShowPreviewForKey(slot.spec, isUtilityRow = false)
           ) {
-            showKeyPreview(slot.view, slot.spec.label)
+            val previewLabel =
+              if (
+                slot.spec.useDiagonalCorners &&
+                  slot.spec.highlightSubLabel &&
+                  slot.spec.payload.length == 1
+              ) {
+                slot.spec.payload
+              } else {
+                slot.spec.label
+              }
+            showKeyPreview(slot.view, previewLabel)
           } else {
             dismissKeyPreview()
           }
@@ -1308,7 +1373,17 @@ class SoftKeyboardView(
                     !forcedLandscapeOverride &&
                     shouldShowPreviewForKey(nextSlot.spec, isUtilityRow = false)
                 ) {
-                  showKeyPreview(nextSlot.view, nextSlot.spec.label)
+                  val previewLabel =
+                    if (
+                      nextSlot.spec.useDiagonalCorners &&
+                        nextSlot.spec.highlightSubLabel &&
+                        nextSlot.spec.payload.length == 1
+                    ) {
+                      nextSlot.spec.payload
+                    } else {
+                      nextSlot.spec.label
+                    }
+                  showKeyPreview(nextSlot.view, previewLabel)
                 } else {
                   dismissKeyPreview()
                 }
@@ -1559,19 +1634,25 @@ class SoftKeyboardView(
         setPadding(padH, padV, padH, padV)
       }
 
+    val customKeyBg = parseOptionalColorOrNull(lastSettings.softKeycapBgHex)
+    val customToneBg = parseOptionalColorOrNull(lastSettings.softKeycapToneBgHex)
+    val customEnFg = parseOptionalColorOrNull(lastSettings.softKeycapEnColorHex)
+    val customBopoFg = parseOptionalColorOrNull(lastSettings.softKeycapBopoColorHex)
     val isDaikienTone =
       spec.action == SoftKeyActionKind.ENGINE_KEY && spec.isAccent && !isUtilityRow
     val normalBg =
       when {
-        isDaikienTone -> palette.toneBg
+        isDaikienTone -> customToneBg ?: palette.toneBg
         spec.isAccent -> palette.accentBg
         spec.isFunction -> palette.fnKeyBg
+        !isUtilityRow -> customKeyBg ?: palette.keyBg
         else -> palette.keyBg
       }
     val pressedBg =
       when {
-        isDaikienTone -> palette.tonePressedBg
+        isDaikienTone -> customToneBg?.let(::derivePressedColor) ?: palette.tonePressedBg
         spec.isAccent -> palette.accentPressedBg
+        !spec.isFunction && !isUtilityRow -> customKeyBg?.let(::derivePressedColor) ?: palette.keyPressedBg
         else -> palette.keyPressedBg
       }
     val fgPrimary =
@@ -1588,14 +1669,222 @@ class SoftKeyboardView(
       }
     val radiusPx = dp(if (isUtilityRow) 6 else 7).toFloat()
 
+    if (spec.useDiagonalCorners && spec.subLabel.isNotEmpty() && !isUtilityRow) {
+      val isToneMark = isDaikienTone && spec.label in setOf("ˇ", "ˋ", "ˊ", "˙")
+      val enTopLeft =
+        lastSettings.softAutoKeyCornerOrder != RuhiImeSettings.SOFT_AUTO_CORNER_BOPO_TOP_LEFT
+      val fontSpec =
+        SoftKeyboardLayouts.computeAutoDiagonalKeycapFonts(
+          mainRowHeightDp = metrics.mainRowHeightDp,
+          enTopLeft = enTopLeft,
+          enScalePercent = lastSettings.softAutoEnScalePercent,
+          bopoScalePercent = lastSettings.softAutoBopoScalePercent,
+        )
+      val enSp = fontSpec.enSp
+      val bopoSp =
+        if (isToneMark) {
+          if (spec.label == "˙") fontSpec.neutralToneSp else fontSpec.toneSp
+        } else {
+          fontSpec.bopoSp
+        }
+      val hasVirtualPad =
+        spec.opticalPadStartWeight > 0f || spec.opticalPadEndWeight > 0f
+      val frame =
+        android.widget.FrameLayout(context).apply {
+          isClickable = false
+          isFocusable = false
+          clipToPadding = false
+          val padH = dp(if (metrics.isCompactLandscape) 2 else 3)
+          val padV = dp(1)
+          setPadding(padH, padV, padH, padV)
+          if (!hasVirtualPad) {
+            background = keyBackground(normalBg, radiusPx)
+          }
+        }
+      val bopoView =
+        TextView(context).apply {
+          text = spec.label
+          setTextSize(TypedValue.COMPLEX_UNIT_DIP, bopoSp)
+          setTextColor(customBopoFg ?: fgPrimary)
+          typeface = if (isToneMark || spec.isAccent) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+          maxLines = 1
+          setSingleLine(true)
+          includeFontPadding = false
+          if (isToneMark && enTopLeft) {
+            val shiftDp = (bopoSp * if (spec.label == "˙") 0.28f else 0.22f).roundToInt()
+            translationY = dp(shiftDp).toFloat()
+          }
+        }
+      val enView =
+        TextView(context).apply {
+          text = spec.subLabel
+          setTextSize(TypedValue.COMPLEX_UNIT_DIP, enSp)
+          setTextColor(
+            when {
+              spec.highlightSubLabel -> palette.accentBg
+              customEnFg != null -> customEnFg
+              enTopLeft -> fgPrimary
+              else -> fgSub
+            }
+          )
+          typeface =
+            if (spec.highlightSubLabel || enTopLeft) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+          maxLines = 1
+          setSingleLine(true)
+          includeFontPadding = false
+        }
+      val topLeftGravity = Gravity.TOP or Gravity.START
+      val bottomRightGravity = Gravity.BOTTOM or Gravity.END
+      frame.addView(
+        if (enTopLeft) enView else bopoView,
+        android.widget.FrameLayout.LayoutParams(
+          android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+          android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+          topLeftGravity,
+        ),
+      )
+      frame.addView(
+        if (enTopLeft) bopoView else enView,
+        android.widget.FrameLayout.LayoutParams(
+          android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+          android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+          bottomRightGravity,
+        ),
+      )
+      val slotView: View =
+        if (hasVirtualPad) {
+          LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = false
+            isFocusable = false
+            background = keyBackground(normalBg, radiusPx)
+            if (spec.opticalPadStartWeight > 0f) {
+              addView(View(context), LayoutParams(0, LayoutParams.MATCH_PARENT, spec.opticalPadStartWeight))
+            }
+            val innerWeight =
+              (spec.weight - spec.opticalPadStartWeight - spec.opticalPadEndWeight).coerceAtLeast(0.5f)
+            addView(frame, LayoutParams(0, LayoutParams.MATCH_PARENT, innerWeight))
+            if (spec.opticalPadEndWeight > 0f) {
+              addView(View(context), LayoutParams(0, LayoutParams.MATCH_PARENT, spec.opticalPadEndWeight))
+            }
+          }
+        } else {
+          frame
+        }
+      return KeySlot(
+        view = slotView,
+        spec = spec,
+        normalBg = normalBg,
+        pressedBg = pressedBg,
+        radiusPx = radiusPx,
+        row = row,
+        col = col,
+      )
+    }
+
+    if (spec.useQuadCorners && !isUtilityRow) {
+      val bopoChars = spec.subLabel.map { it.toString() }
+      val fontSpec =
+        SoftKeyboardLayouts.computeQuadCornerKeycapFonts(
+          mainRowHeightDp = metrics.mainRowHeightDp,
+          bopoCount = bopoChars.size,
+          enScalePercent = lastSettings.softAutoEnScalePercent,
+          bopoScalePercent = lastSettings.softAutoBopoScalePercent,
+          boardWidthDp = metrics.boardWidthDp,
+        )
+      val frame =
+        android.widget.FrameLayout(context).apply {
+          isClickable = false
+          isFocusable = false
+          clipToPadding = false
+          val padH = dp(2)
+          val padV = dp(2)
+          setPadding(padH, padV, padH, padV)
+          background = keyBackground(normalBg, radiusPx)
+        }
+      if (bopoChars.isNotEmpty()) {
+        val bopoUnit =
+          BopoUnitView(
+            context = context,
+            symbols = bopoChars,
+            bopoSp = fontSpec.bopoSp,
+            toneSp = fontSpec.toneSp,
+            neutralToneSp = fontSpec.neutralToneSp,
+            normalColor = customBopoFg ?: fgSub,
+            toneColor = customBopoFg ?: palette.toneText,
+          )
+        frame.addView(
+          bopoUnit,
+          android.widget.FrameLayout.LayoutParams(
+            android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+            android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.END,
+          ),
+        )
+      }
+      val enView =
+        TextView(context).apply {
+          text = spec.label
+          setTextSize(TypedValue.COMPLEX_UNIT_DIP, fontSpec.enSp)
+          setTextColor(customEnFg ?: fgPrimary)
+          typeface = Typeface.DEFAULT_BOLD
+          maxLines = 1
+          setSingleLine(true)
+          includeFontPadding = false
+        }
+      frame.addView(
+        enView,
+        android.widget.FrameLayout.LayoutParams(
+          android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+          android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+          Gravity.TOP or Gravity.START,
+        ),
+      )
+      return KeySlot(
+        view = frame,
+        spec = spec,
+        normalBg = normalBg,
+        pressedBg = pressedBg,
+        radiusPx = radiusPx,
+        row = row,
+        col = col,
+      )
+    }
+
     container.background = keyBackground(normalBg, radiusPx)
 
+    val isAutoHsuKey =
+      lastKeyboardMode == "auto" &&
+        lastSettings.softAutoKeyLayout == RuhiImeSettings.SOFT_AUTO_LAYOUT_HSU &&
+        activePanel == SoftPanelMode.ALPHA &&
+        !isUtilityRow &&
+        !spec.isFunction &&
+        spec.action == SoftKeyActionKind.ENGINE_KEY &&
+        spec.payload.length == 1 &&
+        spec.payload[0] in 'a'..'z'
+    val isAutoDaikienSubKey =
+      isCurrentGridFourAlphaRows() && !isUtilityRow && spec.subLabel.isNotEmpty()
     if (spec.subLabel.isNotEmpty()) {
+      val baseSubSp =
+        when {
+          isAutoDaikienSubKey -> if (metrics.isCompactLandscape) 8f else 9f
+          metrics.isCompactLandscape -> 8.5f
+          else -> 9.5f
+        }
+      val effSubSp =
+        when {
+          !isUtilityRow && !spec.isFunction && containsBopomofoOrTone(spec.subLabel) ->
+            (baseSubSp * (lastSettings.softAutoBopoScalePercent / 100f)).coerceIn(6f, 32f)
+          !isUtilityRow && !spec.isFunction && spec.subLabel.any { it.isLetter() } ->
+            (baseSubSp * (lastSettings.softAutoEnScalePercent / 100f)).coerceIn(6f, 32f)
+          else -> baseSubSp
+        }
       val subView =
         TextView(context).apply {
           text = spec.subLabel
-          setTextSize(TypedValue.COMPLEX_UNIT_SP, if (metrics.isCompactLandscape) 8.5f else 9.5f)
-          setTextColor(fgSub)
+          setTextSize(TypedValue.COMPLEX_UNIT_DIP, effSubSp)
+          setTextColor(if (!isUtilityRow && !spec.isFunction) customBopoFg ?: fgSub else fgSub)
           gravity = Gravity.CENTER
           maxLines = 1
           setSingleLine(true)
@@ -1614,20 +1903,48 @@ class SoftKeyboardView(
         spec.subLabel.isEmpty() &&
         !spec.isFunction &&
         spec.payload != " "
-    val labelSizeSp =
+    val baseLabelSizeSp =
       when {
         isUtilityRow -> metrics.utilityFontSp
         spec.isLarge -> metrics.largeKeyFontSp
+        isAutoDaikienSubKey -> if (metrics.isCompactLandscape) 11.5f else 14.5f
         isDaikienChar -> metrics.daikienFontSp
         spec.label.length >= 4 -> if (metrics.isCompactLandscape) 11.5f else 13f
+        spec.isFunction && spec.label.length >= 3 -> if (metrics.isCompactLandscape) 11f else 13.5f
         spec.subLabel.isNotEmpty() -> if (metrics.isCompactLandscape) 13f else 15.5f
         else -> metrics.normalKeyFontSp
+      }
+    val labelSizeSp =
+      when {
+        !isUtilityRow &&
+          !spec.isFunction &&
+          spec.payload != " " &&
+          (isDaikienChar || isDaikienTone || containsBopomofoOrTone(spec.label)) ->
+          (baseLabelSizeSp * (lastSettings.softAutoBopoScalePercent / 100f)).coerceIn(8f, 48f)
+        !isUtilityRow &&
+          !spec.isFunction &&
+          spec.action == SoftKeyActionKind.ENGINE_KEY &&
+          spec.payload.length == 1 &&
+          spec.payload[0].isLetter() ->
+          (baseLabelSizeSp * (lastSettings.softAutoEnScalePercent / 100f)).coerceIn(8f, 44f)
+        else -> baseLabelSizeSp
+      }
+    val mainFgColor =
+      when {
+        (isDaikienChar || isDaikienTone) && customBopoFg != null -> customBopoFg
+        !isUtilityRow &&
+          !spec.isFunction &&
+          spec.action == SoftKeyActionKind.ENGINE_KEY &&
+          spec.payload.length == 1 &&
+          spec.payload[0].isLetter() &&
+          customEnFg != null -> customEnFg
+        else -> fgPrimary
       }
     val mainView =
       TextView(context).apply {
         text = spec.label
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, labelSizeSp)
-        setTextColor(fgPrimary)
+        setTextSize(TypedValue.COMPLEX_UNIT_DIP, labelSizeSp)
+        setTextColor(mainFgColor)
         typeface =
           if (spec.isAccent || spec.isFunction || spec.isLarge) Typeface.DEFAULT_BOLD
           else Typeface.DEFAULT
@@ -1640,6 +1957,9 @@ class SoftKeyboardView(
       mainView,
       LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT),
     )
+    if (spec.label.length >= 2) {
+      attachRudNoClipAutoFit(mainView, maxSp = labelSizeSp)
+    }
 
     return KeySlot(
       view = container,
@@ -1744,7 +2064,7 @@ class SoftKeyboardView(
         if (
           spec.action == SoftKeyActionKind.ENGINE_KEY &&
             activePanel == SoftPanelMode.ALPHA &&
-            lastKeyboardMode == "english" &&
+            (lastKeyboardMode == "english" || lastKeyboardMode == "auto") &&
             shiftState == SoftShiftState.ONCE &&
             spec.payload.length == 1 &&
             spec.payload[0].isLetter()
@@ -1773,13 +2093,123 @@ class SoftKeyboardView(
   }
 
   private fun applyBoardPadding(metrics: SoftKeyboardMetrics) {
-    val bottomInset = if (forcedLandscapeOverride) 0 else lastNavBottomInset
+    val bottomInset = if (forcedLandscapeOverride || previewMode) 0 else lastNavBottomInset
     setPadding(
       dp(metrics.boardSidePaddingDp),
       dp(metrics.boardTopPaddingDp),
       dp(metrics.boardSidePaddingDp),
       dp(metrics.boardBottomPaddingDp) + bottomInset,
     )
+  }
+
+  private fun containsBopomofoOrTone(text: String): Boolean =
+    text.any { ch -> ch in '\u3105'..'\u3129' || ch == 'ˊ' || ch == 'ˇ' || ch == 'ˋ' || ch == '˙' }
+
+  private fun parseOptionalColorOrNull(hex: String): Int? {
+    if (hex.isBlank()) return null
+    return try {
+      Color.parseColor(hex)
+    } catch (_: IllegalArgumentException) {
+      null
+    }
+  }
+
+  private fun derivePressedColor(baseColor: Int): Int {
+    val r = Color.red(baseColor)
+    val g = Color.green(baseColor)
+    val b = Color.blue(baseColor)
+    val luma = 0.299f * r + 0.587f * g + 0.114f * b
+    return if (luma < 128f) {
+      Color.rgb((r + 26).coerceAtMost(255), (g + 26).coerceAtMost(255), (b + 26).coerceAtMost(255))
+    } else {
+      Color.rgb((r - 24).coerceAtLeast(0), (g - 24).coerceAtLeast(0), (b - 24).coerceAtLeast(0))
+    }
+  }
+
+  private fun attachRudNoClipAutoFit(
+    tv: TextView,
+    maxSp: Float,
+    minSp: Float = 8.5f,
+  ) {
+    val label = tv.text?.toString() ?: return
+    if (label.length < 2) return
+    val refContainer = tv.parent as? View ?: tv
+    val density = resources.displayMetrics.density.coerceAtLeast(1f)
+    val listener =
+      View.OnLayoutChangeListener { v, left, _, right, _, _, _, _, _ ->
+        val rawW = right - left - v.paddingLeft - v.paddingRight
+        if (rawW <= 0) return@OnLayoutChangeListener
+        val probePaint = android.text.TextPaint(tv.paint)
+        probePaint.textSize = maxSp * density
+        val neededW = probePaint.measureText(label)
+        val targetSp =
+          if (neededW > rawW * 0.94f && neededW > 0f) {
+            (maxSp * (rawW * 0.94f / neededW)).coerceIn(minSp, maxSp)
+          } else {
+            maxSp
+          }
+        val curSp = tv.textSize / density
+        if (abs(targetSp - curSp) >= 0.3f) {
+          tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, targetSp)
+        }
+      }
+    refContainer.addOnLayoutChangeListener(listener)
+  }
+
+  private class BopoUnitView(
+    context: Context,
+    private val symbols: List<String>,
+    bopoSp: Float,
+    toneSp: Float,
+    neutralToneSp: Float,
+    private val normalColor: Int,
+    private val toneColor: Int,
+  ) : View(context) {
+    private val bopoPx =
+      TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, bopoSp, resources.displayMetrics)
+    private val tonePx =
+      TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, toneSp, resources.displayMetrics)
+    private val neutralTonePx =
+      TypedValue.applyDimension(
+        TypedValue.COMPLEX_UNIT_DIP,
+        neutralToneSp,
+        resources.displayMetrics,
+      )
+    private val cellPx = (bopoPx * 1.06f).roundToInt().coerceAtLeast(1)
+    private val cols = if (symbols.size >= 3) 2 else if (symbols.isNotEmpty()) 1 else 0
+    private val rows = if (symbols.size >= 2) 2 else if (symbols.isNotEmpty()) 1 else 0
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val bounds = Rect()
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+      setMeasuredDimension(cols * cellPx, rows * cellPx)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+      super.onDraw(canvas)
+      val positions =
+        when (symbols.size) {
+          1 -> listOf(0 to 0)
+          2 -> listOf(0 to 0, 0 to 1)
+          else -> listOf(1 to 0, 0 to 1, 1 to 1)
+        }
+      symbols.zip(positions).forEach { (ch, pos) ->
+        val (c, r) = pos
+        val isTone = ch == "ˊ" || ch == "ˇ" || ch == "ˋ" || ch == "˙"
+        paint.textSize =
+          when {
+            ch == "˙" -> neutralTonePx
+            isTone -> tonePx
+            else -> bopoPx
+          }
+        paint.color = if (isTone) toneColor else normalColor
+        paint.typeface = if (isTone) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        paint.getTextBounds(ch, 0, ch.length, bounds)
+        val cx = c * cellPx + cellPx * 0.5f
+        val cy = r * cellPx + cellPx * 0.5f
+        canvas.drawText(ch, cx - bounds.exactCenterX(), cy - bounds.exactCenterY(), paint)
+      }
+    }
   }
 
   private fun dp(value: Int): Int =

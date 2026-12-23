@@ -84,31 +84,96 @@ impl<'a> LatticeDAG<'a> {
                     .join(" ");
 
                 let mut matched_count = 0usize;
-                self.lexicon.for_each_bopomofo_match(&bpm_str, exact_tone, |entry| {
-                    matched_count += 1;
-                    // ── 動態晶格免疫防護（Type I & Type III 無現代語料佐證之古語跨界偽詞攔截）──
-                    // 當音節數 n >= 3（連續句子解碼）且 length == 2 時，
-                    // 僅存在於萌典（小麥現代語料庫未收錄該詞或該讀音）且權重 <= 180 之古語雙字詞（category == "moe_unattested2"），
-                    // 禁止進入連續句 DAG 進行跨詞界音節劫掠（如「裳幃、有服、箭石、荐食、踐石、飛官、慧覺、我執、九野、諱字、元妃、仁惠」等 4.6 萬條古語詞），
-                    // 同時 100% 保留單詞獨立輸入（n == 2）與 ↑/↓ 候選字詞選單之完整可達性。
-                    if n >= 3
-                        && length == 2
-                        && (entry.weight < 90 || entry.category == "moe_unattested2")
-                        && !super::morpheme_ontology::MorphemeOntology::global().has_class(
-                            entry.word,
-                            super::morpheme_ontology::MorphemeClass::ModernLowWeightCompound2,
-                        )
-                    {
-                        return;
+                if exact_tone && length >= 2 {
+                    let check_bu_sandhi = bpm_str.starts_with("ㄅㄨˋ ");
+                    let mut has_user_exact_tone = false;
+                    let mut has_modern_exact_tone = false;
+                    let mut bu_sandhi_indices: Vec<usize> = Vec::new();
+                    let bucket = dag.get_mut(&i).unwrap();
+                    self.lexicon.for_each_bopomofo_match(&bpm_str, true, |entry| {
+                        matched_count += 1;
+                        // ── 動態晶格免疫防護（Type I & Type III 無現代語料佐證之古語跨界偽詞攔截）──
+                        // 當音節數 n >= 3（連續句子解碼）且 length == 2 時，
+                        // 僅存在於萌典（小麥現代語料庫未收錄該詞或該讀音）且權重 <= 180 之古語雙字詞（category == "moe_unattested2"），
+                        // 禁止進入連續句 DAG 進行跨詞界音節劫掠，同時 100% 保留單詞獨立輸入（n == 2）與使用者自建詞。
+                        if n >= 3
+                            && length == 2
+                            && !entry.is_user_word
+                            && (entry.weight < 90 || entry.category == "moe_unattested2")
+                            && !super::morpheme_ontology::MorphemeOntology::global().has_class(
+                                entry.word,
+                                super::morpheme_ontology::MorphemeClass::ModernLowWeightCompound2,
+                            )
+                        {
+                            return;
+                        }
+                        let norm_entry_bpm = crate::lexicon::LexiconEntry::normalize_bpm(entry.bopomofo);
+                        let is_exact_bpm = norm_entry_bpm == bpm_str;
+                        // 區分「使用者明確存詞」（weight >= 300，如 user_dict.tsv 750/820/880）與
+                        // 「暫存會話人名」（ephemeral_given_name，固定 weight == 120）；
+                        // 嚴禁將暫存人名放大 4 倍，以免越過 onomastics 詞彙否決門檻（g1g2_limit = 220/340）
+                        let is_persistent_user_word = entry.is_user_word && entry.weight >= 300;
+                        if check_bu_sandhi && is_exact_bpm && entry.word.chars().count() == length {
+                            if is_persistent_user_word {
+                                has_user_exact_tone = true;
+                            } else if entry.weight >= 200 && entry.category != "moe_unattested2" {
+                                has_modern_exact_tone = true;
+                            }
+                        }
+                        let effective_weight = if is_persistent_user_word && is_exact_bpm {
+                            // 使用者明確選存之自建詞：僅於執行期提升權重以壓過核心詞庫同音詞與 N-gram 偏置，絕不污染 TSV 靜態權重
+                            entry.weight.saturating_mul(4).min(3200)
+                        } else {
+                            if check_bu_sandhi
+                                && entry.word.starts_with('不')
+                                && norm_entry_bpm.starts_with("ㄅㄨˊ ")
+                            {
+                                bu_sandhi_indices.push(bucket.len());
+                            }
+                            entry.weight
+                        };
+                        bucket.push(LatticeNode::new(i, j, entry.word, effective_weight, entry.bopomofo));
+                    });
+                    if has_user_exact_tone {
+                        // 使用者明確存詞之四聲 `ㄅㄨˋ + 四聲`：對所有由變調展開回退之 `不 (ㄅㄨˊ)` 詞條折價
+                        for idx in bu_sandhi_indices {
+                            let w = bucket[idx].weight;
+                            bucket[idx].weight = (w / 6).max(50);
+                        }
+                    } else if has_modern_exact_tone {
+                        // 當使用者明確輸入四聲 `ㄅㄨˋ + 四聲` 且命中現代精確本調詞（如「部件」），
+                        // 僅折價「不見」與中低頻 (`weight < 350`) 變調回退詞，保留「不會／不到／不對」等高頻否定詞 100% 原權重
+                        for idx in bu_sandhi_indices {
+                            if bucket[idx].word == "不見" || bucket[idx].weight < 350 {
+                                let w = bucket[idx].weight;
+                                bucket[idx].weight = (w / 6).max(50);
+                            }
+                        }
                     }
-                    let node = LatticeNode::new(i, j, entry.word, entry.weight, entry.bopomofo);
-                    dag.get_mut(&i).unwrap().push(node);
-                });
+                } else {
+                    self.lexicon.for_each_bopomofo_match(&bpm_str, exact_tone, |entry| {
+                        matched_count += 1;
+                        let node = LatticeNode::new(i, j, entry.word, entry.weight, entry.bopomofo);
+                        dag.get_mut(&i).unwrap().push(node);
+                    });
+                }
                 if matched_count == 0 {
+                    // 國語連讀變調：`ㄅㄨˊ` 在獨立單音節（無後綴變調詞彙時）應還原本調「不」(`ㄅㄨˋ`)，
+                    // 嚴禁回退無聲調查詢而非法灌入四聲「部 (807) / 步 / 布 / 補」。
+                    if length == 1 && bpm_str == "ㄅㄨˊ" {
+                        let mut bu_weight = 913u32;
+                        self.lexicon.for_each_bopomofo_match("ㄅㄨˋ", true, |entry| {
+                            if entry.word == "不" {
+                                bu_weight = entry.weight;
+                            }
+                        });
+                        dag.get_mut(&i)
+                            .unwrap()
+                            .push(LatticeNode::new(i, j, "不", bu_weight, "ㄅㄨˊ"));
                     // 若精確聲調查無任何匹配，僅在單字音節（length == 1）且非明確輕聲時自動回退到無聲調查詢
                     // 避免多字詞跨聲調誤判覆蓋使用者的精確聲調單字組合（如 鏨刀 覆蓋 讚+到）
                     // 特別注意：明確輕聲（tone == '5'，如 is -> ˙ㄞ、as -> ˙ㄘ）若無匹配字，嚴禁退回無聲調強行湊出「愛、此」等破壞歐文混打之字！
-                    if length == 1 && sub_syls[0].tone != '5' {
+                    } else if length == 1 && sub_syls[0].tone != '5' {
                         self.lexicon.for_each_bopomofo_match(&bpm_str, false, |entry| {
                             let discounted_weight = (entry.weight / 2).max(10);
                             let node = LatticeNode::new(i, j, entry.word, discounted_weight, entry.bopomofo);

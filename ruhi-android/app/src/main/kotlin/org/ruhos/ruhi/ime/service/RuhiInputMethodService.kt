@@ -39,6 +39,7 @@ import androidx.core.view.WindowInsetsCompat
 import java.util.Collections
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
 import org.ruhos.ruhi.ime.MainActivity
 import org.ruhos.ruhi.ime.config.RuhiImeSettings
@@ -231,6 +232,11 @@ class RuhiInputMethodService : InputMethodService() {
               chineseModeOverride = targetCn,
               autoLiveHeadcodeOverride = nextSoftVisible && settings.softKeyboardAutoHeadcodeCandidates,
               neuralRerankerEnabledOverride = settings.enableNeuralReranker && glmReport.isUsable,
+              enableMixedEnglishOverride = targetCn == "auto",
+              autoPreferStandardOverride =
+                targetCn == "auto" &&
+                  nextSoftVisible &&
+                  settings.softAutoKeyLayout == RuhiImeSettings.SOFT_AUTO_LAYOUT_STANDARD,
             ),
           )
         if (handle != 0L) {
@@ -718,7 +724,11 @@ class RuhiInputMethodService : InputMethodService() {
     val snap =
       when (action) {
         is TranslatedKeyAction.ToggleMode -> {
-          val s = runEngineSync { RuhiNativeBridge.nativeToggleMode(it) }
+          val s =
+            runEngineSync(
+              op = { RuhiNativeBridge.nativeToggleMode(it) },
+              onLateResult = { RuhiPrefs.saveLastKeyboardMode(this, it.keyboardMode) },
+            )
           if (s != null) {
             RuhiPrefs.saveLastKeyboardMode(this, s.keyboardMode)
           }
@@ -727,12 +737,19 @@ class RuhiInputMethodService : InputMethodService() {
         is TranslatedKeyAction.ToggleFullwidth ->
           runEngineSync { RuhiNativeBridge.nativeToggleFullwidth(it) }
         is TranslatedKeyAction.SubmitEditorAction -> {
-          val s =
-            if (latestHasBuffer) runEngineSync { RuhiNativeBridge.nativeCommitAll(it) } else null
-          if (s != null) {
-            applySnapshotToUi(s)
+          if (latestHasBuffer) {
+            val s =
+              runEngineSync(
+                op = { RuhiNativeBridge.nativeCommitAll(it) },
+                onLateResult = { performSubmitEditorAction() },
+              )
+            if (s != null) {
+              applySnapshotToUi(s)
+              performSubmitEditorAction()
+            }
+          } else {
+            performSubmitEditorAction()
           }
-          performSubmitEditorAction()
           null
         }
         is TranslatedKeyAction.CopyDesk -> {
@@ -826,6 +843,11 @@ class RuhiInputMethodService : InputMethodService() {
             chineseModeOverride = targetCn,
             autoLiveHeadcodeOverride = autoHcOverride,
             neuralRerankerEnabledOverride = latestCfg.enableNeuralReranker && glmReport.isUsable,
+            enableMixedEnglishOverride = targetCn == "auto",
+            autoPreferStandardOverride =
+              targetCn == "auto" &&
+                nextSoftVisible &&
+                latestCfg.softAutoKeyLayout == RuhiImeSettings.SOFT_AUTO_LAYOUT_STANDARD,
           )
         var snap = EngineSnapshot.fromJson(RuhiNativeBridge.nativeApplyConfig(h, cfgJson))
         if (latestKeyboardMode != "english" && latestKeyboardMode != targetCn) {
@@ -1435,22 +1457,45 @@ class RuhiInputMethodService : InputMethodService() {
     }
   }
 
-  private fun runEngineSync(op: (Long) -> String?): EngineSnapshot? {
+  private fun runEngineSync(
+    onLateResult: ((EngineSnapshot) -> Unit)? = null,
+    op: (Long) -> String?,
+  ): EngineSnapshot? {
+    val handoff = AtomicInteger(0) // 0=pending, 1=caller_timed_out, 2=worker_done
     val future =
       engineExecutor.submit<EngineSnapshot?> {
         val h = engineHandle
-        if (h == 0L) return@submit null
+        if (h == 0L) {
+          handoff.set(2)
+          return@submit null
+        }
         val json = op(h)
         val snap = EngineSnapshot.fromJson(json)
         if (snap != null) {
           updateMirrors(snap)
+          if (handoff.getAndSet(2) == 1) {
+            mainHandler.post {
+              applySnapshotToUi(snap)
+              onLateResult?.invoke(snap)
+            }
+          }
+        } else {
+          handoff.set(2)
         }
         snap
       }
     return try {
-      future.get(150, TimeUnit.MILLISECONDS)
+      future.get(80, TimeUnit.MILLISECONDS)
     } catch (_: Exception) {
-      null
+      if (handoff.getAndSet(1) == 2) {
+        try {
+          future.get()
+        } catch (_: Exception) {
+          null
+        }
+      } else {
+        null
+      }
     }
   }
 
@@ -1483,7 +1528,12 @@ class RuhiInputMethodService : InputMethodService() {
     }
     deskView?.render(snap, engineReady, isPasswordField)
     val typingCtx =
-      TouchErrorCorrector.extractTypingContext(snap, snap.keyboardMode, SoftPanelMode.ALPHA)
+      TouchErrorCorrector.extractTypingContext(
+        snap,
+        snap.keyboardMode,
+        SoftPanelMode.ALPHA,
+        currentSettings.softAutoKeyLayout,
+      )
     softKeyboardView?.renderState(
       keyboardMode = snap.keyboardMode,
       activeChineseMode = currentSettings.effectiveChineseMode(softKeyboardVisible),
@@ -1507,7 +1557,13 @@ class RuhiInputMethodService : InputMethodService() {
     )
     deskView?.render(snap, engineReady, isPasswordField)
     val mode = snap?.keyboardMode ?: latestKeyboardMode
-    val typingCtx = TouchErrorCorrector.extractTypingContext(snap, mode, SoftPanelMode.ALPHA)
+    val typingCtx =
+      TouchErrorCorrector.extractTypingContext(
+        snap,
+        mode,
+        SoftPanelMode.ALPHA,
+        currentSettings.softAutoKeyLayout,
+      )
     softKeyboardView?.renderState(
       keyboardMode = mode,
       activeChineseMode = currentSettings.effectiveChineseMode(softKeyboardVisible),
@@ -2022,7 +2078,13 @@ class RuhiInputMethodService : InputMethodService() {
 
     val snap = latestSnapshot
     val mode = snap?.keyboardMode ?: latestKeyboardMode
-    val typingCtx = TouchErrorCorrector.extractTypingContext(snap, mode, SoftPanelMode.ALPHA)
+    val typingCtx =
+      TouchErrorCorrector.extractTypingContext(
+        snap,
+        mode,
+        SoftPanelMode.ALPHA,
+        currentSettings.softAutoKeyLayout,
+      )
     softKb.renderState(
       keyboardMode = mode,
       activeChineseMode = settings.effectiveChineseMode(softKeyboardVisible),

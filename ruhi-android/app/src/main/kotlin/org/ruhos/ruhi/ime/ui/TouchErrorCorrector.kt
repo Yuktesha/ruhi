@@ -49,6 +49,7 @@ data class TypingTouchContext(
   val pendingBopomofo: String = "",
   val pendingWordPrefix: String = "",
   val hasBuffer: Boolean = false,
+  val autoKeyLayout: String = RuhiImeSettings.SOFT_AUTO_LAYOUT_STANDARD,
 )
 
 data class TouchResolutionResult(
@@ -405,6 +406,7 @@ object TouchErrorCorrector {
     snapshot: EngineSnapshot?,
     fallbackMode: String,
     panelMode: SoftPanelMode,
+    softAutoKeyLayout: String = RuhiImeSettings.SOFT_AUTO_LAYOUT_STANDARD,
   ): TypingTouchContext {
     val mode = snapshot?.keyboardMode ?: fallbackMode
     if (snapshot == null || !snapshot.hasBuffer) {
@@ -412,6 +414,43 @@ object TouchErrorCorrector {
         keyboardMode = mode,
         panelMode = panelMode,
         hasBuffer = false,
+        autoKeyLayout = softAutoKeyLayout,
+      )
+    }
+
+    if (mode == "auto") {
+      val composed = snapshot.composed
+      val cpCount = composed.codePointCount(0, composed.length)
+      val safeCursor = composed.offsetByCodePoints(0, snapshot.cursorPos.coerceIn(0, cpCount))
+      var left = safeCursor
+      while (left > 0 && isBopomofoSymbol(composed[left - 1])) {
+        left--
+      }
+      var right = safeCursor
+      while (right < composed.length && isBopomofoSymbol(composed[right])) {
+        right++
+      }
+      var pendingBpm = if (right > left) composed.substring(left, right) else ""
+      if (pendingBpm.isEmpty() && snapshot.preedit.isNotEmpty()) {
+        val lastToken = snapshot.preedit.trimEnd().substringAfterLast(' ')
+        if (lastToken.isNotEmpty() && lastToken.all { isBopomofoSymbol(it) }) {
+          pendingBpm = lastToken
+        }
+      }
+      var letterLeft = safeCursor
+      while (letterLeft > 0 && composed[letterLeft - 1].isLetter()) {
+        letterLeft--
+      }
+      val wordPrefix =
+        if (safeCursor > letterLeft) composed.substring(letterLeft, safeCursor).lowercase()
+        else snapshot.preedit.takeLastWhile { it.isLetter() }.lowercase()
+      return TypingTouchContext(
+        keyboardMode = mode,
+        panelMode = panelMode,
+        pendingBopomofo = pendingBpm,
+        pendingWordPrefix = wordPrefix,
+        hasBuffer = true,
+        autoKeyLayout = softAutoKeyLayout,
       )
     }
 
@@ -694,6 +733,18 @@ object TouchErrorCorrector {
   ): Float {
     val strong = level == ErrorCorrectionLevel.STRONG
     return when (ctx.keyboardMode) {
+      "auto" ->
+        when {
+          ctx.pendingBopomofo.isNotEmpty() ->
+            if (ctx.autoKeyLayout == RuhiImeSettings.SOFT_AUTO_LAYOUT_HSU) {
+              deltaTwoSet(spec, ctx.pendingBopomofo, HSU_ROLES, unusedKey = "", isHsu = true, strong = strong)
+            } else {
+              deltaStandard(spec, ctx.pendingBopomofo, strong) * 0.6f
+            }
+          ctx.pendingWordPrefix.isNotEmpty() ->
+            deltaEnglish(spec, ctx.pendingWordPrefix, strong)
+          else -> 0f
+        }
       "standard" -> deltaStandard(spec, ctx.pendingBopomofo, strong)
       "hsu" -> deltaTwoSet(spec, ctx.pendingBopomofo, HSU_ROLES, unusedKey = "q", isHsu = true, strong = strong)
       "et26" -> deltaTwoSet(spec, ctx.pendingBopomofo, ET26_ROLES, unusedKey = "y", isHsu = false, strong = strong)

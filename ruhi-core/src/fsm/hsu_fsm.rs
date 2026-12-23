@@ -222,15 +222,17 @@ impl HsuFSM {
             if !ok || probe.raw_keys.len() == prev_raw_len {
                 continue;
             }
-            if probe.syllables.len() > prev_syls {
+            if !probe.has_pending() {
+                pending.clear();
+            } else if probe.syllables.len() > prev_syls {
                 pending.clear();
                 if prev_was_r_rollback {
                     pending.push('r');
                     pending.push(k_low);
-                } else if probe.has_pending() {
+                } else {
                     pending.push(k_low);
                 }
-            } else if probe.has_pending() {
+            } else {
                 pending.push(k_low);
             }
         }
@@ -279,6 +281,121 @@ impl HsuFSM {
         self.parse_standard_key_with_options(key, false)
     }
 
+    fn is_non_letter_daikien_key(k: char) -> bool {
+        matches!(k, '1' | '2' | '5' | '8' | '9' | '0' | '-' | ';' | ',' | '.' | '/')
+    }
+
+    fn has_non_letter_daikien_pending(&self) -> bool {
+        matches!(self.cur_initial.as_str(), "ㄅ" | "ㄉ" | "ㄓ")
+            || matches!(
+                self.cur_final.as_str(),
+                "ㄚ" | "ㄞ" | "ㄢ" | "ㄦ" | "ㄤ" | "ㄝ" | "ㄡ" | "ㄥ"
+            )
+    }
+
+    fn trailing_untoned_daikien_count(&self) -> usize {
+        self.raw_keys
+            .iter()
+            .rev()
+            .take_while(|&&ch| !matches!(ch, ' ' | '6' | '3' | '4' | '7'))
+            .count()
+    }
+
+    fn is_valid_daikien_combo(init: &str, med: &str, fin: &str) -> bool {
+        let base = format!("{}{}{}", init, med, fin);
+        !base.is_empty() && crate::fsm::mandarin_syllables::is_valid_mandarin_syllable(&base)
+    }
+
+    fn try_drop_stale_untoned_initial(&mut self) {
+        if self.trailing_untoned_daikien_count() >= 2
+            && self
+                .syllables
+                .last()
+                .is_some_and(|s| {
+                    s.is_pure_initial() && !Self::is_standalone_syllabic_initial(&s.initial)
+                })
+        {
+            self.syllables.pop();
+        }
+    }
+
+    fn try_merge_out_of_order_daikien_on_tone(
+        &mut self,
+        allow_single_sym_headcode_chain: bool,
+    ) -> bool {
+        if !allow_single_sym_headcode_chain && !self.has_non_letter_daikien_pending() {
+            return false;
+        }
+        let untoned = self.trailing_untoned_daikien_count();
+        let pending_sym_count = usize::from(!self.cur_initial.is_empty())
+            + usize::from(!self.cur_medial.is_empty())
+            + usize::from(!self.cur_final.is_empty());
+        if untoned < 2 || pending_sym_count == 0 || pending_sym_count > 2 {
+            return false;
+        }
+        let max_absorb = (3 - pending_sym_count).min(2).min(self.syllables.len());
+        let is_non_letter_sym = |s: &HsuSyllable| {
+            matches!(s.initial.as_str(), "ㄅ" | "ㄉ" | "ㄓ")
+                || matches!(
+                    s.final_part.as_str(),
+                    "ㄚ" | "ㄞ" | "ㄢ" | "ㄦ" | "ㄤ" | "ㄝ" | "ㄡ" | "ㄥ"
+                )
+        };
+        for absorb in (1..=max_absorb).rev() {
+            if absorb + pending_sym_count > untoned {
+                continue;
+            }
+            let start = self.syllables.len() - absorb;
+            let slice = &self.syllables[start..];
+            if !slice.iter().all(|s| s.is_single_headcode_symbol()) {
+                continue;
+            }
+            let mut m_init = self.cur_initial.clone();
+            let mut m_med = self.cur_medial.clone();
+            let mut m_fin = self.cur_final.clone();
+            let mut has_non_letter = self.has_non_letter_daikien_pending();
+            let mut disjoint = true;
+            for s in slice {
+                if !s.initial.is_empty() {
+                    if !m_init.is_empty() {
+                        disjoint = false;
+                        break;
+                    }
+                    m_init = s.initial.clone();
+                } else if !s.medial.is_empty() {
+                    if !m_med.is_empty() {
+                        disjoint = false;
+                        break;
+                    }
+                    m_med = s.medial.clone();
+                } else if !s.final_part.is_empty() {
+                    if !m_fin.is_empty() {
+                        disjoint = false;
+                        break;
+                    }
+                    m_fin = s.final_part.clone();
+                }
+                if is_non_letter_sym(s) {
+                    has_non_letter = true;
+                }
+            }
+            if !disjoint {
+                continue;
+            }
+            if !allow_single_sym_headcode_chain && !has_non_letter {
+                continue;
+            }
+            if Self::is_valid_daikien_combo(&m_init, &m_med, &m_fin) {
+                self.syllables.truncate(start);
+                self.cur_initial = m_init;
+                self.cur_medial = m_med;
+                self.cur_final = m_fin;
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn parse_standard_key_with_options(
         &mut self,
         key: char,
@@ -296,6 +413,7 @@ impl HsuFSM {
         };
         if let Some(t) = tone {
             if self.has_pending() {
+                let _ = self.try_merge_out_of_order_daikien_on_tone(allow_single_sym_headcode_chain);
                 self.commit_current(t);
                 self.raw_keys.push(k);
                 return true;
@@ -327,15 +445,26 @@ impl HsuFSM {
                 + usize::from(!self.cur_medial.is_empty())
                 + usize::from(!self.cur_final.is_empty()))
                 == 1;
+        let allow_flex = allow_single_sym_headcode_chain
+            || Self::is_non_letter_daikien_key(k)
+            || self.has_non_letter_daikien_pending();
         if let Some(iv) = init {
             if !self.cur_medial.is_empty() || !self.cur_final.is_empty() {
                 if allow_single_sym_headcode_chain && is_single_pending_sym {
                     self.commit_current('1');
+                } else if allow_flex {
+                    if (self.cur_initial.is_empty() || self.cur_initial != iv)
+                        && Self::is_valid_daikien_combo(iv, &self.cur_medial, &self.cur_final)
+                    {
+                        self.cur_initial = iv.to_string();
+                        self.raw_keys.push(k);
+                        return true;
+                    }
+                    return false;
                 } else {
                     return false;
                 }
-            }
-            if !self.cur_initial.is_empty() {
+            } else if !self.cur_initial.is_empty() {
                 self.commit_current('1');
             }
             self.cur_initial = iv.to_string();
@@ -346,21 +475,49 @@ impl HsuFSM {
             if !self.cur_medial.is_empty() || !self.cur_final.is_empty() {
                 if allow_single_sym_headcode_chain && is_single_pending_sym {
                     self.commit_current('1');
+                } else if allow_flex {
+                    if (self.cur_medial.is_empty() || self.cur_medial != mv)
+                        && Self::is_valid_daikien_combo(&self.cur_initial, mv, &self.cur_final)
+                    {
+                        self.cur_medial = mv.to_string();
+                        self.raw_keys.push(k);
+                        return true;
+                    }
+                    return false;
                 } else {
                     return false;
                 }
+            }
+            if !self.cur_initial.is_empty() && self.cur_medial.is_empty() && self.cur_final.is_empty()
+            {
+                self.try_drop_stale_untoned_initial();
             }
             self.cur_medial = mv.to_string();
             self.raw_keys.push(k);
             return true;
         }
         if let Some(fv) = fin {
-            if !self.cur_final.is_empty() || (fv == "ㄦ" && (!self.cur_initial.is_empty() || !self.cur_medial.is_empty())) {
+            if !self.cur_final.is_empty()
+                || (fv == "ㄦ" && (!self.cur_initial.is_empty() || !self.cur_medial.is_empty()))
+            {
                 if allow_single_sym_headcode_chain && is_single_pending_sym {
                     self.commit_current('1');
+                } else if allow_flex
+                    && fv != "ㄦ"
+                    && !self.cur_final.is_empty()
+                    && self.cur_final != fv
+                    && Self::is_valid_daikien_combo(&self.cur_initial, &self.cur_medial, fv)
+                {
+                    self.cur_final = fv.to_string();
+                    self.raw_keys.push(k);
+                    return true;
                 } else {
                     return false;
                 }
+            }
+            if !self.cur_initial.is_empty() && self.cur_medial.is_empty() && self.cur_final.is_empty()
+            {
+                self.try_drop_stale_untoned_initial();
             }
             self.cur_final = fv.to_string();
             self.raw_keys.push(k);
@@ -686,13 +843,23 @@ impl HsuFSM {
         self.cur_tone = '1';
     }
 
+    /// 回傳當前未結算（pending）注音之正規化顯示字串：
+    /// 許氏／自動模式下，聲母 `ㄓ/ㄍ/ㄔ/ㄕ` 遇介音 `ㄧ/ㄩ` 即時顯示為顎音 `ㄐ/ㄑ/ㄒ`（如 `j+e+w` 顯示 `ㄐㄧㄠ`，絕不顯示非法 `ㄓㄧㄠ`）。
+    pub fn get_pending_display(&self) -> String {
+        if !self.has_pending() {
+            return String::new();
+        }
+        let base = self.get_normalized_pending_base();
+        if self.cur_tone == '5' {
+            format!("˙{}", base)
+        } else {
+            base
+        }
+    }
+
     pub fn get_display_preedit(&self) -> String {
         let mut parts: Vec<String> = self.syllables.iter().map(|s| s.bopomofo_display()).collect();
-        let pending = if self.cur_tone == '5' {
-            format!("˙{}{}{}", self.cur_initial, self.cur_medial, self.cur_final)
-        } else {
-            format!("{}{}{}", self.cur_initial, self.cur_medial, self.cur_final)
-        };
+        let pending = self.get_pending_display();
         if !pending.is_empty() {
             parts.push(pending);
         }
@@ -788,6 +955,70 @@ mod tests {
         let mut fsm = HsuFSM::new();
         type_str(&mut fsm, "cerj");
         assert_eq!(fsm.get_all_syllables()[0].bopomofo_display(), "ㄒㄧㄚˋ");
+    }
+
+    fn type_standard(fsm: &mut HsuFSM, s: &str, allow_hc_chain: bool) -> Vec<bool> {
+        s.chars()
+            .map(|ch| fsm.parse_standard_key_with_options(ch, allow_hc_chain))
+            .collect()
+    }
+
+    fn std_display(fsm: &HsuFSM) -> Vec<String> {
+        fsm.get_all_syllables()
+            .iter()
+            .map(|s| s.bopomofo_display())
+            .collect()
+    }
+
+    #[test]
+    fn test_daikien_out_of_order_and_overwrite_in_pure_mode() {
+        for (seq, expected) in [
+            ("w0u ", vec!["ㄊㄧㄢ"]),
+            ("u0w ", vec!["ㄊㄧㄢ"]),
+            ("0uw ", vec!["ㄊㄧㄢ"]),
+            ("us3", vec!["ㄋㄧˇ"]),
+            ("9s3", vec!["ㄋㄞˇ"]),
+            ("0u ", vec!["ㄧㄢ"]),
+            ("0 u ", vec!["ㄢ", "ㄧ"]),
+            ("ru0f ", vec!["ㄑㄧㄢ"]),
+            ("wj0u ", vec!["ㄊㄧㄢ"]),
+            ("sul06", vec!["ㄋㄧㄢˊ"]),
+            ("1q8 ", vec!["ㄆㄚ"]),
+            ("sru0 ", vec!["ㄐㄧㄢ"]),
+        ] {
+            let mut fsm = HsuFSM::new();
+            let results = type_standard(&mut fsm, seq, true);
+            assert!(
+                results.iter().all(|&ok| ok),
+                "seq={seq:?} expected all keys accepted, got {results:?}"
+            );
+            assert_eq!(
+                std_display(&fsm),
+                expected.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+                "seq={seq:?} failed"
+            );
+        }
+    }
+
+    #[test]
+    fn test_daikien_mixed_english_safety_no_letter_overwrite() {
+        // When allow_single_sym_headcode_chain == false (mixed-English / auto mode),
+        // pure ASCII letter sequences must NOT trigger Daikien overwrite or out-of-order merge.
+        for (seq, must_reject_last) in [
+            ("cla", true),
+            ("clo", true),
+            ("hell", true),
+            ("ma", false), // valid ㄇ+... wait: m=ㄩ, a=ㄇ -> out-of-order pure ASCII must reject 'a'!
+        ] {
+            let _ = must_reject_last;
+            let mut fsm = HsuFSM::new();
+            let results = type_standard(&mut fsm, seq, false);
+            assert!(
+                results.iter().any(|&ok| !ok),
+                "mixed-English seq={seq:?} must reject non-Daikien sequence, got {results:?} ({:?})",
+                std_display(&fsm)
+            );
+        }
     }
 }
 

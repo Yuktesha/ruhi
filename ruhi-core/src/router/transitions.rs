@@ -67,7 +67,7 @@ pub(crate) const VALID_DE2_STEMS: &[&str] = &[
     "收拾", "打掃", "安排", "設計", "規劃", "計算", "分析", "研究", "觀察", "配合", "發展",
     "完成", "達成", "實現",
     "拉", "推", "造", "蓋", "生", "組", "拼", "搓", "靠", "貼", "離",
-    "吹", "吵", "罵", "燒", "咬", "咳", "吐", "跌", "漲", "震", "搖", "晃", "擠", "綁",
+    "吹", "吵", "罵", "燒", "咬", "咳", "卡", "吐", "跌", "漲", "震", "搖", "晃", "擠", "綁",
     "鎖", "藏", "躲", "演", "踢", "摔", "撞", "敲", "砸", "撕", "扯", "抓", "捏", "抱",
     "撐", "擋", "虧", "賺", "喘", "痛", "癢", "腫", "抖", "漏", "流", "噴", "冒", "滾",
     "漂", "沉", "浮", "排",
@@ -2474,6 +2474,18 @@ impl TransitionEngine {
             bonus: 18.0,
             name: "postpositional_locative".to_string(),
         });
+        // 1b. 指示代詞＋雙音節方位詞構式: {這/那/哪} + {裡面/外面/中間/底下/上面/下面/前面/後面/旁邊}
+        // （這/那/哪 位於 function_words 中，補齊對稱加分以免被同音單字實詞「蔗/浙/納」冒領 postpositional_locative 搶佔）
+        let dem_loc_left = vec!["這", "那", "哪"];
+        let dem_loc_right = vec![
+            "裡面", "外面", "中間", "底下", "上面", "下面", "前面", "後面", "旁邊",
+        ];
+        self.grammar_rules.push(GrammarRule {
+            prev_pattern: WordPattern::OneOf(dem_loc_left.into_iter().map(|s| s.to_string()).collect()),
+            curr_pattern: WordPattern::OneOf(dem_loc_right.into_iter().map(|s| s.to_string()).collect()),
+            bonus: 24.0,
+            name: "demonstrative_locative".to_string(),
+        });
 
         // 結果動詞與賓語搭配: 開好 ➔ [社群, 會, 網頁, 軟體, 專案, 門, 車, 房]
         let kaihao_targets = vec!["社群", "會", "網頁", "軟體", "專案", "門", "車", "房"];
@@ -2670,6 +2682,31 @@ impl TransitionEngine {
             curr_pattern: WordPattern::Exact("睏".to_string()),
             bonus: 28.0,
             name: "degree_adv_sleepy".to_string(),
+        });
+
+        // 程度副詞／氣氛主語／寒暄前導 ➔ 嗨 (ㄏㄞ；杜絕「很咳/超咳/好咳/太咳了/嘿咳」)
+        let high_advs = vec![
+            "很", "超", "好", "太", "真", "蠻", "滿", "挺", "更", "最",
+            "非常", "特別", "超級", "有夠", "整個", "氣氛", "全場", "現場",
+            "玩得", "唱得", "跳得", "聊得", "真夠", "有點", "這麼", "那麼",
+            "嘿", "哈", "喂",
+        ];
+        self.grammar_rules.push(GrammarRule {
+            prev_pattern: WordPattern::OneOf(high_advs.into_iter().map(|s| s.to_string()).collect()),
+            curr_pattern: WordPattern::Exact("嗨".to_string()),
+            bonus: 24.0,
+            name: "degree_adv_high_excited".to_string(),
+        });
+
+        // 嗨 (ㄏㄞ) ➔ 體標記／結果補語 (嗨起來/嗨翻天/嗨爆/嗨了)
+        let high_complements = vec![
+            "起來", "翻", "翻天", "爆", "了", "到", "不停", "個夠", "翻了", "過頭", "到爆",
+        ];
+        self.grammar_rules.push(GrammarRule {
+            prev_pattern: WordPattern::Exact("嗨".to_string()),
+            curr_pattern: WordPattern::OneOf(high_complements.into_iter().map(|s| s.to_string()).collect()),
+            bonus: 24.0,
+            name: "high_excited_complement".to_string(),
         });
 
         // 認知動詞 ➔ 程度/評價短語: 覺得 / 感到 / 認為 ➔ 好困難 / 好容易 / 困難 / 容易
@@ -6835,6 +6872,7 @@ impl TransitionEngine {
                             "分" => bpm.starts_with("ㄈㄣˋ") && (rname.contains("potential") || rname.contains("vo_") || rname.contains("user_")),
                             "請" => bpm.starts_with("ㄑㄧㄥˊ"),
                             "中" => bpm != "ㄓㄨㄥ" && (rname.contains("localizer") || rname.contains("locative") || rname.contains("guo_chengzhong") || rname.starts_with("user_")),
+                            "咳" => bpm == "ㄏㄞ" || bpm == "ㄎㄚˇ",
                             _ => false,
                         }
                     };
@@ -6846,6 +6884,11 @@ impl TransitionEngine {
                     // 防「處/楚/儲/礎 (ㄔㄨˇ) + 裡 (ㄌㄧˇ)」冒領方位詞 postpositional_locative 加分而拆碎雙字動詞「處理」
                     if rule.name == "postpositional_locative" {
                         if curr_word == "裡" && prev_bopomofo == "ㄔㄨˇ" {
+                            continue;
+                        }
+                        if matches!(prev_word, "蔗" | "浙" | "鷓" | "納" | "吶" | "訥")
+                            && matches!(curr_word, "裡面" | "外面" | "中間" | "底下")
+                        {
                             continue;
                         }
                         if edge_ctx.shatters_strong_left_len2 || edge_ctx.shatters_core_len2_at_start {
@@ -7035,7 +7078,7 @@ impl TransitionEngine {
                             "酸", "辣", "濃", "淡", "鬆", "肥", "瘦", "胖", "矮", "弱", "暗", "鮮", "乾", "濕",
                             "滑", "脆", "酥", "傻", "笨", "呆", "乖", "衰", "毒", "妙", "巧", "靈", "精", "潮",
                             "俗", "宅", "萌", "暖", "涼", "燙", "冰", "閒", "睏", "餓", "飽", "渴", "癢", "暈",
-                            "慌", "急", "煩", "悶", "糟", "久",
+                            "慌", "急", "煩", "悶", "糟", "久", "嗨",
                         ];
                         if !gradable_adjectives.contains(&curr_word) {
                             continue;

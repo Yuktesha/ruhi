@@ -107,7 +107,6 @@ fi
 
 CURATED_FILES=(
     "lexicon_core.bin"
-    "lexicon_core.tsv"
     "lexicon_english.tsv"
     "transitions_user.tsv"
     "patterns_user.jsonl"
@@ -122,6 +121,7 @@ CURATED_FILES=(
 )
 
 mkdir -p "$ASSETS_DATA_DIR/packs"
+rm -f "$ASSETS_DATA_DIR/lexicon_core.tsv"
 MANIFEST_LINES=""
 for rel in "${CURATED_FILES[@]}"; do
     src="$SRC_DATA_DIR/$rel"
@@ -177,8 +177,8 @@ if [ "$SKIP_RUST" -eq 0 ]; then
     )
 fi
 
-# ruhi-core 同時宣告 cdylib 產出之冗餘 libruhi.so 不需隨 APK 打包（已靜態連結至 libruhi_android_jni.so）
-find "$JNI_LIBS_DIR" -type f -name "libruhi.so" -delete 2>/dev/null || true
+# ruhi-core 與 ruhi-session 同時宣告 cdylib 產出之冗餘 .so 不需隨 APK 打包（已靜態連結至 libruhi_android_jni.so）
+find "$JNI_LIBS_DIR" -type f \( -name "libruhi.so" -o -name "libruhi_session.so" \) -delete 2>/dev/null || true
 
 for abi in "${ABIS[@]}"; do
     so_path="$JNI_LIBS_DIR/$abi/libruhi_android_jni.so"
@@ -203,9 +203,9 @@ echo "[Gradle] 執行 $GRADLE_TASK ($ABI_PROP)..."
 )
 
 if [ "$RELEASE_BUILD" -eq 1 ]; then
-    APK_PATH="$ANDROID_DIR/app/build/outputs/apk/release/app-release-unsigned.apk"
-    if [ ! -f "$APK_PATH" ] && [ -f "$ANDROID_DIR/app/build/outputs/apk/release/app-release.apk" ]; then
-        APK_PATH="$ANDROID_DIR/app/build/outputs/apk/release/app-release.apk"
+    APK_PATH="$ANDROID_DIR/app/build/outputs/apk/release/app-release.apk"
+    if [ ! -f "$APK_PATH" ] && [ -f "$ANDROID_DIR/app/build/outputs/apk/release/app-release-unsigned.apk" ]; then
+        APK_PATH="$ANDROID_DIR/app/build/outputs/apk/release/app-release-unsigned.apk"
     fi
 else
     APK_PATH="$ANDROID_DIR/app/build/outputs/apk/debug/app-debug.apk"

@@ -11,7 +11,7 @@ android {
     applicationId = "org.ruhos.ruhi.ime"
     minSdk = 29
     targetSdk = 36
-    versionCode = 26122103
+    versionCode = 26122301
     versionName = "0.9.261221.1"
 
     val abisProp = providers.gradleProperty("ruhiAbis").orNull
@@ -25,7 +25,9 @@ android {
 
   buildTypes {
     release {
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
+      signingConfig = signingConfigs.getByName("debug")
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
   }
@@ -42,13 +44,9 @@ android {
     shaders = false
   }
 
-  androidResources {
-    noCompress += listOf("bin")
-  }
-
   packaging {
     jniLibs {
-      useLegacyPackaging = false
+      useLegacyPackaging = true
     }
     resources {
       excludes += "/META-INF/{AL2.0,LGPL2.1}"

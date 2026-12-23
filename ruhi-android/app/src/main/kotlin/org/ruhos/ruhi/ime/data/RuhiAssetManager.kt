@@ -13,7 +13,7 @@ object RuhiAssetManager {
 
   private val CORE_ASSET_FILES =
     listOf(
-      "lexicon_core.tsv",
+      "lexicon_core.bin",
       "lexicon_english.tsv",
       "transitions_user.tsv",
       "patterns_user.jsonl",
@@ -26,7 +26,7 @@ object RuhiAssetManager {
       "packs/pack_western_sanskrit.tsv",
     )
 
-  private val OPTIONAL_ASSET_FILES = listOf("lexicon_core.bin")
+  private val OPTIONAL_ASSET_FILES = emptyList<String>()
 
   private const val DEFAULT_USER_DICT_CONTENT =
     "# 如喜個人自訂詞庫（Tab 分隔：詞彙\\t注音\\t權重\\t類別\\t備註\\t頭碼或自訂縮略碼）\n" +
@@ -62,6 +62,12 @@ object RuhiAssetManager {
         try {
           copyAssetAtomic(context, "$ASSET_ROOT/$rel", File(targetDir, rel))
         } catch (_: FileNotFoundException) {
+        }
+      }
+      if (File(targetDir, "lexicon_core.bin").exists()) {
+        val staleTsv = File(targetDir, "lexicon_core.tsv")
+        if (staleTsv.exists()) {
+          staleTsv.delete()
         }
       }
       if (assetManifest.isNotEmpty()) {

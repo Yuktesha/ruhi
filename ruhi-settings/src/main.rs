@@ -190,7 +190,7 @@ impl StudioCategory {
             ("en-US", StudioCategory::KeyboardJkEurasian) => "├─ 🌍 JK & Eurasian Languages",
             ("en-US", StudioCategory::KeyboardHotkeysPunct) => "└─ ⚡ Hotkeys & Punctuation",
             ("en-US", StudioCategory::MixedEnglish) => "├─ 🔤 Mixed English Tuning",
-            ("en-US", StudioCategory::Grammar) => "├─ 🧠 Semantic & Model Tuning",
+            ("en-US", StudioCategory::Grammar) => "├─ 💡 Semantic & Model Tuning",
             ("en-US", StudioCategory::UserDict) => "🔖 Custom Lexicon & Abbrevs",
             ("en-US", StudioCategory::AiAndPrivacy) => "└─ 🛡 Privacy & Cloud Sync",
             ("en-US", StudioCategory::About) => "ℹ About RuhI",
@@ -205,7 +205,7 @@ impl StudioCategory {
             ("ja-JP", StudioCategory::KeyboardJkEurasian) => "├─ 🌍 日韓・欧亜言語ツリー",
             ("ja-JP", StudioCategory::KeyboardHotkeysPunct) => "└─ ⚡ 切替キーと句読点",
             ("ja-JP", StudioCategory::MixedEnglish) => "├─ 🔤 欧亜混打の詳細調整",
-            ("ja-JP", StudioCategory::Grammar) => "├─ 🧠 意味解析とモデル調整",
+            ("ja-JP", StudioCategory::Grammar) => "├─ 💡 意味解析とモデル調整",
             ("ja-JP", StudioCategory::UserDict) => "🔖 ユーザー辞書・略語",
             ("ja-JP", StudioCategory::AiAndPrivacy) => "└─ 🛡 プライバシーとクラウド同期",
             ("ja-JP", StudioCategory::About) => "ℹ RuhI について",
@@ -220,7 +220,7 @@ impl StudioCategory {
             ("ko-KR", StudioCategory::KeyboardJkEurasian) => "├─ 🌍 일한/유라시아 언어 트리",
             ("ko-KR", StudioCategory::KeyboardHotkeysPunct) => "└─ ⚡ 빠른 전환 및 문장부호",
             ("ko-KR", StudioCategory::MixedEnglish) => "├─ 🔤 혼용 입력 세부 조정",
-            ("ko-KR", StudioCategory::Grammar) => "├─ 🧠 의미 엔진 및 모델 조정",
+            ("ko-KR", StudioCategory::Grammar) => "├─ 💡 의미 엔진 및 모델 조정",
             ("ko-KR", StudioCategory::UserDict) => "🔖 사용자 사전 및 약어",
             ("ko-KR", StudioCategory::AiAndPrivacy) => "└─ 🛡 개인정보 및 클라우드 동기화",
             ("ko-KR", StudioCategory::About) => "ℹ RuhI 정보",
@@ -236,7 +236,7 @@ impl StudioCategory {
                 StudioCategory::KeyboardJkEurasian => "├─ 🌍 日韓與歐亞多語譜樹",
                 StudioCategory::KeyboardHotkeysPunct => "└─ ⚡ 切換鍵與標點空白",
                 StudioCategory::MixedEnglish => "├─ 🔤 歐亞混打細部仲裁",
-                StudioCategory::Grammar => "├─ 🧠 語意引擎與模型微調",
+                StudioCategory::Grammar => "├─ 💡 語意引擎與模型微調",
                 StudioCategory::UserDict => "🔖 自訂詞庫與縮略碼",
                 StudioCategory::AiAndPrivacy => "└─ 🛡 隱私、詞庫同步與雲端",
                 StudioCategory::About => "ℹ 關於如喜",
@@ -305,7 +305,7 @@ impl StudioCategory {
                 "Configure Sinitic phonetic input methods (Hsu, Standard Daikien, ETen 26-Key), Q-key candidate cycle, and reserved phonetic slots.",
             ),
             ("en-US", StudioCategory::KeyboardCjkShape) => (
-                "⌨ Keyboard & Eurasian Tree ▸ 🌏 CJK ▸ 🧩 C: Structural Shape & Numeric",
+                "⌨ Keyboard & Eurasian Tree ▸ 🌏 CJK ▸ ❖ C: Structural Shape & Numeric",
                 "Configure Array 30, Cangjie, Four-Corner 4×5 Numpad symbol behavior, reverse-lookup coach, and reserved structural slots.",
             ),
             ("en-US", StudioCategory::KeyboardJkEurasian) => (
@@ -321,7 +321,7 @@ impl StudioCategory {
                 "Configure orthogonal low-collision mixed input (Standard Daikien, Cangjie, Four-Corner, Array 30), contextual stream arbitration, and thresholds.",
             ),
             ("en-US", StudioCategory::Grammar) => (
-                "🧠 Syntactic Topology & Grammar Gravity Field",
+                "💡 Syntactic Topology & Grammar Gravity Field",
                 "Configure syntactic constructions, bigram transitions, structural particles, and custom lexicon hot-reload.",
             ),
             ("en-US", StudioCategory::UserDict) => (
@@ -358,7 +358,7 @@ impl StudioCategory {
                 "許氏双拼・標準大千・倚天26キー注音、Qキー候補ローテーション上限、および表音系予約スロットを設定します。",
             ),
             ("ja-JP", StudioCategory::KeyboardCjkShape) => (
-                "⌨ キー配列と系統樹 ▸ 🌏 CJK ▸ 🧩 漢語(C)：字形・数値コード系",
+                "⌨ キー配列と系統樹 ▸ 🌏 CJK ▸ ❖ 漢語(C)：字形・数値コード系",
                 "行列30、倉頡、四角号碼（4×5テンキー記号動作）、逆引きコーチ提示、および字形系予約スロットを設定します。",
             ),
             ("ja-JP", StudioCategory::KeyboardJkEurasian) => (
@@ -374,7 +374,7 @@ impl StudioCategory {
                 "低重碼・直交配列モード（標準大千注音・倉頡・四角号碼・行列30）の欧亜混打と仲裁ポリシーを設定します。",
             ),
             ("ja-JP", StudioCategory::Grammar) => (
-                "🧠 構文トポロジーと文法重力場",
+                "💡 構文トポロジーと文法重力場",
                 "高次構文構造、二階遷移ルール、構造助詞の意味解析、ユーザー辞書のホットリロードを設定します。",
             ),
             ("ja-JP", StudioCategory::UserDict) => (
@@ -411,7 +411,7 @@ impl StudioCategory {
                 "허씨 쌍핀, 표준 대천, 의천 26키 주음, Q키 후보 순환 상한 및 표음계 예약 슬롯을 설정합니다.",
             ),
             ("ko-KR", StudioCategory::KeyboardCjkShape) => (
-                "⌨ 키보드 및 유라시아 트리 ▸ 🌏 CJK ▸ 🧩 한어(C): 자형 및 숫자 코드",
+                "⌨ 키보드 및 유라시아 트리 ▸ 🌏 CJK ▸ ❖ 한어(C): 자형 및 숫자 코드",
                 "행열 30, 창힐, 사각호마(4×5 숫자패드 기호 동작), 역검색 코치 및 자형계 예약 슬롯을 설정합니다.",
             ),
             ("ko-KR", StudioCategory::KeyboardJkEurasian) => (
@@ -427,7 +427,7 @@ impl StudioCategory {
                 "저중복·직교 배열 모드(표준 대천 주음, 창힐, 사각호마, 행열 30)의 스마트 혼용 입력 및 중재 정책을 설정합니다.",
             ),
             ("ko-KR", StudioCategory::Grammar) => (
-                "🧠 구문 토폴로지 및 문법 중력장",
+                "💡 구문 토폴로지 및 문법 중력장",
                 "고차 구문 구조, 2차 전이 규칙, 구조 조사 의미 분석 및 사용자 사전 핫 리로드를 설정합니다.",
             ),
             ("ko-KR", StudioCategory::UserDict) => (
@@ -470,7 +470,7 @@ impl StudioCategory {
                 "管理漢語音韻拼讀輸入法（許氏雙拼、標準大千、倚天 26 鍵）、Q 鍵候選輪換滑桿與音韻分支預留槽位。",
             ),
             StudioCategory::KeyboardCjkShape => (
-                "⌨ 鍵盤配置與常用鍵 ▸ 🌏 東亞漢字文化圈 (CJK) ▸ 🧩 漢語(C)：字形與數位檢字系",
+                "⌨ 鍵盤配置與常用鍵 ▸ 🌏 東亞漢字文化圈 (CJK) ▸ ❖ 漢語(C)：字形與數位檢字系",
                 "管理漢字結構拆碼與數位檢字（行列 30、倉頡、智慧型四角號碼 4×5 小鍵盤）及反查教練設定。",
             ),
             StudioCategory::KeyboardJkEurasian => (
@@ -486,7 +486,7 @@ impl StudioCategory {
                 "針對鍵位空間正交、低重碼率之輸入模式（標準大千注音、倉頡、智慧型四角號碼、行列 30）提供免切換歐亞混打；高重碼 26 鍵模式則由 Caps Lock 確定性切換守護。",
             ),
             StudioCategory::Grammar => (
-                "🧠 現代漢語八大語法引力場",
+                "💡 現代漢語八大語法引力場",
                 "配置高階句法結構拓撲、動補/離合/框式介詞、ê/kah 結構助詞深層語意與自建詞庫熱重載。",
             ),
             StudioCategory::UserDict => (
@@ -2383,7 +2383,7 @@ impl RuhiStudioApp {
 
         ui.group(|ui| {
             ui.set_min_width(ui.available_width());
-            ui.heading("🌏 東亞漢字文化圈 (CJK) ▸ 🇹🇼 漢語支 (C) ▸ 🧩 字形拆碼與數位檢字系 (Structural, Morpho-Phonetic & Numeric)");
+            ui.heading("🌏 東亞漢字文化圈 (CJK) ▸ 🇹🇼 漢語支 (C) ▸ ❖ 字形拆碼與數位檢字系 (Structural, Morpho-Phonetic & Numeric)");
             ui.add_space(6.0);
 
             self.render_spectrum_method_node(
@@ -2658,7 +2658,7 @@ impl RuhiStudioApp {
                             if ui.button("🔊 前往漢語(C)：音韻注音系 ▸").clicked() {
                                 self.current_category = StudioCategory::KeyboardCjkPhonetic;
                             }
-                            if ui.button("🧩 前往漢語(C)：字形與數位碼 ▸").clicked() {
+                            if ui.button("❖ 前往漢語(C)：字形與數位碼 ▸").clicked() {
                                 self.current_category = StudioCategory::KeyboardCjkShape;
                             }
                         });
@@ -4261,7 +4261,7 @@ impl RuhiStudioApp {
         let mut wiki_feedback: Option<Result<String, String>> = None;
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                egui::RichText::new("🧭 白話提示分類（選填，預設空白由 AI 自動收斂）：")
+                egui::RichText::new("🔖 白話提示分類（選填，預設空白由 AI 自動收斂）：")
                     .size(12.0 * scale)
                     .color(palette.fg_muted.to_egui()),
             );
@@ -4398,7 +4398,7 @@ impl RuhiStudioApp {
             ProfileState::DualPos => "🔀 兼類".to_string(),
             ProfileState::UserLocked => "🔒 鎖定".to_string(),
             ProfileState::Tentative if sem.obs_count > 0 => {
-                format!("🤖 學習中({})", sem.obs_count)
+                format!("✨ 學習中({})", sem.obs_count)
             }
             ProfileState::Tentative => String::new(),
         };
@@ -4496,7 +4496,7 @@ impl RuhiStudioApp {
                     self.reload_user_dict_from_disk();
                     self.shell.toasts.info("已從磁碟重新載入 user_dict.tsv。");
                 }
-                if ui.button("🧹 清理重複詞條").clicked() {
+                if ui.button("🗑 清理重複詞條").clicked() {
                     let removed = deduplicate_entries(&mut self.user_dict_doc);
                     if removed > 0 {
                         self.user_dict_editing_idx = None;
@@ -4552,7 +4552,7 @@ impl RuhiStudioApp {
                 if ui.button("🔄 檢查官方詞庫接管").clicked() {
                     self.run_official_takeover_reconcile();
                 }
-                if ui.button("🧹 清理官方已收錄詞條").clicked() {
+                if ui.button("🗑 清理官方已收錄詞條").clicked() {
                     self.cleanup_official_managed_user_dict();
                 }
                 ui.checkbox(
@@ -5030,7 +5030,7 @@ impl RuhiStudioApp {
         ui.add_space(8.0);
 
         ui.group(|ui| {
-            ui.heading("🧠 本機個人記憶定著提煉（純確定性演算法，零雲端）");
+            ui.heading("💡 本機個人記憶定著提煉（純確定性演算法，零雲端）");
             ui.add_space(4.0);
             ui.label(
                 egui::RichText::new(format!(
