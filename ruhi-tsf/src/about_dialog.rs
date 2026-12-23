@@ -38,7 +38,7 @@ const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 const DWMWA_BORDER_COLOR: u32 = 34;
 const DWMWCP_ROUND: u32 = 2;
-const RUHI_DISPLAY_VERSION: &str = "0.9.261221.1";
+const RUHI_DISPLAY_VERSION: &str = "0.9.261223";
 
 static ABOUT_OPEN_HWND: AtomicIsize = AtomicIsize::new(0);
 

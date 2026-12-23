@@ -1162,6 +1162,8 @@ pub struct RuhiConfig {
     pub max_composition_chars: usize,
     #[serde(default = "default_q_cycle_max")]
     pub q_cycle_max: usize,
+    #[serde(default = "default_candidate_priority")]
+    pub candidate_priority: String,
     #[serde(default = "default_enable_mixed_english")]
     pub enable_mixed_english: bool,
     #[serde(default = "default_mixed_english_mode")]
@@ -1239,6 +1241,7 @@ impl Default for RuhiConfig {
             desk_y: default_desk_y(),
             max_composition_chars: default_max_composition_chars(),
             q_cycle_max: default_q_cycle_max(),
+            candidate_priority: default_candidate_priority(),
             enable_mixed_english: default_enable_mixed_english(),
             mixed_english_mode: default_mixed_english_mode(),
             mixed_english_min_len: default_mixed_english_min_len(),
@@ -1290,6 +1293,7 @@ fn default_backtick_inline_mode() -> String { "user_abbrev".to_string() }
 fn default_aux_mode() -> String { "longkan".to_string() }
 fn default_tilde_toggle_mode() -> String { "punct".to_string() }
 fn default_candidate_quick_key() -> String { "auto".to_string() }
+fn default_candidate_priority() -> String { "frequency".to_string() }
 fn default_punctuation_commit_mode() -> String { "A".to_string() }
 fn default_input_display_mode() -> String { "smart_auto".to_string() }
 fn default_font_size() -> u32 { 32 }
@@ -7549,8 +7553,22 @@ impl RuhiTextService_Impl {
         let is_zero_len_assoc = target_range.0 == target_range.1
             && ((target_range.0 > 0 && target_range.1 <= chars.len())
                 || (has_active_shape_buf && target_range.1 <= pending_char_len));
+        let is_cjk_rightward_exact = !is_zero_len_assoc
+            && !is_shift_down_lk
+            && !is_sym_cand
+            && !is_tab_range_popup
+            && self.get_manual_selection_range().is_none()
+            && target_range.0 == target_idx
+            && target_idx < chars.len()
+            && !(chars[target_idx].is_ascii_alphabetic()
+                || ruhi::western::WesternEngine::strip_char_diacritic(chars[target_idx]).is_ascii_alphabetic())
+            && chosen_len >= 1
+            && target_idx + chosen_len <= chars.len()
+            && (chosen_len == 1 || target_range.1 >= target_idx + chosen_len);
         let (replace_start, replace_end) = if is_zero_len_assoc {
             (target_range.0, target_range.1)
+        } else if is_cjk_rightward_exact {
+            (target_idx, target_idx + chosen_len)
         } else if target_len == 1 && chosen_len > 1 && !is_sym_cand && !is_tab_range_popup {
             let seg_match = {
                 let segs = self.pending_segments.lock().unwrap();
@@ -9294,117 +9312,37 @@ impl RuhiTextService_Impl {
                 }
             }
 
-            // ── 動態滑動窗口探索 (Sliding Window N-Gram) ──
-            // 當游標停在詞中字（如「有益」的「益」）或未決字上時，向後探索 2~4 字之跨詞同音詞 (如「益+意」➔「意義」)
-            let mut forward_cand_info: Option<(usize, usize, Vec<String>)> = None;
-            for span_len in (2..=4).rev() {
-                if target_idx + span_len <= chars.len() {
-                    let syls_guard = self.pending_syllables.lock().unwrap();
-                    let sub_syls: Vec<&str> = syls_guard[target_idx..target_idx + span_len]
-                        .iter()
-                        .filter_map(|s| s.as_deref())
-                        .collect();
-                    if sub_syls.len() == span_len {
-                        let bpm_seq = sub_syls.join(" ");
-                        let mut valid_words: Vec<String> = Vec::new();
-                        engine
-                            .lexicon
-                            .for_each_bopomofo_match(&bpm_seq, true, |e| {
-                                if e.word.chars().count() == span_len
-                                    && !valid_words.iter().any(|w| w == e.word)
-                                {
-                                    valid_words.push(e.word.to_string());
-                                }
-                            });
-                        if !valid_words.is_empty() {
-                            let curr_span_str: String = chars[target_idx..target_idx + span_len].iter().collect();
-                            valid_words.retain(|w| w != &curr_span_str);
-                            if !valid_words.is_empty() {
-                                forward_cand_info = Some((target_idx, target_idx + span_len, valid_words));
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 【同音詞優先原則】：以輸入行判定之詞為單位比對同音詞，接續該字之同音字
-            let matched_seg: Option<(usize, usize, String, String)> = {
-                let segs = self.pending_segments.lock().unwrap();
-                segs.iter().find(|s| target_idx >= s.0 && target_idx < s.1 && (s.1 - s.0) >= 2).cloned()
-            };
-
-            let char_syl: Option<String> = self.pending_syllables.lock().unwrap().get(target_idx).cloned().flatten();
-
-            if let Some((start, end, word, bpm)) = matched_seg {
-                if target_idx > start {
-                    // 游標停在詞中字（如「有益」的「益」，索引 1 > 起始 0）
-                    // 若有後續跨詞同音詞（如「益+意」➔「意義」），優先以跨詞替換範圍為目標！
-                    if let Some((f_start, f_end, f_words)) = forward_cand_info {
-                        for w in f_words {
-                            if !cands.contains(&w) { cands.push(w); }
-                        }
-                        let char_cands = engine.lexicon.lookup_char_candidates_with_bpm(chars[target_idx], char_syl.as_deref());
-                        for c in char_cands {
-                            if !cands.contains(&c) { cands.push(c); }
-                        }
-                        let word_cands = engine.lexicon.lookup_word_homophones_with_bpm(&word, Some(&bpm));
-                        for w in word_cands {
-                            if !cands.contains(&w) { cands.push(w); }
-                        }
-                        let del_words = self.deleted_words.lock().unwrap();
-                        cands.retain(|c| !del_words.contains(c));
-                        let target_range = (f_start, f_end);
-                        (target_idx, target_range, cands)
-                    } else {
-                        // 無跨詞同音詞時，鎖定游標所在字之單字替換，接續該詞同音詞
-                        let char_cands = engine.lexicon.lookup_char_candidates_with_bpm(chars[target_idx], char_syl.as_deref());
-                        for c in char_cands {
-                            if !cands.contains(&c) { cands.push(c); }
-                        }
-                        let word_cands = engine.lexicon.lookup_word_homophones_with_bpm(&word, Some(&bpm));
-                        for w in word_cands {
-                            if !cands.contains(&w) { cands.push(w); }
-                        }
-                        let del_words = self.deleted_words.lock().unwrap();
-                        cands.retain(|c| !del_words.contains(c));
-                        let target_range = (target_idx, target_idx + 1);
-                        (target_idx, target_range, cands)
-                    }
-                } else {
-                    // 游標停在詞首字（如「有益」的「有」）：優先提供該詞的同長度同音詞
-                    let word_cands = engine.lexicon.lookup_word_homophones_with_bpm(&word, Some(&bpm));
-                    for w in word_cands {
-                        if !cands.contains(&w) {
-                            cands.push(w);
-                        }
-                    }
-                    let char_cands = engine.lexicon.lookup_char_candidates_with_bpm(chars[target_idx], char_syl.as_deref());
-                    for c in char_cands {
-                        if !cands.contains(&c) {
-                            cands.push(c);
-                        }
-                    }
-
-                    let del_words = self.deleted_words.lock().unwrap();
-                    cands.retain(|c| !del_words.contains(c));
-                    let target_range = (start, end);
-                    (target_idx, target_range, cands)
-                }
-            } else if let Some((f_start, f_end, f_words)) = forward_cand_info {
-                for w in f_words {
-                    if !cands.contains(&w) { cands.push(w); }
-                }
-                let char_cands = engine.lexicon.lookup_char_candidates_with_bpm(chars[target_idx], char_syl.as_deref());
-                for c in char_cands {
-                    if !cands.contains(&c) { cands.push(c); }
-                }
+            // ── 跨平台單一事實來源：呼叫 `ruhi-core::router::collect_and_rank_cjk_down_candidates` ──
+            let priority = self
+                .config
+                .lock()
+                .map(|c| ruhi::router::CandidatePriority::from_str_lossy(&c.candidate_priority))
+                .unwrap_or_default();
+            let cache_key = engine
+                .is_recent_cache_enabled()
+                .then(|| engine.transitions.cache_lm_key());
+            let now_secs = ruhi::router::cache_lm::current_unix_secs();
+            let syls_snapshot = self.pending_syllables.lock().unwrap().clone();
+            let segs_snapshot = self.pending_segments.lock().unwrap().clone();
+            let (target_range, mut ranked_cands) = ruhi::router::collect_and_rank_cjk_down_candidates(
+                &engine.lexicon,
+                &chars,
+                &syls_snapshot,
+                &segs_snapshot,
+                target_idx,
+                priority,
+                cache_key,
+                now_secs,
+            );
+            {
                 let del_words = self.deleted_words.lock().unwrap();
-                cands.retain(|c| !del_words.contains(c));
-                let target_range = (f_start, f_end);
-                (target_idx, target_range, cands)
+                ranked_cands.retain(|c| !del_words.contains(c));
+            }
+            if !ranked_cands.is_empty() {
+                (target_idx, target_range, ranked_cands)
             } else {
-                // 單字模式：嚴格依輸入讀音 A 篩選同音字，杜絕破音讀音 B 劫掠
+                // 備援：游標處無候選字時向左回退最近之非標點字元
+                let char_syl: Option<String> = syls_snapshot.get(target_idx).cloned().flatten();
                 let mut final_idx = target_idx;
                 let mut final_cands = engine.lexicon.lookup_char_candidates_with_bpm(chars[target_idx], char_syl.as_deref());
 
@@ -9413,7 +9351,7 @@ impl RuhiTextService_Impl {
                         let test_ch = chars[i];
                         let test_punct = matches!(test_ch, '，' | '。' | '！' | '？' | '；' | '：' | '、' | '…' | '—' | '～');
                         if !test_punct {
-                            let test_syl = self.pending_syllables.lock().unwrap().get(i).cloned().flatten();
+                            let test_syl = syls_snapshot.get(i).cloned().flatten();
                             let test_cands = engine.lexicon.lookup_char_candidates_with_bpm(test_ch, test_syl.as_deref());
                             if !test_cands.is_empty() {
                                 final_idx = i;
@@ -9430,8 +9368,8 @@ impl RuhiTextService_Impl {
 
                 let del_words = self.deleted_words.lock().unwrap();
                 final_cands.retain(|c| !del_words.contains(c));
-                let target_range = (final_idx, (final_idx + 1).min(chars.len()));
-                (final_idx, target_range, final_cands)
+                let fallback_range = (final_idx, (final_idx + 1).min(chars.len()));
+                (final_idx, fallback_range, final_cands)
             }
         }
     }

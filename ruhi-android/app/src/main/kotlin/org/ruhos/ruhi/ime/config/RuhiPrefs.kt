@@ -13,6 +13,7 @@ data class RuhiImeSettings(
   val halfwidthPunctMode: String = "fullwidth",
   val punctuationCommitMode: String = "C",
   val candidateQuickKey: String = "auto",
+  val candidatePriority: String = CANDIDATE_PRIORITY_FREQUENCY,
   val tabKeyMode: String = "associative",
   val tildeToggleMode: String = "punct",
   val preferredInitialMode: String = "hsu",
@@ -22,6 +23,7 @@ data class RuhiImeSettings(
   val softAutoKeyCornerOrder: String = SOFT_AUTO_CORNER_EN_TOP_LEFT,
   val softAutoEnScalePercent: Int = SOFT_KEYCAP_SCALE_DEFAULT_PERCENT,
   val softAutoBopoScalePercent: Int = SOFT_KEYCAP_SCALE_DEFAULT_PERCENT,
+  val softFuncKeyScalePercent: Int = SOFT_KEYCAP_SCALE_DEFAULT_PERCENT,
   val softKeycapBgHex: String = "",
   val softKeycapToneBgHex: String = "",
   val softKeycapEnColorHex: String = "",
@@ -114,6 +116,7 @@ data class RuhiImeSettings(
       .put("halfwidth_punct_mode", halfwidthPunctMode)
       .put("punctuation_commit_mode", punctuationCommitMode)
       .put("candidate_quick_key", candidateQuickKey)
+      .put("candidate_priority", candidatePriority)
       .put("tab_key_mode", tabKeyMode)
       .put("tilde_toggle_mode", tildeToggleMode)
       .put("shift_space_toggle_fullwidth", shiftSpaceAction == SHIFT_SPACE_TOGGLE_FULLWIDTH)
@@ -146,6 +149,10 @@ data class RuhiImeSettings(
     const val DESK_LINE_SPACING_MIN_PERCENT = 90
     const val DESK_LINE_SPACING_MAX_PERCENT = 160
     const val DESK_LINE_SPACING_DEFAULT_PERCENT = 115
+
+    const val CANDIDATE_PRIORITY_FREQUENCY = "frequency"
+    const val CANDIDATE_PRIORITY_WORD_FIRST = "word_first"
+    const val CANDIDATE_PRIORITY_CHAR_FIRST = "char_first"
 
     const val SOFT_AUTO_LAYOUT_STANDARD = "standard"
     const val SOFT_AUTO_LAYOUT_HSU = "hsu"
@@ -198,6 +205,7 @@ object RuhiPrefs {
   private const val KEY_HALFWIDTH_PUNCT = "halfwidth_punct_mode"
   private const val KEY_PUNCT_COMMIT_MODE = "punctuation_commit_mode"
   private const val KEY_QUICK_KEY = "candidate_quick_key"
+  private const val KEY_CANDIDATE_PRIORITY = "candidate_priority"
   private const val KEY_TAB_KEY_MODE = "tab_key_mode"
   private const val KEY_TILDE_MODE = "tilde_toggle_mode"
   private const val KEY_INITIAL_MODE = "preferred_initial_mode"
@@ -207,6 +215,7 @@ object RuhiPrefs {
   private const val KEY_SOFT_AUTO_KEY_CORNER_ORDER = "soft_auto_key_corner_order"
   private const val KEY_SOFT_AUTO_EN_SCALE_PERCENT = "soft_auto_en_scale_percent"
   private const val KEY_SOFT_AUTO_BOPO_SCALE_PERCENT = "soft_auto_bopo_scale_percent"
+  private const val KEY_SOFT_FUNC_KEY_SCALE_PERCENT = "soft_func_key_scale_percent"
   private const val KEY_SOFT_KEYCAP_BG_HEX = "soft_keycap_bg_hex"
   private const val KEY_SOFT_KEYCAP_TONE_BG_HEX = "soft_keycap_tone_bg_hex"
   private const val KEY_SOFT_KEYCAP_EN_COLOR_HEX = "soft_keycap_en_color_hex"
@@ -258,6 +267,13 @@ object RuhiPrefs {
     when (raw?.trim()?.lowercase()) {
       RuhiImeSettings.SOFT_AUTO_LAYOUT_HSU -> RuhiImeSettings.SOFT_AUTO_LAYOUT_HSU
       else -> RuhiImeSettings.SOFT_AUTO_LAYOUT_STANDARD
+    }
+
+  private fun normalizeCandidatePriority(raw: String?): String =
+    when (raw?.trim()?.lowercase()) {
+      RuhiImeSettings.CANDIDATE_PRIORITY_WORD_FIRST -> RuhiImeSettings.CANDIDATE_PRIORITY_WORD_FIRST
+      RuhiImeSettings.CANDIDATE_PRIORITY_CHAR_FIRST -> RuhiImeSettings.CANDIDATE_PRIORITY_CHAR_FIRST
+      else -> RuhiImeSettings.CANDIDATE_PRIORITY_FREQUENCY
     }
 
   fun normalizeHexColor(raw: String?): String {
@@ -501,6 +517,7 @@ object RuhiPrefs {
         punctuationCommitMode =
           normalizePunctCommitMode(sp.getString(KEY_PUNCT_COMMIT_MODE, "C")),
         candidateQuickKey = sp.getString(KEY_QUICK_KEY, "auto") ?: "auto",
+        candidatePriority = normalizeCandidatePriority(sp.getString(KEY_CANDIDATE_PRIORITY, RuhiImeSettings.CANDIDATE_PRIORITY_FREQUENCY)),
         tabKeyMode = sp.getString(KEY_TAB_KEY_MODE, "associative") ?: "associative",
         tildeToggleMode = sp.getString(KEY_TILDE_MODE, "punct") ?: "punct",
         preferredInitialMode = normalizeKeyboardMode(sp.getString(KEY_INITIAL_MODE, "hsu")),
@@ -528,6 +545,14 @@ object RuhiPrefs {
           sp.getInt(
             KEY_SOFT_AUTO_BOPO_SCALE_PERCENT,
             RuhiImeSettings.SOFT_KEYCAP_SCALE_DEFAULT_PERCENT,
+          ),
+        softFuncKeyScalePercent =
+          sp.getInt(
+            KEY_SOFT_FUNC_KEY_SCALE_PERCENT,
+            RuhiImeSettings.SOFT_KEYCAP_SCALE_DEFAULT_PERCENT,
+          ).coerceIn(
+            RuhiImeSettings.SOFT_KEYCAP_SCALE_MIN_PERCENT,
+            RuhiImeSettings.SOFT_KEYCAP_SCALE_MAX_PERCENT,
           ),
         softKeycapBgHex = normalizeHexColor(sp.getString(KEY_SOFT_KEYCAP_BG_HEX, "")),
         softKeycapToneBgHex = normalizeHexColor(sp.getString(KEY_SOFT_KEYCAP_TONE_BG_HEX, "")),
@@ -628,6 +653,7 @@ object RuhiPrefs {
       .putString(KEY_HALFWIDTH_PUNCT, next.halfwidthPunctMode)
       .putString(KEY_PUNCT_COMMIT_MODE, next.punctuationCommitMode)
       .putString(KEY_QUICK_KEY, next.candidateQuickKey)
+      .putString(KEY_CANDIDATE_PRIORITY, normalizeCandidatePriority(next.candidatePriority))
       .putString(KEY_TAB_KEY_MODE, next.tabKeyMode)
       .putString(KEY_TILDE_MODE, next.tildeToggleMode)
       .putString(KEY_INITIAL_MODE, next.preferredInitialMode)
@@ -637,6 +663,13 @@ object RuhiPrefs {
       .putString(KEY_SOFT_AUTO_KEY_CORNER_ORDER, next.softAutoKeyCornerOrder)
       .putInt(KEY_SOFT_AUTO_EN_SCALE_PERCENT, next.softAutoEnScalePercent)
       .putInt(KEY_SOFT_AUTO_BOPO_SCALE_PERCENT, next.softAutoBopoScalePercent)
+      .putInt(
+        KEY_SOFT_FUNC_KEY_SCALE_PERCENT,
+        next.softFuncKeyScalePercent.coerceIn(
+          RuhiImeSettings.SOFT_KEYCAP_SCALE_MIN_PERCENT,
+          RuhiImeSettings.SOFT_KEYCAP_SCALE_MAX_PERCENT,
+        ),
+      )
       .putString(KEY_SOFT_KEYCAP_BG_HEX, next.softKeycapBgHex)
       .putString(KEY_SOFT_KEYCAP_TONE_BG_HEX, next.softKeycapToneBgHex)
       .putString(KEY_SOFT_KEYCAP_EN_COLOR_HEX, next.softKeycapEnColorHex)

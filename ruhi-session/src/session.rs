@@ -96,6 +96,10 @@ fn default_q_cycle_max() -> usize {
     3
 }
 
+fn default_candidate_priority() -> String {
+    "frequency".to_string()
+}
+
 fn default_shift_down_mode() -> String {
     "longkan".to_string()
 }
@@ -201,6 +205,8 @@ pub struct RuhiSessionConfig {
     pub space_behavior: String,
     #[serde(default = "default_q_cycle_max")]
     pub q_cycle_max: usize,
+    #[serde(default = "default_candidate_priority")]
+    pub candidate_priority: String,
     #[serde(default = "default_shift_down_mode")]
     pub shift_down_mode: String,
     #[serde(default = "default_mixed_english_mode")]
@@ -255,6 +261,7 @@ impl Default for RuhiSessionConfig {
             glm_reload_epoch: 0,
             space_behavior: default_space_behavior(),
             q_cycle_max: default_q_cycle_max(),
+            candidate_priority: default_candidate_priority(),
             shift_down_mode: default_shift_down_mode(),
             mixed_english_mode: default_mixed_english_mode(),
             mixed_english_min_len: default_mixed_english_min_len(),
@@ -350,6 +357,7 @@ pub struct RuhiSession {
     punctuation_commit_mode: String,
     space_behavior: String,
     q_cycle_max: usize,
+    candidate_priority: ruhi::router::CandidatePriority,
     fed_left_ctx_signature: String,
     has_explicit_enabled_modes: bool,
     mount_extensions: bool,
@@ -589,6 +597,7 @@ impl RuhiSession {
             punctuation_commit_mode: punct_mode,
             space_behavior,
             q_cycle_max,
+            candidate_priority: ruhi::router::CandidatePriority::from_str_lossy(&config.candidate_priority),
             fed_left_ctx_signature: String::new(),
             has_explicit_enabled_modes,
             mount_extensions,
@@ -689,6 +698,8 @@ impl RuhiSession {
             &config.variant_preset,
         );
         self.engine.set_recent_cache_enabled(config.enable_recent_cache);
+        self.candidate_priority =
+            ruhi::router::CandidatePriority::from_str_lossy(&config.candidate_priority);
         self.engine.set_classical_mode(
             ruhi::router::ClassicalRegisterMode::from_config_str(&config.classical_mode),
         );
@@ -1154,84 +1165,6 @@ impl RuhiSession {
         }
     }
 
-    fn merge_and_sort_rightward_cands(
-        &self,
-        target_idx: usize,
-        _chars: &[char],
-        raw_cands: Vec<String>,
-    ) -> Vec<String> {
-        #[derive(Clone)]
-        struct RankedCand {
-            word: String,
-            is_exact_tone: bool,
-            freq_weight: u32,
-            is_multi_char: bool,
-            char_len: usize,
-            orig_idx: usize,
-        }
-
-        let mut seen = HashSet::new();
-        let mut ranked = Vec::new();
-        for (orig_idx, cand) in raw_cands.into_iter().enumerate() {
-            if cand.is_empty() || !seen.insert(cand.clone()) {
-                continue;
-            }
-            let char_len = cand.chars().count();
-            let expected_bpm: Option<String> = if target_idx + char_len <= self.pending_syllables.len() {
-                let sub: Vec<&str> = self.pending_syllables[target_idx..target_idx + char_len]
-                    .iter()
-                    .filter_map(|s| s.as_deref())
-                    .collect();
-                (sub.len() == char_len).then(|| sub.join(" "))
-            } else {
-                None
-            };
-            let norm_expected = expected_bpm
-                .as_deref()
-                .map(ruhi::lexicon::LexiconEntry::normalize_bpm);
-
-            let mut exact_wt: Option<u32> = None;
-            let mut any_wt: u32 = 0;
-            self.engine.lexicon.for_each_word_match(&cand, |e| {
-                any_wt = any_wt.max(e.weight);
-                let matched = match norm_expected.as_deref() {
-                    Some(exp) => ruhi::lexicon::LexiconEntry::normalize_bpm(e.bopomofo) == exp,
-                    None => true,
-                };
-                if matched {
-                    exact_wt = Some(exact_wt.map_or(e.weight, |prev| prev.max(e.weight)));
-                }
-            });
-
-            let is_exact_tone = if expected_bpm.is_some() {
-                exact_wt.is_some()
-            } else {
-                true
-            };
-            let freq_weight = exact_wt.unwrap_or(any_wt);
-
-            ranked.push(RankedCand {
-                word: cand,
-                is_exact_tone,
-                freq_weight,
-                is_multi_char: char_len > 1,
-                char_len,
-                orig_idx,
-            });
-        }
-
-        ranked.sort_by(|a, b| {
-            b.is_exact_tone
-                .cmp(&a.is_exact_tone)
-                .then_with(|| b.freq_weight.cmp(&a.freq_weight))
-                .then_with(|| b.is_multi_char.cmp(&a.is_multi_char))
-                .then_with(|| b.char_len.cmp(&a.char_len))
-                .then_with(|| a.orig_idx.cmp(&b.orig_idx))
-        });
-
-        ranked.into_iter().map(|r| r.word).collect()
-    }
-
     fn detect_target_word_and_cands_in_pending(&self) -> (usize, (usize, usize), Vec<String>) {
         let chars: Vec<char> = self.pending_compose.chars().collect();
         if chars.is_empty() {
@@ -1399,79 +1332,30 @@ impl RuhiSession {
             }
         }
 
-        // Look strictly rightward from `target_idx` across 2..=4 char spans and single char at `target_idx`,
-        // merging all candidates sorted by lexicon frequency descending with multi-char words preferred on ties.
-        let mut merged_raw: Vec<String> = Vec::new();
-        let mut longest_right_span: Option<usize> = None;
-        for span_len in (2..=4).rev() {
-            if target_idx + span_len <= chars.len() {
-                let sub_syls: Vec<&str> = self.pending_syllables[target_idx..target_idx + span_len]
-                    .iter()
-                    .filter_map(|s| s.as_deref())
-                    .collect();
-                if sub_syls.len() == span_len {
-                    let bpm_seq = sub_syls.join(" ");
-                    let mut span_matched = false;
-                    self.engine
-                        .lexicon
-                        .for_each_bopomofo_match(&bpm_seq, true, |e| {
-                            if e.word.chars().count() == span_len {
-                                span_matched = true;
-                                if !merged_raw.iter().any(|w| w == e.word) {
-                                    merged_raw.push(e.word.to_string());
-                                }
-                            }
-                        });
-                    if span_matched && longest_right_span.is_none() {
-                        longest_right_span = Some(span_len);
-                    }
-                }
-            }
-        }
-
-        let matched_seg = self
-            .pending_segments
-            .iter()
-            .find(|s| s.0 == target_idx && (s.1 - s.0) >= 2 && s.1 <= chars.len())
-            .cloned();
-        if let Some((_, _, ref word, ref bpm)) = matched_seg {
-            for w in self
-                .engine
-                .lexicon
-                .lookup_word_homophones_with_bpm(word, Some(bpm))
-            {
-                if !merged_raw.contains(&w) {
-                    merged_raw.push(w);
-                }
-            }
+        // Single-source-of-truth rightward candidate collection, MRU recency boost & 3-mode sorting in `ruhi-core`
+        let cache_key = self
+            .engine
+            .is_recent_cache_enabled()
+            .then(|| self.engine.transitions.cache_lm_key());
+        let now_secs = ruhi::router::cache_lm::current_unix_secs();
+        let (target_range, sorted_cands) = ruhi::router::collect_and_rank_cjk_down_candidates(
+            &self.engine.lexicon,
+            &chars,
+            &self.pending_syllables,
+            &self.pending_segments,
+            target_idx,
+            self.candidate_priority,
+            cache_key,
+            now_secs,
+        );
+        if !sorted_cands.is_empty() {
+            return (target_idx, target_range, sorted_cands);
         }
 
         let char_syl = self
             .pending_syllables
             .get(target_idx)
             .and_then(|s| s.as_deref());
-        for c in self
-            .engine
-            .lexicon
-            .lookup_char_candidates_with_bpm(ch, char_syl)
-        {
-            if !merged_raw.contains(&c) {
-                merged_raw.push(c);
-            }
-        }
-
-        if !merged_raw.is_empty() {
-            let sorted_cands = self.merge_and_sort_rightward_cands(target_idx, &chars, merged_raw);
-            let target_range = if let Some((start, end, _, _)) = matched_seg {
-                (start, end)
-            } else if let Some(span) = longest_right_span {
-                (target_idx, target_idx + span)
-            } else {
-                (target_idx, (target_idx + 1).min(chars.len()))
-            };
-            return (target_idx, target_range, sorted_cands);
-        }
-
         let mut final_idx = target_idx;
         let mut final_cands = self.engine.lexicon.lookup_char_candidates_with_bpm(ch, char_syl);
         if final_cands.is_empty() && target_idx > 0 {
@@ -2084,7 +1968,8 @@ impl RuhiSession {
             && target_idx < chars.len()
             && !Self::is_western_char(chars[target_idx])
             && chosen_len >= 1
-            && target_idx + chosen_len <= chars.len();
+            && target_idx + chosen_len <= chars.len()
+            && (chosen_len == 1 || target_range.1 >= target_idx + chosen_len);
 
         let homocode_range_override = self.pending_cand_homocode_ranges.get(&idx).copied();
         let (replace_start, replace_end) = if let Some((hs, he)) = homocode_range_override {
@@ -7745,8 +7630,8 @@ pub(crate) mod tests {
             pop.candidates
         );
 
-        // 檢查同音同調區段內相鄰候選必滿足：(exact_tone 相同且 freq 降冪；若 freq 相等則詞優先)
-        let exact_score = |w: &str| -> (bool, u32, bool) {
+        // 檢查同音同調區段內相鄰候選必滿足：(exact_tone 相同且經長度校準後顯示權重降冪；若同分則詞優先)
+        let exact_score = |w: &str| -> (bool, f64, bool) {
             let char_len = w.chars().count();
             let expected_bpm = if 2 + char_len <= sess.pending_syllables.len() {
                 let sub: Vec<&str> = sess.pending_syllables[2..2 + char_len]
@@ -7767,9 +7652,13 @@ pub(crate) mod tests {
                     exact_wt = Some(exact_wt.map_or(e.weight, |p| p.max(e.weight)));
                 }
             });
+            let eff = ruhi::router::effective_candidate_display_weight(
+                exact_wt.unwrap_or(any_wt),
+                char_len,
+            );
             (
                 expected_bpm.map_or(true, |_| exact_wt.is_some()),
-                exact_wt.unwrap_or(any_wt),
+                eff,
                 char_len > 1,
             )
         };
@@ -7778,8 +7667,8 @@ pub(crate) mod tests {
             let (eb, wb, mb) = exact_score(&pair[1]);
             if ea && eb {
                 assert!(
-                    wa > wb || (wa == wb && ma >= mb),
-                    "候選排序違反「頻率降冪、同分詞優先」：{:?} ({},{}) vs {:?} ({},{})",
+                    wa > wb || ((wa - wb).abs() < 1e-6 && ma >= mb),
+                    "候選排序違反「尺度校準頻率降冪、同分詞優先」：{:?} ({},{}) vs {:?} ({},{})",
                     pair[0], wa, ma, pair[1], wb, mb
                 );
             }
@@ -7811,6 +7700,77 @@ pub(crate) mod tests {
             pop3.candidates
         );
         assert!(pop3.candidates.iter().any(|c| c == "北"));
+    }
+
+    #[test]
+    fn test_candidate_priority_three_modes_and_mru_boost_261223() {
+        let _guard = lock_test_runtime();
+        let make_isolated = |priority: &str| -> (RuhiSession, std::path::PathBuf) {
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "ruhi_sess_cand_prio_{}_{}_{}",
+                priority,
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let _ = std::fs::create_dir_all(&tmp_dir);
+            let mut cfg = RuhiSessionConfig::default();
+            cfg.initial_keyboard_mode = "hsu".to_string();
+            cfg.chinese_keyboard_mode = "hsu".to_string();
+            cfg.candidate_priority = priority.to_string();
+            cfg.user_data_dir = tmp_dir.to_string_lossy().to_string();
+            let data_dir = repo_data_dir().expect("repo data dir");
+            let sess = RuhiSession::new(&data_dir, cfg);
+            (sess, tmp_dir)
+        };
+
+        // 1. Default `frequency`: 以及 #1, 已極 precedes literary 矣
+        let (mut s_freq, d1) = make_isolated("frequency");
+        let _ = s_freq.paste_text("已極");
+        let _ = s_freq.process_key_str("Home");
+        let pop_freq = s_freq.process_key_str("Down");
+        assert_eq!(pop_freq.candidates.first().map(|s| s.as_str()), Some("以及"));
+        let p_yiji = pop_freq.candidates.iter().position(|w| w == "已極").unwrap();
+        let p_yi = pop_freq.candidates.iter().position(|w| w == "矣").unwrap();
+        assert!(p_yiji < p_yi, "expected 已極 before 矣 in frequency mode");
+
+        // MRU boost: selecting 乙級 promotes it to #1 on next Down press
+        let yi_ji_idx = pop_freq.candidates.iter().position(|w| w == "乙級").unwrap();
+        let picked = s_freq.select_candidate(yi_ji_idx);
+        assert_eq!(picked.composed, "乙級");
+        let _ = s_freq.process_key_str("Home");
+        let pop_freq_mru = s_freq.process_key_str("Down");
+        assert_eq!(pop_freq_mru.candidates.first().map(|s| s.as_str()), Some("乙級"));
+
+        // 2. `word_first`: all multi-char words before single chars
+        let (mut s_word, d2) = make_isolated("word_first");
+        let _ = s_word.paste_text("已極");
+        let _ = s_word.process_key_str("Home");
+        let pop_word = s_word.process_key_str("Down");
+        let first_single = pop_word.candidates.iter().position(|w| w.chars().count() == 1).unwrap();
+        assert!(pop_word.candidates[..first_single].iter().all(|w| w.chars().count() >= 2));
+        assert!(pop_word.candidates[first_single..].iter().all(|w| w.chars().count() == 1));
+
+        // 3. `char_first`: all single chars before multi-char words + single-char MRU
+        let (mut s_char, d3) = make_isolated("char_first");
+        let _ = s_char.paste_text("已極");
+        let _ = s_char.process_key_str("Home");
+        let pop_char = s_char.process_key_str("Down");
+        let first_multi = pop_char.candidates.iter().position(|w| w.chars().count() >= 2).unwrap();
+        assert!(pop_char.candidates[..first_multi].iter().all(|w| w.chars().count() == 1));
+        assert!(pop_char.candidates[first_multi..].iter().all(|w| w.chars().count() >= 2));
+
+        let chair_idx = pop_char.candidates.iter().position(|w| w == "椅").unwrap();
+        let _ = s_char.select_candidate(chair_idx);
+        let _ = s_char.process_key_str("Home");
+        let pop_char_mru = s_char.process_key_str("Down");
+        assert_eq!(pop_char_mru.candidates.first().map(|s| s.as_str()), Some("椅"));
+
+        let _ = std::fs::remove_dir_all(&d1);
+        let _ = std::fs::remove_dir_all(&d2);
+        let _ = std::fs::remove_dir_all(&d3);
     }
 
     #[test]
@@ -9542,5 +9502,51 @@ pub(crate) mod tests {
 
         drop(sess);
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_session_pdf_dang_after_chinese_and_ascii_261223() {
+        let _guard = lock_test_runtime();
+        let mut sess = make_session();
+
+        let _ = sess.paste_text("我每次打什麼pdf");
+        let s1 = type_chars(&mut sess, "dkf");
+        assert!(
+            s1.composed.ends_with("我每次打什麼pdf檔"),
+            "expected 我每次打什麼pdf檔, got {:?}",
+            s1.composed
+        );
+
+        let _ = sess.reset();
+        let _ = sess.paste_text("附上SVG ");
+        let s2 = type_chars(&mut sess, "dkf");
+        assert!(
+            s2.composed.ends_with("附上SVG 檔"),
+            "expected 附上SVG 檔, got {:?}",
+            s2.composed
+        );
+
+        let _ = sess.reset();
+        let _ = sess.paste_text("支持KMT");
+        let s3 = type_chars(&mut sess, "dkf");
+        assert!(
+            s3.composed.ends_with("支持KMT黨"),
+            "expected 支持KMT黨, got {:?}",
+            s3.composed
+        );
+    }
+
+    #[test]
+    fn test_session_auto_zero_switch_pdf_dang_261223() {
+        let _guard = lock_test_runtime();
+        let mut sess = make_session();
+        let _ = sess.set_keyboard_mode("auto");
+        sess.engine.enable_mixed_english = true;
+        let s1 = type_chars(&mut sess, "pdfdkf");
+        assert_eq!(s1.composed, "PDF檔", "expected PDF檔, got {:?}", s1.composed);
+
+        let _ = sess.reset();
+        let s2 = type_chars(&mut sess, "dgspdfdkf");
+        assert_eq!(s2.composed, "的PDF檔", "expected 的PDF檔, got {:?}", s2.composed);
     }
 }

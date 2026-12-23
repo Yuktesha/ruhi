@@ -3660,7 +3660,25 @@ impl RuhiEngine {
                     if !cjk_tail.is_empty() {
                         cjk_tail.into_iter().rev().collect()
                     } else {
-                        "\n".to_string()
+                        let ascii_start = tr
+                            .char_indices()
+                            .rev()
+                            .take_while(|&(_, c)| {
+                                c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.'
+                            })
+                            .last()
+                            .map(|(idx, _)| idx);
+                        let tail_ascii = ascii_start
+                            .map(|idx| tr[idx..].trim_matches('.'))
+                            .unwrap_or("");
+                        if !tail_ascii.is_empty()
+                            && tail_ascii.len() <= 24
+                            && tail_ascii.chars().any(|c| c.is_ascii_alphabetic())
+                        {
+                            tail_ascii.to_string()
+                        } else {
+                            "\n".to_string()
+                        }
                     }
                 }
             } else {
@@ -8128,10 +8146,8 @@ impl RuhiEngine {
         let has_prior_confirmed_chinese = self.fsm.raw_keys.len() > raw_len;
         let min_tail_len = if self.mixed_english_mode == "min_length_only" {
             self.mixed_english_min_len.max(4)
-        } else if trailing_space {
-            3
         } else {
-            4
+            3
         };
         if raw_len < min_tail_len {
             return None;
@@ -8173,8 +8189,12 @@ impl RuhiEngine {
                 .contains(&tail_lower.as_str());
             let en_weight = self.western.lexicon.get_weight(&tail_lower).unwrap_or(0.0);
             let is_high_conf_en = if tail.len() == 3 {
-                is_common_abbrev
-                    || (self.western.lexicon.contains(&tail_lower) && en_weight >= 40.0)
+                if !trailing_space {
+                    crate::router::gold_universal::is_auto_inline_3letter_tech_or_ext(&tail_lower)
+                } else {
+                    is_common_abbrev
+                        || (self.western.lexicon.contains(&tail_lower) && en_weight >= 40.0)
+                }
             } else {
                 is_common_abbrev
                     || (self.western.lexicon.contains(&tail_lower) && en_weight >= 15.0)
@@ -8298,10 +8318,12 @@ impl RuhiEngine {
                 } else {
                     ""
                 };
+                let formatted_tail = self.format_latin_with_learned_casing(&tail_owned);
+                self.last_committed_word = formatted_tail.clone();
                 return Some(format!(
                     "{}{}{}",
                     chinese_prefix,
-                    self.format_latin_with_learned_casing(&tail_owned),
+                    formatted_tail,
                     suffix_sp
                 ));
             }
@@ -8317,11 +8339,72 @@ impl RuhiEngine {
             || self.mixed_english_mode == "conservative"
             || !matches!(self.keyboard_mode.as_str(), "auto" | "hsu")
             || self.fsm.is_standard_layout
-            || next_buf.len() < 7
             || !next_buf.chars().all(|c| c.is_ascii_lowercase())
             || self.western.lexicon.has_prefix(next_buf)
-            || self.western.score_string(next_buf) >= 0.50
         {
+            return None;
+        }
+
+        // 特例：3 字母副檔名／技術縮寫（如 `pdf`、`svg`、`apk`、`png`）於句首進入拉丁態後緊接明確聲調單音節（如 `pdfdkf` → `PDF檔`）
+        if next_buf.len() >= 5 {
+            let ext3 = &next_buf[..3];
+            let zh_tail = &next_buf[3..];
+            if crate::router::gold_universal::is_auto_inline_3letter_tech_or_ext(ext3) {
+                let mut probe = crate::fsm::HsuFSM::new();
+                let mut valid = true;
+                let mut explicit_tones = 0usize;
+                let mut implicit_commits = 0usize;
+                for ch in zh_tail.chars() {
+                    let prev_n = probe.syllables.len();
+                    if !probe.parse_hsu_key(ch) {
+                        valid = false;
+                        break;
+                    }
+                    if probe.syllables.len() > prev_n {
+                        if matches!(ch, 'd' | 'f' | 'j' | 's') && !probe.has_pending() {
+                            explicit_tones += 1;
+                        } else {
+                            implicit_commits += 1;
+                        }
+                    }
+                }
+                if valid
+                    && !probe.has_pending()
+                    && !probe.has_invalid_syllable()
+                    && !probe.has_invalid_pending()
+                    && probe.syllables.len() == 1
+                    && explicit_tones == 1
+                    && implicit_commits == 0
+                {
+                    let canon =
+                        crate::router::gold_universal::canonicalize_rescued_english_token(ext3);
+                    let prior_word = self.format_latin_with_learned_casing(&canon);
+                    let zh_part = zh_tail.to_string();
+                    self.record_committed(&prior_word);
+                    self.is_latin_mode = false;
+                    self.prior_was_english = false;
+                    self.last_committed_word = prior_word.clone();
+                    self.raw_ascii_buffer = zh_part.clone();
+                    self.western.reset();
+                    for ch in zh_part.chars() {
+                        let _ = self.western.process_key(ch);
+                    }
+                    self.fsm.reset();
+                    for ch in zh_part.chars() {
+                        let _ = self.fsm.parse_hsu_key(ch);
+                    }
+                    self.composed_sentence.clear();
+                    self.sentence_chars.clear();
+                    self.user_pinned.clear();
+                    self.manual_cuts.clear();
+                    self.update_sentence_composition();
+                    self.cursor_pos = self.get_display_len();
+                    return Some(prior_word);
+                }
+            }
+        }
+
+        if next_buf.len() < 7 || self.western.score_string(next_buf) >= 0.50 {
             return None;
         }
 
@@ -8516,7 +8599,7 @@ impl RuhiEngine {
             || self.fsm.is_standard_layout
             || !next_key.is_ascii_lowercase()
             || !self.raw_ascii_buffer.is_ascii()
-            || raw_len < 4
+            || raw_len < 3
             || self.fsm.syllables.is_empty()
             || self.cursor_pos < self.sentence_chars.len()
         {
@@ -8526,7 +8609,7 @@ impl RuhiEngine {
         let min_tail_len = if self.mixed_english_mode == "min_length_only" {
             self.mixed_english_min_len.max(4)
         } else {
-            4
+            3
         };
         if raw_len < min_tail_len {
             return None;
@@ -8559,8 +8642,7 @@ impl RuhiEngine {
                 .contains(&tail_lower.as_str());
             let en_weight = self.western.lexicon.get_weight(&tail_lower).unwrap_or(0.0);
             let is_high_conf_en = if tail.len() == 3 {
-                is_common_abbrev
-                    || (self.western.lexicon.contains(&tail_lower) && en_weight >= 40.0)
+                crate::router::gold_universal::is_auto_inline_3letter_tech_or_ext(&tail_lower)
             } else {
                 is_common_abbrev
                     || (self.western.lexicon.contains(&tail_lower) && en_weight >= 15.0)
@@ -8636,7 +8718,19 @@ impl RuhiEngine {
                 .iter()
                 .filter(|s| s.explicit_tone.is_none())
                 .count();
-            if crosses_prefix || tail_syl_count < 2 || committed_implicit == 0 {
+            let has_invalid_committed_syl = tail.len() == 3
+                && probe_fsm.syllables.iter().any(|s| {
+                    let bpm = s.bopomofo_display();
+                    let mut found = false;
+                    self.lexicon.for_each_bopomofo_match(&bpm, true, |_| {
+                        found = true;
+                    });
+                    !found
+                });
+            if crosses_prefix
+                || tail_syl_count < 2
+                || (committed_implicit == 0 && !has_invalid_committed_syl)
+            {
                 continue;
             }
 
@@ -8663,13 +8757,11 @@ impl RuhiEngine {
                 } else {
                     String::new()
                 };
-                let committed = format!(
-                    "{}{}",
-                    chinese_prefix,
-                    self.format_latin_with_learned_casing(&tail_canon)
-                );
+                let formatted_tail = self.format_latin_with_learned_casing(&tail_canon);
+                let committed = format!("{}{}", chinese_prefix, formatted_tail);
                 self.record_committed(&committed);
                 self.reset_buffer();
+                self.last_committed_word = formatted_tail;
                 self.prior_was_english = true;
                 return Some(committed);
             }
@@ -11864,6 +11956,7 @@ impl RuhiEngine {
             }
         }
         let combined_prefix;
+        let surrounding_ascii_prefix: Option<String>;
         let prefix = if !self.last_committed_word.is_empty() {
             if !self.active_geo_context.is_empty()
                 && !self.last_committed_word.starts_with("__ROSTER")
@@ -11874,6 +11967,27 @@ impl RuhiEngine {
             } else {
                 Some(self.last_committed_word.as_str())
             }
+        } else if self.active_geo_context.is_empty() {
+            let eng_id = self as *const Self as usize;
+            surrounding_ascii_prefix =
+                crate::router::neural_reranker::get_committed_context(eng_id).and_then(|ctx| {
+                    let tr =
+                        ctx.trim_end_matches(|c: char| c == ' ' || c == '\t' || c == '\u{3000}');
+                    let ascii_start = tr
+                        .char_indices()
+                        .rev()
+                        .take_while(|&(_, c)| {
+                            c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.'
+                        })
+                        .last()
+                        .map(|(idx, _)| idx)?;
+                    let tail = tr[ascii_start..].trim_matches('.');
+                    (!tail.is_empty()
+                        && tail.len() <= 24
+                        && tail.chars().any(|c| c.is_ascii_alphabetic()))
+                    .then(|| tail.to_string())
+                });
+            surrounding_ascii_prefix.as_deref()
         } else {
             None
         };
@@ -16341,7 +16455,7 @@ mod tests {
         }
         assert_eq!(engine.get_display_text(), "如喜");
         let r1 = engine.process_key_str("BackSpace");
-        assert_eq!(r1.composed, "如ㄕㄧ", "three_tier BackSpace 應拆回注音符號");
+        assert_eq!(r1.composed, "如ㄒㄧ", "three_tier BackSpace 應拆回正規化注音符號");
         let r2 = engine.process_key_str("Shift+BackSpace");
         assert_eq!(r2.composed, "如", "three_tier Shift+BackSpace 應清除未完成注音保留前字");
 
@@ -16366,7 +16480,7 @@ mod tests {
         }
         assert_eq!(engine.get_display_text(), "如喜");
         let c3 = engine.process_key_str("Shift+BackSpace");
-        assert_eq!(c3.composed, "如ㄕㄧ", "char 模式 Shift+BackSpace 應退回注音符號");
+        assert_eq!(c3.composed, "如ㄒㄧ", "char 模式 Shift+BackSpace 應退回正規化注音符號");
 
         // 游標位於句中時，char 模式單按 BackSpace 亦應整字刪除游標前字元
         engine.reset_buffer();
@@ -16398,7 +16512,7 @@ mod tests {
             engine.process_key(c);
         }
         let p1 = engine.process_key_str("Shift+BackSpace");
-        assert_eq!(p1.composed, "如ㄕㄧ", "phonetic 模式 Shift+BackSpace 亦應逐碼退注音符號");
+        assert_eq!(p1.composed, "如ㄒㄧ", "phonetic 模式 Shift+BackSpace 亦應逐碼退正規化注音符號");
         let p2 = engine.process_key_str("Ctrl+BackSpace");
         assert_eq!(p2.composed, "如", "phonetic 模式 Ctrl+BackSpace 仍應清除未完成注音或整詞");
     }
@@ -34393,6 +34507,96 @@ mod tests {
                 assert_eq!(eng.get_display_text(), expected, "mode={mode} {seq} display");
                 assert_eq!(last_pre, expected, "mode={mode} {seq} preedit");
             }
+        }
+    }
+
+    #[test]
+    fn test_ascii_file_ext_dang_vs_party_dual_mode_261223() {
+        let mut eng = RuhiEngine::new_with_data_dir("../ruhi_lexicon/data");
+        for (mode, keys) in [("standard", "2;3"), ("hsu", "dkf")] {
+            eng.set_keyboard_mode(mode);
+            for (prev, expected) in [
+                ("我每次打什麼pdf", "檔"),
+                ("PDF ", "檔"),
+                ("SVG", "檔"),
+                ("APK", "檔"),
+                ("mp4", "檔"),
+                ("7z", "檔"),
+                ("tar.gz", "檔"),
+                ("KMT", "黨"),
+                ("DPP", "黨"),
+                ("TPP", "黨"),
+                ("中國國民", "黨"),
+            ] {
+                eng.reset_buffer();
+                eng.set_surrounding_context("");
+                eng.last_committed_word = prev.to_string();
+                for ch in keys.chars() {
+                    let _ = eng.process_key(ch);
+                }
+                assert_eq!(
+                    eng.get_display_text(),
+                    expected,
+                    "mode={mode} prev={prev:?} expected={expected:?} got={:?}",
+                    eng.get_display_text()
+                );
+            }
+
+            // Surrounding-context fallback when last_committed_word is empty
+            eng.reset_buffer();
+            eng.last_committed_word.clear();
+            eng.set_surrounding_context("請看這份pdf ");
+            for ch in keys.chars() {
+                let _ = eng.process_key(ch);
+            }
+            assert_eq!(
+                eng.get_display_text(),
+                "檔",
+                "mode={mode} surrounding pdf failed: {:?}",
+                eng.get_display_text()
+            );
+        }
+    }
+
+    #[test]
+    fn test_auto_mode_zero_switch_pdf_svg_apk_followed_by_dang_261223() {
+        let mut eng = RuhiEngine::new_with_data_dir("../ruhi_lexicon/data");
+        eng.set_keyboard_mode("auto");
+        eng.enable_mixed_english = true;
+
+        // 1. Zero-switch 3-letter tech/ext glued directly to 檔 (dkf): pdfdkf / svgdkf / apkdkf / pngdkf
+        for (keys, expected) in [
+            ("pdfdkf\n", "PDF檔"),
+            ("svgdkf\n", "SVG檔"),
+            ("apkdkf\n", "APK檔"),
+            ("pngdkf\n", "PNG檔"),
+            ("dgspdfdkf\n", "的PDF檔"),
+        ] {
+            eng.reset_buffer();
+            eng.last_committed_word.clear();
+            eng.set_surrounding_context("");
+            let mut committed = String::new();
+            for ch in keys.chars() {
+                committed.push_str(&eng.process_key(ch).committed_chunk);
+            }
+            assert_eq!(
+                committed, expected,
+                "auto zero-switch {keys:?} expected {expected:?}, got {committed:?}"
+            );
+        }
+
+        // 2. Single-syllable Hsu words like gif/dxf must NOT be hijacked into English
+        for (keys, bad_ascii) in [("gif ", "gif"), ("dxf ", "dxf")] {
+            eng.reset_buffer();
+            eng.last_committed_word.clear();
+            let mut committed = String::new();
+            for ch in keys.chars() {
+                committed.push_str(&eng.process_key(ch).committed_chunk);
+            }
+            assert!(
+                !committed.to_ascii_lowercase().contains(bad_ascii),
+                "Hsu word {keys:?} must stay Chinese, got {committed:?}"
+            );
         }
     }
 }

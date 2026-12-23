@@ -460,7 +460,7 @@ class SoftKeyboardView(
           "EMOJI|$scale|${metrics.isCompactLandscape}|$sizeTag|$catId|$rev"
         }
         else ->
-          "$activePanel|$lastKeyboardMode|$lastActiveChineseMode|${lastSettings.softAutoKeyLayout}|${lastSettings.softAutoKeyCornerOrder}|${lastSettings.softAutoEnScalePercent}|${lastSettings.softAutoBopoScalePercent}|${lastSettings.softKeycapBgHex}|${lastSettings.softKeycapToneBgHex}|${lastSettings.softKeycapEnColorHex}|${lastSettings.softKeycapBopoColorHex}|$shiftState|$symbolPage|$selectionActive|$scale|${metrics.isCompactLandscape}|$sizeTag|$clipFlag"
+          "$activePanel|$lastKeyboardMode|$lastActiveChineseMode|${lastSettings.softAutoKeyLayout}|${lastSettings.softAutoKeyCornerOrder}|${lastSettings.softAutoEnScalePercent}|${lastSettings.softAutoBopoScalePercent}|${lastSettings.softFuncKeyScalePercent}|${lastSettings.softKeycapBgHex}|${lastSettings.softKeycapToneBgHex}|${lastSettings.softKeycapEnColorHex}|${lastSettings.softKeycapBopoColorHex}|$shiftState|$symbolPage|$selectionActive|$scale|${metrics.isCompactLandscape}|$sizeTag|$clipFlag"
       }
     if (sig == renderedSignature && childCount > 0) {
       return
@@ -1904,16 +1904,14 @@ class SoftKeyboardView(
         !spec.isFunction &&
         spec.payload != " "
     val baseLabelSizeSp =
-      when {
-        isUtilityRow -> metrics.utilityFontSp
-        spec.isLarge -> metrics.largeKeyFontSp
-        isAutoDaikienSubKey -> if (metrics.isCompactLandscape) 11.5f else 14.5f
-        isDaikienChar -> metrics.daikienFontSp
-        spec.label.length >= 4 -> if (metrics.isCompactLandscape) 11.5f else 13f
-        spec.isFunction && spec.label.length >= 3 -> if (metrics.isCompactLandscape) 11f else 13.5f
-        spec.subLabel.isNotEmpty() -> if (metrics.isCompactLandscape) 13f else 15.5f
-        else -> metrics.normalKeyFontSp
-      }
+      SoftKeyboardLayouts.resolveSemanticKeyFontDp(
+        spec = spec,
+        metrics = metrics,
+        isUtilityRow = isUtilityRow,
+        isAutoDaikienSubKey = isAutoDaikienSubKey,
+        isDaikienChar = isDaikienChar,
+        funcScalePercent = lastSettings.softFuncKeyScalePercent,
+      )
     val labelSizeSp =
       when {
         !isUtilityRow &&
@@ -1946,7 +1944,7 @@ class SoftKeyboardView(
         setTextSize(TypedValue.COMPLEX_UNIT_DIP, labelSizeSp)
         setTextColor(mainFgColor)
         typeface =
-          if (spec.isAccent || spec.isFunction || spec.isLarge) Typeface.DEFAULT_BOLD
+          if (spec.isAccent || spec.isFunction || spec.isLarge || spec.payload == " ") Typeface.DEFAULT_BOLD
           else Typeface.DEFAULT
         gravity = Gravity.CENTER
         maxLines = 1

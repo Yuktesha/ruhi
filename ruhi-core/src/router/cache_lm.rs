@@ -44,6 +44,7 @@ const EDGE_TOTAL_CLAMP: f64 = 24.0;
 const SENTENCE_TOTAL_CLAMP: f64 = 32.0;
 const MAX_ENTRIES_PER_TABLE: usize = 2048;
 const MAX_RECENT_WORDS: usize = 256;
+const MAX_RECENT_CANDIDATES: usize = 512;
 const RECENT_WORD_HALF_LIFE_SECS: f64 = 7.0 * 86_400.0;
 const PASSIVE_RECENT_WORD_HALF_LIFE_SECS: f64 = 15.0 * 60.0;
 const RECENT_WORD_MIN_EMIT_SCORE: f64 = 900.0;
@@ -78,6 +79,7 @@ struct CacheLmTables {
     known_words: HashSet<String>,
     pair_words: HashSet<String>,
     recent_words: HashMap<String, RecentWordEntry>,
+    recent_candidates: HashMap<String, CacheEntry>,
 }
 
 #[derive(Debug, Clone)]
@@ -325,6 +327,30 @@ impl ContextualCacheLm {
                 .collect();
             self.tables.recent_words = keep;
         }
+        if self.tables.recent_candidates.len() > MAX_RECENT_CANDIDATES {
+            let mut ranked: Vec<(String, f64, u64)> = self
+                .tables
+                .recent_candidates
+                .iter()
+                .map(|(w, e)| {
+                    let dt = now_secs.saturating_sub(e.last_ts) as f64;
+                    let score = (e.strength as f64).max(0.0)
+                        * 0.5_f64.powf(dt / RECENT_WORD_HALF_LIFE_SECS);
+                    (w.clone(), score, e.last_ts)
+                })
+                .collect();
+            ranked.sort_by(|a, b| {
+                b.1.partial_cmp(&a.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| b.2.cmp(&a.2))
+            });
+            ranked.truncate(MAX_RECENT_CANDIDATES);
+            let keep: HashMap<String, CacheEntry> = ranked
+                .into_iter()
+                .filter_map(|(w, _, _)| self.tables.recent_candidates.get(&w).copied().map(|e| (w, e)))
+                .collect();
+            self.tables.recent_candidates = keep;
+        }
         self.snapshot = Arc::new(self.tables.clone());
     }
 
@@ -443,6 +469,20 @@ impl ContextualCacheLm {
             return;
         }
         let evicted_recent = self.tables.recent_words.remove(rejected).is_some();
+        let evicted_rc = self.tables.recent_candidates.remove(rejected).is_some();
+        let rc_entry = self
+            .tables
+            .recent_candidates
+            .entry(accepted.to_string())
+            .or_insert(CacheEntry {
+                strength: 0.0,
+                last_ts: now_secs,
+                hits: 0,
+            });
+        let rc_cur = decayed_strength(rc_entry, now_secs).max(0.0);
+        rc_entry.strength = (rc_cur + 1.0).min(10.0) as f32;
+        rc_entry.last_ts = now_secs;
+        rc_entry.hits = rc_entry.hits.saturating_add(1);
         let pair_recorded = self.record_explicit_pair(rejected, accepted, now_secs);
         let left_ch = last_cjk_char(prev_ctx);
         let right_ch = first_cjk_char(next_ctx);
@@ -450,10 +490,9 @@ impl ContextualCacheLm {
         let right2 = first_two_cjk_chars(next_ctx);
         let has_ctx = !left_ch.is_empty() || !right_ch.is_empty();
         if !has_ctx {
-            if evicted_recent || pair_recorded {
-                self.dirty = true;
-                self.rebuild_known_words_and_snapshot(now_secs);
-            }
+            let _ = (evicted_recent, evicted_rc, pair_recorded);
+            self.dirty = true;
+            self.rebuild_known_words_and_snapshot(now_secs);
             return;
         }
         self.record_pair_with_deltas(
@@ -696,6 +735,11 @@ impl ContextualCacheLm {
                         .explicit_pairs
                         .insert((left.to_string(), word.to_string()), entry);
                 }
+                "RC" if strength > 0.0 && is_valid_cjk_word(word) => {
+                    self.tables
+                        .recent_candidates
+                        .insert(word.to_string(), entry);
+                }
                 _ => {}
             }
         }
@@ -782,6 +826,15 @@ impl ContextualCacheLm {
             buf.push_str(&format!(
                 "W\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 e.bpm_hc, w, e.hsu_hc, tier_val, e.last_ts, e.hits
+            ));
+        }
+
+        let mut rc_rows: Vec<_> = self.tables.recent_candidates.iter().collect();
+        rc_rows.sort_by(|a, b| a.0.cmp(b.0));
+        for (w, e) in rc_rows {
+            buf.push_str(&format!(
+                "RC\t\t{}\t\t{:.4}\t{}\t{}\n",
+                w, e.strength, e.last_ts, e.hits
             ));
         }
 
@@ -1374,6 +1427,59 @@ pub fn lookup_recent_headcodes_for_key(
     Vec::new()
 }
 
+fn compute_candidate_recency_boost(tables: &CacheLmTables, word: &str, now_secs: u64) -> f64 {
+    let mut best = 0.0_f64;
+    if let Some(e) = tables.recent_candidates.get(word) {
+        let dt = now_secs.saturating_sub(e.last_ts) as f64;
+        let decay = 0.5_f64.powf(dt / RECENT_WORD_HALF_LIFE_SECS);
+        let fresh = 600.0 * 0.5_f64.powf(dt / 600.0);
+        let hits_bonus = (e.hits.min(10) as f64) * 35.0;
+        best = best.max((650.0 + fresh + hits_bonus) * decay);
+    }
+    if let Some(e) = tables.recent_words.get(word) {
+        let dt = now_secs.saturating_sub(e.last_ts) as f64;
+        let rw_boost = if e.explicit {
+            let decay = 0.5_f64.powf(dt / RECENT_WORD_HALF_LIFE_SECS);
+            let fresh = 500.0 * 0.5_f64.powf(dt / 600.0);
+            let hits_bonus = (e.hits.min(10) as f64) * 30.0;
+            (600.0 + fresh + hits_bonus) * decay
+        } else {
+            let decay = 0.5_f64.powf(dt / PASSIVE_RECENT_WORD_HALF_LIFE_SECS);
+            280.0 * decay
+        };
+        best = best.max(rw_boost);
+    }
+    if best < 1.0 { 0.0 } else { best }
+}
+
+/// 唯讀查詢候選字詞（1..=4 字）之近期選用 MRU 排序加分，支援顯式選用（`RC` / explicit `W`）與近期送出（passive `W`）。
+pub fn lookup_candidate_recency_boost_for_key(key: usize, word: &str, now_secs: u64) -> f64 {
+    if !is_valid_cjk_word(word) {
+        return 0.0;
+    }
+    let needs_reload = {
+        let Ok(map) = store().read() else {
+            return 0.0;
+        };
+        let Some(entry) = map.get(&key) else {
+            return 0.0;
+        };
+        if !entry.needs_reload_check() {
+            return compute_candidate_recency_boost(&entry.tables, word, now_secs);
+        }
+        true
+    };
+    if needs_reload {
+        if let Ok(mut map) = store().write() {
+            if let Some(entry) = map.get_mut(&key) {
+                entry.maybe_reload_if_newer();
+                return compute_candidate_recency_boost(&entry.tables, word, now_secs);
+            }
+        }
+    }
+    0.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1792,6 +1898,47 @@ mod tests {
         let flipped = snapshot_if_non_empty(key2).unwrap();
         assert!(flipped.tables.explicit_pairs.contains_key(&("以及".to_string(), "已極".to_string())));
         assert!(!flipped.tables.explicit_pairs.contains_key(&("已極".to_string(), "以及".to_string())));
+
+        remove_key(key);
+        remove_key(key2);
+        let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn test_recent_candidates_mru_roundtrip_decay_and_eviction_261223() {
+        let key = 0xDEAD_BEEF_0031usize;
+        remove_key(key);
+        let tmp = std::env::temp_dir().join(format!("ruhi_cache_lm_rc_{}.tsv", std::process::id()));
+        let _ = fs::remove_file(&tmp);
+        bind_path_for_key(key, &tmp);
+        let t0 = current_unix_secs();
+
+        // Single-char & multi-char picks with empty context must persist in RC
+        record_correction_for_key(key, "", "以", "椅", "", t0);
+        record_correction_for_key(key, "", "已極", "乙級", "", t0);
+        let b_char = lookup_candidate_recency_boost_for_key(key, "椅", t0 + 1);
+        let b_word = lookup_candidate_recency_boost_for_key(key, "乙級", t0 + 1);
+        let b_rej = lookup_candidate_recency_boost_for_key(key, "已極", t0 + 1);
+        assert!(b_char > 1000.0, "expected strong fresh boost for 椅, got {b_char}");
+        assert!(b_word > 1000.0, "expected strong fresh boost for 乙級, got {b_word}");
+        assert_eq!(b_rej, 0.0, "rejected candidate must have 0 boost");
+
+        // Decay after 7 days (half-life) must be significantly smaller than fresh boost
+        let b_decayed = lookup_candidate_recency_boost_for_key(key, "乙級", t0 + 7 * 86_400);
+        assert!(b_decayed > 0.0 && b_decayed < b_word * 0.5);
+
+        // Reload roundtrip preserves RC entries
+        flush_if_dirty_for_key(key);
+        let key2 = 0xDEAD_BEEF_0032usize;
+        remove_key(key2);
+        bind_path_for_key(key2, &tmp);
+        assert!(lookup_candidate_recency_boost_for_key(key2, "椅", t0 + 2) > 1000.0);
+        assert!(lookup_candidate_recency_boost_for_key(key2, "乙級", t0 + 2) > 1000.0);
+
+        // Subsequent rejection evicts previously boosted candidate
+        record_correction_for_key(key2, "", "椅", "以", "", t0 + 10);
+        assert_eq!(lookup_candidate_recency_boost_for_key(key2, "椅", t0 + 11), 0.0);
+        assert!(lookup_candidate_recency_boost_for_key(key2, "以", t0 + 11) > 1000.0);
 
         remove_key(key);
         remove_key(key2);

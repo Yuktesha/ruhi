@@ -581,8 +581,30 @@ private fun SoftKeyboardTab(
                   RuhiImeSettings.SOFT_KEYCAP_SCALE_MAX_PERCENT.toFloat(),
             )
           }
+          Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+              text = "鍵帽功能鍵字體比例：${settings.softFuncKeyScalePercent}%",
+              style = MaterialTheme.typography.labelLarge,
+            )
+            Slider(
+              value = settings.softFuncKeyScalePercent.toFloat(),
+              onValueChange = { raw ->
+                val next =
+                  ((raw / 5f).roundToInt() * 5).coerceIn(
+                    RuhiImeSettings.SOFT_KEYCAP_SCALE_MIN_PERCENT,
+                    RuhiImeSettings.SOFT_KEYCAP_SCALE_MAX_PERCENT,
+                  )
+                if (next != settings.softFuncKeyScalePercent) {
+                  updateSettings { it.copy(softFuncKeyScalePercent = next) }
+                }
+              },
+              valueRange =
+                RuhiImeSettings.SOFT_KEYCAP_SCALE_MIN_PERCENT.toFloat()..
+                  RuhiImeSettings.SOFT_KEYCAP_SCALE_MAX_PERCENT.toFloat(),
+            )
+          }
           Text(
-            text = "上述英文／注音字體比例一體適用於所有軟鍵盤模式（通、大千、許氏、倚天、拼音與英文）。",
+            text = "上述英文／注音與功能鍵（工具列、底排、編輯面板）字體比例一體適用於所有軟鍵盤模式（通、大千、許氏、倚天、拼音與英文）。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -1489,6 +1511,30 @@ private fun HardwareAndPrefsTab(
             }
         }
 
+        Text("選字候選排序優先順序（↓）", style = MaterialTheme.typography.labelLarge)
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          listOf(
+              RuhiImeSettings.CANDIDATE_PRIORITY_FREQUENCY to "頻率與近期慣用（預設）",
+              RuhiImeSettings.CANDIDATE_PRIORITY_WORD_FIRST to "同音詞優先",
+              RuhiImeSettings.CANDIDATE_PRIORITY_CHAR_FIRST to "同音字優先",
+            )
+            .forEach { (id, label) ->
+              FilterChip(
+                selected = settings.candidatePriority == id,
+                onClick = { updateSettings { it.copy(candidatePriority = id) } },
+                label = { Text(label) },
+              )
+            }
+        }
+        Text(
+          text = "三種排序皆支援近期選用的同音字詞自動往前排（類 Gboard），與 Windows／Linux 完全同步。",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
         Text("許氏半形模式標點", style = MaterialTheme.typography.labelLarge)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           listOf("fullwidth" to "中文全形標點（預設）", "consistent" to "一致性半形標點")
@@ -2187,7 +2233,9 @@ private fun KeycapAppearancePreviewBox(
   onToggleCollapse: (() -> Unit)? = null,
 ) {
   val scaleChanged =
-    settings.softAutoEnScalePercent != 100 || settings.softAutoBopoScalePercent != 100
+    settings.softAutoEnScalePercent != 100 ||
+      settings.softAutoBopoScalePercent != 100 ||
+      settings.softFuncKeyScalePercent != 100
   val colorChanged =
     settings.softKeycapBgHex.isNotEmpty() ||
       settings.softKeycapToneBgHex.isNotEmpty() ||
@@ -2216,6 +2264,7 @@ private fun KeycapAppearancePreviewBox(
               it.copy(
                 softAutoEnScalePercent = RuhiImeSettings.SOFT_KEYCAP_SCALE_DEFAULT_PERCENT,
                 softAutoBopoScalePercent = RuhiImeSettings.SOFT_KEYCAP_SCALE_DEFAULT_PERCENT,
+                softFuncKeyScalePercent = RuhiImeSettings.SOFT_KEYCAP_SCALE_DEFAULT_PERCENT,
               )
             }
           },

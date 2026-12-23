@@ -100,13 +100,33 @@ pub fn canonicalize_rescued_english_token(tok: &str) -> String {
                 | "ssh" | "ssl" | "tls" | "tcp" | "udp" | "dns" | "vpn" | "cdn" | "jwt"
                 | "ide" | "ime" | "tsf" | "ffi" | "abi" | "ast" | "dag" | "wasm"
                 | "os" | "ui" | "ux" | "url" | "uri" | "ip" | "pdf" | "png" | "jpg"
-                | "svg" | "csv" | "tsv" | "db" | "io"
+                | "svg" | "apk" | "csv" | "tsv" | "db" | "io"
         );
         if is_upper_acronym {
             return tok.to_ascii_uppercase();
         }
     }
     tok.to_string()
+}
+
+/// 判定 3 字母小寫 ASCII 詞元是否為高置信副檔名或技術縮寫（供「通」模式免切換直打中英黏連切分使用）。
+/// 刻意排除單音節常用許氏詞（如 `gif`＝改、`dxf`＝堵/賭、`mid`＝埋、`cad`＝邪、`tif`＝台）。
+pub fn is_auto_inline_3letter_tech_or_ext(lower: &str) -> bool {
+    matches!(
+        lower,
+        "pdf" | "svg" | "apk" | "png" | "jpg" | "wav" | "aac" | "ogg"
+            | "zip" | "rar" | "tar" | "txt" | "doc" | "xls" | "ppt"
+            | "csv" | "tsv" | "xml" | "css" | "sql" | "exe" | "msi"
+            | "dll" | "iso" | "bin" | "log" | "psd" | "eps" | "raw"
+            | "dwg" | "stl" | "obj" | "bak" | "cfg" | "ini" | "srt"
+            | "mov" | "mkv" | "avi" | "bmp" | "ico" | "rtf" | "odt"
+            | "ods" | "odp" | "api" | "sdk" | "cli" | "gui" | "cpu"
+            | "gpu" | "npu" | "tpu" | "llm" | "rag" | "nlp" | "ram"
+            | "rom" | "ssd" | "hdd" | "usb" | "ssh" | "ssl" | "tls"
+            | "tcp" | "udp" | "dns" | "vpn" | "cdn" | "jwt" | "url"
+            | "uri" | "ide" | "ime" | "tsf" | "ffi" | "abi" | "ast"
+            | "dag" | "git" | "npm" | "pip"
+    )
 }
 
 /// 將原始 ASCII 鍵序依許氏雙拼狀態機拆解為具「顯式／隱式聲調標記」與原始鍵區間之音節槽位。

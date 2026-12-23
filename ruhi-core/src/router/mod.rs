@@ -11,6 +11,7 @@ pub mod onomastics;
 pub mod classical_register;
 pub mod ngram_lm;
 pub mod cache_lm;
+pub mod candidate_ranker;
 pub mod topic_cache;
 pub mod discourse_reranker;
 pub mod rlnm;
@@ -39,6 +40,10 @@ pub mod homocode_lattice;
 pub use lattice::{LatticeDAG, LatticeNode};
 pub use viterbi::{LatticeBackwardProfile, MultiCharBonusPolicy, ViterbiRouter};
 pub use classical_register::{ClassicalRegisterMode, ClassicalRegisterProfile};
+pub use candidate_ranker::{
+    collect_and_rank_cjk_down_candidates, effective_candidate_display_weight,
+    rank_cjk_down_candidates, CandidatePriority,
+};
 pub use ngram_lm::{NgramCompileStats, NgramLanguageModel};
 pub use transitions::TransitionEngine;
 pub use morpheme_ontology::{MorphemeClass, MorphemeMask256, MorphemeOntology};

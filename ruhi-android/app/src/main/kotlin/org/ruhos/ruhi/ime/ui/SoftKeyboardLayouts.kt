@@ -399,7 +399,7 @@ object SoftKeyboardLayouts {
 
   fun computeQuadCornerKeycapFonts(
     mainRowHeightDp: Int,
-    bopoCount: Int,
+    @Suppress("UNUSED_PARAMETER") bopoCount: Int,
     enScalePercent: Int = RuhiImeSettings.SOFT_KEYCAP_SCALE_DEFAULT_PERCENT,
     bopoScalePercent: Int = RuhiImeSettings.SOFT_KEYCAP_SCALE_DEFAULT_PERCENT,
     boardWidthDp: Int = 360,
@@ -419,12 +419,7 @@ object SoftKeyboardLayouts {
         RuhiImeSettings.SOFT_KEYCAP_SCALE_MAX_PERCENT,
       ) / 100f
     val baseEn = minOf(rowH * 0.25f, row10InnerW * 0.44f).coerceIn(10f, 15.5f)
-    val baseBopo =
-      when {
-        bopoCount >= 3 -> minOf(rowH * 0.24f, (row9InnerW * 0.88f) / 2.12f).coerceIn(9f, 14.5f)
-        bopoCount == 2 -> minOf(rowH * 0.25f, row10InnerW * 0.49f).coerceIn(9.5f, 15.5f)
-        else -> minOf(rowH * 0.32f, row10InnerW * 0.56f).coerceIn(11f, 18.5f)
-      }
+    val baseBopo = minOf(rowH * 0.24f, (row9InnerW * 0.88f) / 2.12f).coerceIn(9.5f, 14.5f)
     val baseTone = (baseBopo * 1.28f).coerceIn(12f, 22f)
     val baseNeutralTone = (baseBopo * 1.45f).coerceIn(13f, 24f)
     return AutoKeycapFontSpec(
@@ -434,52 +429,83 @@ object SoftKeyboardLayouts {
       neutralToneSp = (baseNeutralTone * bopoMul).coerceIn(10f, 52f),
     )
   }
+
+  fun isIconActionLabel(label: String): Boolean =
+    label in setOf("▲", "▼", "◀", "▶", "⌫", "↵", "⇧", "⇪")
+
+  fun resolveSemanticKeyFontDp(
+    spec: SoftKeySpec,
+    metrics: SoftKeyboardMetrics,
+    isUtilityRow: Boolean,
+    isAutoDaikienSubKey: Boolean,
+    isDaikienChar: Boolean,
+    funcScalePercent: Int = RuhiImeSettings.SOFT_KEYCAP_SCALE_DEFAULT_PERCENT,
+  ): Float {
+    val funcMul =
+      funcScalePercent.coerceIn(
+        RuhiImeSettings.SOFT_KEYCAP_SCALE_MIN_PERCENT,
+        RuhiImeSettings.SOFT_KEYCAP_SCALE_MAX_PERCENT,
+      ) / 100f
+    return when {
+      isUtilityRow -> (metrics.utilityFontSp * funcMul).coerceIn(7.5f, 26f)
+      spec.isLarge -> metrics.largeKeyFontSp
+      spec.label == "↵" -> ((if (metrics.isCompactLandscape) 18.5f else 23.5f) * funcMul).coerceIn(11f, 42f)
+      isIconActionLabel(spec.label) -> ((if (metrics.isCompactLandscape) 15.5f else 19.5f) * funcMul).coerceIn(10f, 38f)
+      spec.action == SoftKeyActionKind.SWITCH_TO_EMOJI -> ((if (metrics.isCompactLandscape) 15.5f else 18.5f) * funcMul).coerceIn(10f, 36f)
+      spec.isFunction || spec.payload == " " -> ((if (metrics.isCompactLandscape) 13.5f else 16.5f) * funcMul).coerceIn(8.5f, 36f)
+      isAutoDaikienSubKey -> if (metrics.isCompactLandscape) 11.5f else 14.5f
+      isDaikienChar -> metrics.daikienFontSp
+      spec.subLabel.isNotEmpty() -> if (metrics.isCompactLandscape) 13f else 15.5f
+      else -> metrics.normalKeyFontSp
+    }
+  }
+
   fun utilityRow(activePanel: SoftPanelMode = SoftPanelMode.ALPHA): List<SoftKeySpec> =
     listOf(
       SoftKeySpec(
         label = "九宮",
         action = SoftKeyActionKind.SWITCH_TO_NUMPAD,
-        weight = 1f,
+        weight = 0.94f,
         isAccent = activePanel == SoftPanelMode.NUMPAD,
         isFunction = true,
       ),
       SoftKeySpec(
         label = "編輯",
         action = SoftKeyActionKind.SWITCH_TO_EDIT,
-        weight = 1f,
+        weight = 0.94f,
         isAccent = activePanel == SoftPanelMode.EDIT,
         isFunction = true,
       ),
       SoftKeySpec(
         label = "剪貼",
         action = SoftKeyActionKind.SWITCH_TO_CLIPBOARD,
-        weight = 1f,
+        weight = 0.94f,
         isAccent = activePanel == SoftPanelMode.CLIPBOARD,
         isFunction = true,
       ),
       SoftKeySpec(
         label = "↑頭碼",
         action = SoftKeyActionKind.UP,
-        weight = 1f,
+        weight = 1.18f,
         isFunction = true,
       ),
       SoftKeySpec(
         label = "↓選字",
         action = SoftKeyActionKind.DOWN,
-        weight = 1f,
+        weight = 1.18f,
         isFunction = true,
       ),
       SoftKeySpec(
         label = "Tab",
         action = SoftKeyActionKind.TAB,
-        weight = 1f,
+        weight = 0.94f,
         isFunction = true,
       ),
       SoftKeySpec(
         label = "換行",
         payload = "",
         action = SoftKeyActionKind.NEWLINE,
-        weight = 1f,
+        weight = 0.94f,
         isFunction = true,
       ),
     )

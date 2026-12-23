@@ -445,7 +445,7 @@ impl TransitionEngine {
     }
 
     #[inline]
-    pub(crate) fn cache_lm_key(&self) -> usize {
+    pub fn cache_lm_key(&self) -> usize {
         self as *const Self as usize
     }
 
@@ -7263,16 +7263,52 @@ impl TransitionEngine {
             bonus += self.apply_rule_score("morph_simile_ban", 26.0);
         }
 
-        // 6. 跨語系副檔名與媒體類別後置「檔」防政治「黨」劫掠
+        // 6. 跨語系副檔名與媒體類別後置「檔」防政治「黨」劫掠（支援前綴含中文字或尾隨空白，如「我每次打什麼pdf」/「PDF 」/「tar.gz」）
         if curr_word == "檔" || curr_word == "黨" {
-            let is_ascii_word = !prev_word.is_empty()
-                && prev_word
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-            let is_political_abbr = matches!(prev_word, "kmt" | "dpp" | "ccp" | "gop");
-            if (is_ascii_word && !is_political_abbr)
+            let trimmed_prev =
+                prev_word.trim_end_matches(|c: char| c == ' ' || c == '\t' || c == '\u{3000}');
+            let tail_ascii_start = trimmed_prev
+                .char_indices()
+                .rev()
+                .take_while(|&(_, c)| {
+                    c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.'
+                })
+                .last()
+                .map(|(idx, _)| idx);
+            let tail_ascii = tail_ascii_start
+                .map(|idx| trimmed_prev[idx..].trim_matches('.'))
+                .unwrap_or("");
+            let has_ascii_alpha = !tail_ascii.is_empty()
+                && tail_ascii.chars().any(|c| c.is_ascii_alphabetic());
+            let tail_lower = if has_ascii_alpha {
+                tail_ascii.to_ascii_lowercase()
+            } else {
+                String::new()
+            };
+            let is_political_abbr = matches!(
+                tail_lower.as_str(),
+                "kmt"
+                    | "dpp"
+                    | "tpp"
+                    | "ccp"
+                    | "gop"
+                    | "ldp"
+                    | "npp"
+                    | "pfp"
+                    | "tsu"
+                    | "sdp"
+                    | "tsp"
+                    | "cpc"
+            );
+            if is_political_abbr {
+                if curr_word == "黨" {
+                    bonus += self.apply_rule_score("morph_political_abbr_party", 28.0);
+                } else {
+                    bonus += self.apply_rule_score("guard_political_abbr_file", -28.0);
+                }
+            } else if has_ascii_alpha
                 || matches!(
-                    prev_word,
+                    trimmed_prev,
                     "圖" | "音" | "錄音" | "音訊" | "影片" | "封存" | "文字" | "設定" | "執行" | "壓縮"
                 )
             {

@@ -1712,6 +1712,54 @@ impl RuhiStudioApp {
         ui.group(|ui| {
             ui.set_min_width(ui.available_width());
             ui.set_max_width(ui.available_width());
+            ui.heading("↕ 選字候選排序優先順序（按 ↓ 鍵）");
+            ui.add_space(6.0);
+
+            let mut prio = ruhi_settings::config_sync::normalize_candidate_priority(
+                &self.settings.keyboard.candidate_priority,
+            );
+            let mut prio_changed = false;
+            if two_tier_radio(
+                ui,
+                &mut prio,
+                "frequency".to_string(),
+                "頻率與近期慣用優先（預設・類 Gboard）",
+                "不硬分單字與多字詞，依尺度校準詞頻排序；近期選用過的同音字詞自動往前排。",
+                &palette,
+            ) {
+                prio_changed = true;
+            }
+            if two_tier_radio(
+                ui,
+                &mut prio,
+                "word_first".to_string(),
+                "同音詞優先（經典整詞選取）",
+                "一律先列多字同音詞，後面再接單字；同組內仍支援近期選用往前排。",
+                &palette,
+            ) {
+                prio_changed = true;
+            }
+            if two_tier_radio(
+                ui,
+                &mut prio,
+                "char_first".to_string(),
+                "同音字優先（搭配整句聯動重估）",
+                "一律先列游標處單字同音字，改字後由語意引擎自動聯動修正後續字詞；後面再接多字詞。",
+                &palette,
+            ) {
+                prio_changed = true;
+            }
+            if prio_changed {
+                self.settings.keyboard.candidate_priority = prio;
+                self.auto_save_settings_quiet();
+            }
+        });
+
+        ui.add_space(10.0);
+
+        ui.group(|ui| {
+            ui.set_min_width(ui.available_width());
+            ui.set_max_width(ui.available_width());
             ui.heading("📏 字體尺寸、不透明度與單行容量（對齊表格・自適應等寬滑桿）");
             ui.add_space(8.0);
 
@@ -5961,7 +6009,7 @@ impl RuhiStudioApp {
             ui.label(
                 egui::RichText::new(format!(
                     "核心版本：RuhI v{} (Native Rust + GOLD — ruhi-core + ruhi-tsf + ruhi-settings + atg_lib)",
-                    "0.9.261221.1"
+                    "0.9.261223"
                 ))
                 .strong(),
             );

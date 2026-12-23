@@ -105,6 +105,8 @@ pub struct KeyboardSettings {
     #[serde(default = "default_mode_switch_key")]
     pub mode_switch_key: String,
     pub candidate_keys: String,
+    #[serde(default = "default_candidate_priority")]
+    pub candidate_priority: String,
     pub backspace_mode: String,
     pub enable_mixed_english: bool,
     pub mixed_english_mode: String,
@@ -174,6 +176,18 @@ fn default_halfwidth_punct_mode() -> String {
 
 fn default_tab_key_mode() -> String {
     "associative".to_string()
+}
+
+pub fn default_candidate_priority() -> String {
+    "frequency".to_string()
+}
+
+pub fn normalize_candidate_priority(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "word_first" | "word" | "words" => "word_first".to_string(),
+        "char_first" | "char" | "chars" => "char_first".to_string(),
+        _ => "frequency".to_string(),
+    }
 }
 
 fn default_reverse_coach_target() -> String {
@@ -253,6 +267,7 @@ impl Default for KeyboardSettings {
             capslock_switch: "capital_lock".to_string(),
             mode_switch_key: default_mode_switch_key(),
             candidate_keys: "123456789".to_string(),
+            candidate_priority: default_candidate_priority(),
             backspace_mode: "three_tier".to_string(),
             enable_mixed_english: true,
             mixed_english_mode: "contextual_stream".to_string(),
@@ -929,6 +944,12 @@ fn merge_settings_from_value(settings: &mut RuhiSettings, val: &Value) {
         if let Some(v) = kb.get("candidate_keys").and_then(Value::as_str) {
             settings.keyboard.candidate_keys = v.to_string();
         }
+        if let Some(v) = kb.get("candidate_priority").and_then(Value::as_str) {
+            settings.keyboard.candidate_priority = normalize_candidate_priority(v);
+        } else {
+            settings.keyboard.candidate_priority =
+                normalize_candidate_priority(&settings.keyboard.candidate_priority);
+        }
         if let Some(v) = kb.get("backspace_mode").and_then(Value::as_str) {
             settings.keyboard.backspace_mode = normalize_backspace_mode(v);
         } else {
@@ -1226,6 +1247,9 @@ fn sync_from_flat_map(settings: &mut RuhiSettings, map: &Map<String, Value>) {
     }
     if let Some(v) = map.get("q_cycle_max").and_then(Value::as_i64) {
         settings.keyboard.q_cycle_max = (v as i32).clamp(1, 8);
+    }
+    if let Some(v) = map.get("candidate_priority").and_then(Value::as_str) {
+        settings.keyboard.candidate_priority = normalize_candidate_priority(v);
     }
     if let Some(v) = map.get("enable_array30_coach").and_then(Value::as_bool) {
         settings.keyboard.enable_array30_coach = v;
@@ -1556,6 +1580,10 @@ pub fn save_settings(root: &Path, settings: &mut RuhiSettings) -> Result<(), Str
         map.insert(
             "q_cycle_max".to_string(),
             json!(settings.keyboard.q_cycle_max),
+        );
+        map.insert(
+            "candidate_priority".to_string(),
+            json!(normalize_candidate_priority(&settings.keyboard.candidate_priority)),
         );
         map.insert(
             "enable_array30_coach".to_string(),
@@ -2018,6 +2046,33 @@ mod tests {
         assert!(reloaded.grammar.variant_memory_enabled);
         assert!(!reloaded.grammar.enable_recent_cache);
         assert_eq!(reloaded.grammar.variant_preset, "official_tw");
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_candidate_priority_config_sync_roundtrip_261223() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "ruhi_cand_prio_sync_test_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::create_dir_all(&tmp_dir);
+
+        let mut s = load_settings(&tmp_dir);
+        assert_eq!(s.keyboard.candidate_priority, "frequency");
+
+        s.keyboard.candidate_priority = "word_first".to_string();
+        save_settings(&tmp_dir, &mut s).unwrap();
+        let flat: Value =
+            serde_json::from_str(&fs::read_to_string(tmp_dir.join("config.json")).unwrap())
+                .unwrap();
+        assert_eq!(flat.get("candidate_priority"), Some(&json!("word_first")));
+        assert_eq!(load_settings(&tmp_dir).keyboard.candidate_priority, "word_first");
+
+        s.keyboard.candidate_priority = "char_first".to_string();
+        save_settings(&tmp_dir, &mut s).unwrap();
+        assert_eq!(load_settings(&tmp_dir).keyboard.candidate_priority, "char_first");
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

@@ -104,11 +104,12 @@ class SoftKeyboardLayoutsTest {
     val missingSymbols = all41 - hsuSymbols
     assertTrue("許氏鍵盤遺漏符號: $missingSymbols", missingSymbols.isEmpty())
 
-    // 驗證四角排版字級隨注音數 1 > 2 > 3 遞減並正確夾取上下限
+    // 驗證四角排版注音字級於 1/2/3 符統一一致並正確夾取上下限
     val q1 = SoftKeyboardLayouts.computeQuadCornerKeycapFonts(48, bopoCount = 1)
     val q2 = SoftKeyboardLayouts.computeQuadCornerKeycapFonts(48, bopoCount = 2)
     val q3 = SoftKeyboardLayouts.computeQuadCornerKeycapFonts(48, bopoCount = 3)
-    assertTrue(q1.bopoSp > q2.bopoSp && q2.bopoSp > q3.bopoSp)
+    assertEquals(q1.bopoSp, q2.bopoSp, 0.001f)
+    assertEquals(q2.bopoSp, q3.bopoSp, 0.001f)
     val qLow = SoftKeyboardLayouts.computeQuadCornerKeycapFonts(48, bopoCount = 3, 10, 10)
     val qMin =
       SoftKeyboardLayouts.computeQuadCornerKeycapFonts(
@@ -792,5 +793,73 @@ class SoftKeyboardLayoutsTest {
       )
     assertTrue(spec60.enSp < spec360.enSp && spec360.enSp < spec220.enSp)
     assertTrue(spec60.bopoSp < spec360.bopoSp && spec360.bopoSp < spec220.bopoSp)
+  }
+
+  @Test
+  fun candidatePriorityDefaultAndJsonSerialization() {
+    val defaults = RuhiImeSettings()
+    assertEquals(RuhiImeSettings.CANDIDATE_PRIORITY_FREQUENCY, defaults.candidatePriority)
+    assertTrue(defaults.toEngineConfigJson().contains("\"candidate_priority\":\"frequency\""))
+
+    val wordFirst = defaults.copy(candidatePriority = RuhiImeSettings.CANDIDATE_PRIORITY_WORD_FIRST)
+    assertTrue(wordFirst.toEngineConfigJson().contains("\"candidate_priority\":\"word_first\""))
+
+    val charFirst = defaults.copy(candidatePriority = RuhiImeSettings.CANDIDATE_PRIORITY_CHAR_FIRST)
+    assertTrue(charFirst.toEngineConfigJson().contains("\"candidate_priority\":\"char_first\""))
+  }
+
+  @Test
+  fun rudSemanticTypographyUnifiesEditAndBottomRowFontSizes() {
+    val metrics =
+      SoftKeyboardMetricsCalculator.compute(
+        screenWidthDp = 360,
+        screenHeightDp = 780,
+        isLandscape = false,
+        heightScale = RuhiImeSettings.SOFT_KB_HEIGHT_NORMAL,
+        isFourAlphaRows = false,
+      )
+    val fontOf = { spec: SoftKeySpec, scale: Int ->
+      SoftKeyboardLayouts.resolveSemanticKeyFontDp(
+        spec = spec,
+        metrics = metrics,
+        isUtilityRow = false,
+        isAutoDaikienSubKey = false,
+        isDaikienChar = false,
+        funcScalePercent = scale,
+      )
+    }
+
+    val editKeys =
+      (SoftKeyboardLayouts.buildEditGrid(selectionActive = false).mainRows +
+          SoftKeyboardLayouts.buildEditGrid(selectionActive = true).mainRows)
+        .flatten()
+    val textLabels = setOf("⇤開頭", "⇥結尾", "全選", "選取", "選取中", "複製", "剪下", "貼上", "返回鍵盤", "空白")
+    editKeys.filter { it.label in textLabels }.forEach { spec ->
+      assertEquals("Edit text key ${spec.label} should be 16.5dp", 16.5f, fontOf(spec, 100), 0.001f)
+      assertTrue(fontOf(spec, 60) < fontOf(spec, 100) && fontOf(spec, 100) < fontOf(spec, 150))
+    }
+    val iconLabels = setOf("▲", "▼", "◀", "▶", "⌫")
+    editKeys.filter { it.label in iconLabels }.forEach { spec ->
+      assertEquals("Edit icon key ${spec.label} should be 19.5dp", 19.5f, fontOf(spec, 100), 0.001f)
+      assertTrue(fontOf(spec, 60) < fontOf(spec, 100) && fontOf(spec, 100) < fontOf(spec, 150))
+    }
+    val enterSpec = editKeys.first { it.label == "↵" }
+    assertEquals("Enter icon should be optically balanced at 23.5dp", 23.5f, fontOf(enterSpec, 100), 0.001f)
+
+    val hsuBottom = SoftKeyboardLayouts.buildGrid("hsu", "hsu", false, SoftShiftState.OFF).mainRows.last()
+    hsuBottom.filter { it.label in setOf("123", "歐", "空白 / 一聲") }.forEach { spec ->
+      assertEquals("Bottom action key ${spec.label} should be 16.5dp", 16.5f, fontOf(spec, 100), 0.001f)
+    }
+
+    val util = SoftKeyboardLayouts.utilityRow()
+    val upBtn = util.first { it.label == "↑頭碼" }
+    val downBtn = util.first { it.label == "↓選字" }
+    val twoCharBtn = util.first { it.label == "九宮" }
+    assertTrue(upBtn.weight > 1.0f && downBtn.weight > 1.0f)
+    assertTrue(upBtn.weight > twoCharBtn.weight && downBtn.weight > twoCharBtn.weight)
+    val util60 = SoftKeyboardLayouts.resolveSemanticKeyFontDp(upBtn, metrics, true, false, false, 60)
+    val util100 = SoftKeyboardLayouts.resolveSemanticKeyFontDp(upBtn, metrics, true, false, false, 100)
+    val util150 = SoftKeyboardLayouts.resolveSemanticKeyFontDp(upBtn, metrics, true, false, false, 150)
+    assertTrue(util60 < util100 && util100 < util150)
   }
 }
